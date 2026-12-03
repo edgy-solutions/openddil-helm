@@ -399,6 +399,44 @@ electric:
                              # persistence.restateUseEmptyDir)
     emptyDirSizeLimit: 5Gi   # applied when useEmptyDir is true
 
+# --- Tier metrics -------------------------------------------------------------
+# One Prometheus agent at each listed tier. It scrapes that tier's PEP,
+# Electric and projector and remote-writes to a receiver at the hub. Off by
+# default: it renders nothing, and changes nothing else.
+#
+# Turning it on restarts the Electric of each listed tier once (it gains
+# ELECTRIC_PROMETHEUS_PORT). No other existing workload changes.
+#
+# Through a cut the collector keeps scraping and holds samples up to
+# bufferMaxTime. It holds them for the process's life: a collector that
+# restarts during a cut loses what it had not sent. linkControl does not sever
+# this path (templates/tier-metrics.yaml says why).
+tierMetrics:
+  enabled: false
+  tiers: []                  # tier ids, e.g. [edge-01]; each must be a tier node
+  image:
+    repository: prom/prometheus
+    tag: "v3.13.5"
+    digest: "sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9"
+    pullPolicy: IfNotPresent
+  scrapeInterval: 30s
+  port: 9090                 # the collector's and the receiver's own listener
+  electricPort: 9568         # ELECTRIC_PROMETHEUS_PORT at the listed tiers
+  bufferMaxTime: 12h         # also the receiver's out-of-order window
+  bufferSizeLimit: 1Gi       # emptyDir; over it the kubelet evicts the collector
+  resources:
+    requests: { cpu: 20m,  memory: 64Mi }
+    limits:   { cpu: 200m, memory: 256Mi }
+  remoteWrite:
+    url: ""                  # "" = the receiver below; set it to use your own, and no receiver renders
+  hub:
+    retentionTime: 7d
+    retentionSize: 1GB       # keep it under sizeLimit
+    sizeLimit: 2Gi           # emptyDir: history is lost when the pod is replaced
+    resources:
+      requests: { cpu: 50m,  memory: 128Mi }
+      limits:   { cpu: 500m, memory: 512Mi }
+
 # --- Restate (server + hub projector) ---------------------------------------
 restate:
   image:

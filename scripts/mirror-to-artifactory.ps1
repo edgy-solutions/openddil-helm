@@ -167,6 +167,8 @@ $Images = @(
     @{ src='postgres:15';                                                     dst='library/postgres:15' },
     @{ src='restatedev/restate:1.6.2';                                        dst='restatedev/restate:1.6.2' },
     @{ src='ghcr.io/shopify/toxiproxy:2.12.0';                                dst='shopify/toxiproxy:2.12.0' },
+    # Tier metrics (tierMetrics). Off by default, mirrored anyway.
+    @{ src='prom/prometheus:v3.13.5';                                         dst='prom/prometheus:v3.13.5' },
 
     # Optional stacks: releasability (topaz + keycloak + the PEP's stock
     # python base). Off by default in the chart, mirrored anyway -- a
@@ -495,6 +497,7 @@ $SrcShortNameToValuesPaths = @{
     'postgres'                 = @('postgresHq.image.digest', 'tierNode.postgres.image.digest')
     'restate'                  = @('restate.image.digest')
     'toxiproxy'                = @('toxiproxy.image.digest')
+    'prometheus'               = @('tierMetrics.image.digest')
     # OpenDDIL-owned; follows global.imageRegistry unless a repository override is set.
     'reset-runner'             = @('exerciseControl.resetJob.image.digest')
     # The kubectl image the restate-wipe hook runs (docker.io/alpine/k8s).

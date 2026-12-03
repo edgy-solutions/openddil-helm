@@ -1,0 +1,264 @@
+{{- if .Values.tierMetrics.enabled }}
+{{- /*
+tier-metrics -- one Prometheus agent per listed tier, remote-writing to the hub.
+
+Scrapes three things at its own tier only: the PEP, Electric and the tier
+projector. Nothing scrapes across a tier boundary: the collector pushes, so a
+cut leaves it scraping and buffering, and it sends what it held on the heal.
+
+THE CUT. The collector's component label contains its tier id, so
+scripts/sever-tier.sh counts it as part of the site and isolates it with the
+rest. linkControl (toxiproxy) does NOT sever this path: its proxies carry the
+Kafka uplinks only. Until a metrics proxy exists, a link switched off on
+screen still lets metrics through.
+
+ABSENCE IS VISIBLE. Targets are static names on headless Services, not
+discovered pods: a missing pod reads `up 0`, where discovery would drop the
+target and read nothing.
+*/ -}}
+{{- $root := . -}}
+{{- $m := .Values.tierMetrics -}}
+{{- include "openddil.tierMetricsValidate" . -}}
+{{- $hubUrl := printf "http://%s-metrics-hub%s:%d/api/v1/write" .Release.Name (include "openddil.svcDomain" .) (int $m.port) -}}
+{{- $image := include "openddil.thirdPartyImage" $m.image -}}
+{{- $pull := include "openddil.pullPolicy" (dict "policy" $m.image.pullPolicy "root" .) -}}
+{{- range $id := $m.tiers }}
+{{- $comp := printf "tier-metrics-%s" $id }}
+{{- $name := printf "%s-%s" $root.Release.Name $comp }}
+{{- /* Port 8084 is the projector's own default (METRICS_PORT); the tier
+       projector sets no override. */ -}}
+{{- $targets := list (dict "job" "projector" "port" 8084) (dict "job" "electric" "port" (int $m.electricPort)) }}
+{{- if $root.Values.releasability.enabled }}
+{{- $targets = append $targets (dict "job" "pep" "port" (int $root.Values.releasability.pep.metricsPort)) }}
+{{- end }}
+{{- range $t := $targets }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $t.job }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+spec:
+  clusterIP: None
+  # An unready pod is when its metrics matter most.
+  publishNotReadyAddresses: true
+  ports:
+    - port: {{ $t.port }}
+      targetPort: {{ $t.port }}
+      name: metrics
+  selector:
+    {{- include "openddil.selectorLabels" (dict "component" (printf "tier-%s-%s" $t.job $id) "root" $root) | nindent 4 }}
+{{- end }}
+{{- $config := include "openddil.tierMetricsConfig" (dict "root" $root "id" $id "name" $name "targets" $targets "hubUrl" $hubUrl) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+data:
+  prometheus.yml: |
+    {{- $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+    {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 4 }}
+spec:
+  replicas: 1
+  # Two collectors of one tier would write the same series twice.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ $config | sha256sum }}
+      labels:
+        {{- include "openddil.podLabels" $root | nindent 8 }}
+        {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $root.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: collector
+          image: "{{ $image }}"
+          imagePullPolicy: {{ $pull }}
+          args:
+            - --agent
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.agent.path=/prometheus
+            - --storage.agent.retention.max-time={{ $m.bufferMaxTime }}
+            - --web.listen-address=:{{ int $m.port }}
+          ports:
+            - containerPort: {{ int $m.port }}
+              name: http
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: buffer
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: buffer
+          emptyDir:
+            sizeLimit: {{ $m.bufferSizeLimit }}
+{{- if include "openddil.electricLockdown" $root }}
+---
+# Policies add up: the tier's electric-pep-only policy admits only the PEP, on
+# port 3000. This one admits the collector on the metrics port and nothing
+# else. Rendered only beside that policy: alone, it would be the policy that
+# isolates Electric from its readers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-electric
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" (printf "tier-electric-%s" $id) "root" $root) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ int $m.electricPort }}
+{{- end }}
+{{- end }}
+{{- if not $m.remoteWrite.url }}
+---
+# ===========================================================================
+# metrics-hub -- the remote-write receiver
+# ===========================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-metrics-hub
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    {{- include "openddil.metricsHubConfig" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-metrics-hub
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+spec:
+  ports:
+    - port: {{ int $m.port }}
+      targetPort: {{ int $m.port }}
+      name: http
+  selector:
+    {{- include "openddil.selectorLabels" (dict "component" "metrics-hub" "root" .) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-metrics-hub
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+    {{- include "openddil.selectorLabels" (dict "component" "metrics-hub" "root" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" "metrics-hub" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include "openddil.metricsHubConfig" . | sha256sum }}
+      labels:
+        {{- include "openddil.podLabels" . | nindent 8 }}
+        {{- include "openddil.selectorLabels" (dict "component" "metrics-hub" "root" .) | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: prometheus
+          image: "{{ $image }}"
+          imagePullPolicy: {{ $pull }}
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time={{ $m.hub.retentionTime }}
+            - --storage.tsdb.retention.size={{ $m.hub.retentionSize }}
+            - --web.enable-remote-write-receiver
+            - --web.listen-address=:{{ int $m.port }}
+          ports:
+            - containerPort: {{ int $m.port }}
+              name: http
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+          resources:
+            {{- toYaml $m.hub.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-metrics-hub
+        - name: data
+          emptyDir:
+            sizeLimit: {{ $m.hub.sizeLimit }}
+---
+# The receiver has no sign-in: anything that reaches it can write series or
+# read them all. Only the collectors, and pods marked
+# `openddil.io/metrics-reader: "true"`, reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-metrics-hub-collectors-only
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" "metrics-hub" "root" .) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range $id := $m.tiers }}
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" (printf "tier-metrics-%s" $id) "root" $root) | nindent 14 }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              openddil.io/metrics-reader: "true"
+      ports:
+        - protocol: TCP
+          port: {{ int $m.port }}
+{{- end }}
+{{- end }}

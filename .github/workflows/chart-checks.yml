@@ -309,6 +309,25 @@ jobs:
       - name: Element band events render test
         run: bash scripts/tests/test_element_band_events_render.sh
 
+      # The metrics collector: off renders nothing, on scrapes its own tier only, and no Electric but the listed
+      # tier's changes. Renders are piped, never saved. Exit 2 (no python with PyYAML) fails the step.
+      - name: Tier metrics render test
+        run: bash scripts/tests/test_tier_metrics_render.sh
+
+      # One plant: the collector's Electric policy rendered without the lockdown. Alone it would cut Electric off
+      # from every reader, so the test must fail AND print that line.
+      - name: Tier metrics red-check
+        run: |
+          cp -r openddil-demo /tmp/tm-plant
+          sed -i 's#{{- if include "openddil.electricLockdown" $root }}#{{- if true }}#' /tmp/tm-plant/templates/tier-metrics.yaml
+          cmp -s openddil-demo/templates/tier-metrics.yaml /tmp/tm-plant/templates/tier-metrics.yaml \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if CHART=/tmp/tm-plant bash scripts/tests/test_tier_metrics_render.sh > /tmp/tm-red.log 2>&1; then
+            cat /tmp/tm-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL D no Electric policy without the lockdown" /tmp/tm-red.log \
+            || { cat /tmp/tm-red.log; echo "RED CHECK FAILED: failed, but without the policy line"; exit 1; }
+          echo "red-check green: FAIL D no Electric policy without the lockdown"
+
       # One plant: the tier tree helper with every parent forced to root (the declared tree, not the uplink
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.
       - name: Tier tree red-check

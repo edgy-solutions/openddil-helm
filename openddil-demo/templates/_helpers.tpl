@@ -2826,7 +2826,8 @@ templates use, one block per condition:
   - exerciseControl.enabled with resetJob.enabled (under releasability): the
     reset runner, which only becomes a pod when a reset is pressed;
   - tierNode.enabled: the tier store, and the tier topaz when
-    tierNode.topaz.enabled.
+    tierNode.topaz.enabled;
+  - tierMetrics.enabled: Prometheus.
 
 
 THIS LIST MUST CHANGE WHENEVER A TEMPLATE GAINS AN IMAGE. Guard 21 in
@@ -2894,7 +2895,60 @@ hook probes are not the same set.
 {{- $o = append $o (include "openddil.thirdPartyImage" $v.tierNode.topaz.image) -}}
 {{- end -}}
 {{- end -}}
+{{- if $v.tierMetrics.enabled -}}
+{{- $o = append $o (include "openddil.thirdPartyImage" $v.tierMetrics.image) -}}
+{{- end -}}
 {{- join "\n" $o -}}
+{{- end }}
+
+{{/*
+Tier metrics (templates/tier-metrics.yaml).
+
+openddil.tierMetricsValidate -- refuses a collector that would scrape nothing:
+an empty tier list, or an id that is not a deployed tier node. Renders nothing.
+*/}}
+{{- define "openddil.tierMetricsValidate" -}}
+{{- $root := . -}}
+{{- if not .Values.tierMetrics.tiers -}}
+{{- fail "tierMetrics.enabled is true but tierMetrics.tiers is empty: name at least one tier" -}}
+{{- end -}}
+{{- $known := list -}}
+{{- range (include "openddil.tierList" . | fromYamlArray) -}}{{- $known = append $known .id -}}{{- end -}}
+{{- range $id := .Values.tierMetrics.tiers -}}
+{{- if not (and (has $id $known) (include "openddil.isTierManaged" (dict "id" $id "root" $root))) -}}
+{{- fail (printf "tierMetrics.tiers names %q, which is not a deployed tier node (tierNode.enabled, tierNode.tiers)" $id) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* openddil.tierMetricsConfig -- one collector's prometheus.yml. */}}
+{{- define "openddil.tierMetricsConfig" -}}
+{{- $m := .root.Values.tierMetrics -}}
+{{- $dom := include "openddil.svcDomain" .root -}}
+{{- $name := .name -}}
+global:
+  scrape_interval: {{ $m.scrapeInterval }}
+  external_labels:
+    tier: {{ .id | quote }}
+scrape_configs:
+{{- range $t := .targets }}
+  - job_name: {{ $t.job }}
+    static_configs:
+      - targets: [{{ printf "%s-%s%s:%d" $name $t.job $dom (int $t.port) | quote }}]
+{{- end }}
+remote_write:
+  - url: {{ $m.remoteWrite.url | default .hubUrl | quote }}
+{{- end }}
+
+{{/*
+openddil.metricsHubConfig -- the receiver's prometheus.yml. The out-of-order
+window is the collectors' buffer: without it the receiver refuses the older
+part of what a collector sends after a cut.
+*/}}
+{{- define "openddil.metricsHubConfig" -}}
+storage:
+  tsdb:
+    out_of_order_time_window: {{ .Values.tierMetrics.bufferMaxTime }}
 {{- end }}
 
 {{/*
