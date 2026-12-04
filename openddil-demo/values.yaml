@@ -37,7 +37,7 @@ bundle:
   image:
     name: runtime-bundle
     tag: ""               # Empty -> falls back to global.imageTag
-    digest: "sha256:526d32707fb1dd1f51b39287761f81041171ad899dde0c1b069992a32a1c1da2"            # Non-empty -> <registry>/<prefix>/<name>@<digest>
+    digest: "sha256:a83aeef25c14aac7b6bb23cb6cfd06bfc45e396f41ccbe59ba6db4dcd5bf1c9d"            # Non-empty -> <registry>/<prefix>/<name>@<digest>
                           # bypassing tag entirely. Mirror-time digest
                           # pinning lives in a values-pinned.yaml file
                           # emitted by scripts/mirror-to-artifactory.ps1.
