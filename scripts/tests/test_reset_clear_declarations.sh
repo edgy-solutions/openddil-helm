@@ -6,7 +6,8 @@
 # seam, as test_reset_policytrim.sh does). No cluster: every read is stubbed.
 #
 # Properties proved, for unset / "0" (keep), "1" (clear), and "x" (halt):
-#   1. keep: asset_declaration + asset_correlation + asset-declarations are in
+#   1. keep: asset_declaration + asset_correlation + asset_declaration_history
+#      + site_declaration + asset-declarations + site-declarations are in
 #      KEPT_*; clear: the arrays are empty; "x": check_clear_declarations
 #      halts (exit 2) naming the value, before anything else runs.
 #   2. phase 6 skips kept tables with one printed line, still deletes
@@ -78,7 +79,7 @@ run_case() {
 # --- 1. the arrays ----------------------------------------------------------
 for v in UNSET "" 0; do
   o="$(run_case "$v" 'echo "T=${KEPT_TABLES[*]} P=${KEPT_TOPICS[*]} C=$CLEAR_DECLARATIONS"; check_clear_declarations; echo "rc=$?"')"
-  [ "$o" = "$(printf 'T=asset_declaration asset_correlation P=asset-declarations C=false\nrc=0')" ] \
+  [ "$o" = "$(printf 'T=asset_declaration asset_correlation asset_declaration_history site_declaration P=asset-declarations site-declarations C=false\nrc=0')" ] \
     && pass "1: value '${v}' keeps (arrays set, no halt)" || fail "1: value '${v}' -> $o"
 done
 o="$(run_case 1 'echo "T=${KEPT_TABLES[*]:-} P=${KEPT_TOPICS[*]:-} C=$CLEAR_DECLARATIONS"; check_clear_declarations; echo "rc=$?"')"
