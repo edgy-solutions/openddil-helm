@@ -2044,6 +2044,26 @@ picture:
   #                   rendered into a manifest or ConfigMap.
   serviceClients: []
 
+# --- label policy set and label switches -------------------------------------
+# Sets the label environment the services already read. DEFAULT OFF: with every
+# key at its default nothing renders (no env, no mount, no ConfigMap). The
+# policy set is one content-named ConfigMap mounted read-only at /labels on
+# every PEP and edge ingest stamp. Order: turn a projector switch on only after
+# the label columns exist at that tier; keyFilter is the activation, and needs
+# the set at that tier. projectorSticky needs projectorAppend. tiers.<id>
+# overrides any switch per tier ("hq" = the hub); a tier may opt out of the set.
+labelPolicy:
+  policySet:
+    index: ""            # the index's file name in `files`; "" = no set: nothing mounted, no env
+    files: {}            # file name -> content (string)
+  keyFilter: false       # PEP OPENDDIL_LABEL_KEY_FILTER
+  arrivalsDims: false    # PEP OPENDDIL_ARRIVALS_DIMS
+  projectorAppend: false # PROJECTOR_LABEL_APPEND=1: only after the label columns exist at that tier
+  projectorSticky: false # PROJECTOR_LABEL_STICKY=1: needs projectorAppend
+  declarationDims: false # PROJECTOR_DECLARATION_DIMS=1
+  tiers: {}              # per-tier overrides, keyed by tier id ("hq" = the hub): any of policySet (bool),
+                         # keyFilter, arrivalsDims, projectorAppend, projectorSticky, declarationDims
+
 # --- ADR-0029 Arc 2 Slice 1: read-path releasability -------------------------
 # DEFAULT OFF. Enabling changes what users can see, and a chart that turned on
 # enforcement by default would turn it on in deployments whose §7 completeness

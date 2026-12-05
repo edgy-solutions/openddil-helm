@@ -1,0 +1,18 @@
+{{- /*
+   label-policy.yaml -- the label policy set (values.labelPolicy.policySet) as
+   one content-named ConfigMap, mounted read-only at /labels on every PEP and
+   edge ingest stamp. Rendered only when policySet.index is set. The validate
+   helper runs here and at the top of every wired template.
+*/ -}}
+{{- include "openddil.labelPolicyValidate" . }}
+{{- if ne (toString (.Values.labelPolicy.policySet.index | default "")) "" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "openddil.labelPolicyConfigMapName" . }}
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+data:
+  {{- toYaml .Values.labelPolicy.policySet.files | nindent 2 }}
+{{- end }}
