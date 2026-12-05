@@ -414,8 +414,18 @@ restate:
   # restate-server is a RocksDB-backed stateful event processor — 512Mi
   # OOMKills it once CM/fusion Virtual Object state accumulates, which in
   # turn times out the *-bootstrap hook Jobs' registration POSTs.
+  #
+  # SIZING, measured 2026-12-03 and 2026-12-05 on two clusters running this
+  # chart (kubelet stats; RSS excludes file cache, "peak" includes it):
+  #   request 768Mi  <- RSS 346 MiB after 16 days, 459 MiB after 3 days;
+  #                     working set 277-530 MiB; peak 623 MiB since start.
+  #                     512Mi sat below the busier server's working set.
+  #   limit   2Gi    <- unchanged. The RocksDB budget is half of it (1 GiB),
+  #                     and the block cache fills toward the budget whatever
+  #                     the data size, so a higher limit buys cache, not room.
+  #   cpu 250m / 1   <- unchanged: 0.009 cores average over two hours.
   resources:
-    requests: { cpu: 250m, memory: 512Mi }
+    requests: { cpu: 250m, memory: 768Mi }
     limits:   { cpu: "1",  memory: 2Gi }
   ingressPort: 8080
   adminPort: 9070
@@ -1975,9 +1985,29 @@ tierNode:
     # The "no trend" line in the record above came from a 90-minute window,
     # which cannot see that ramp; it was wrong to read it as a plateau.
     # restate.rocksdbTotalMemory exists so the cap is chosen, not inherited.
+    #
+    # 2026-12 SIZING, measured 2026-12-03 and 2026-12-05 on two clusters
+    # running this chart (kubelet stats; RSS excludes file cache, "peak"
+    # includes it):
+    #   request 1280Mi <- RSS 1003, 992, 895 MiB (edge, edge, region) after
+    #                     16 days up; 477-536 MiB after 3 days. RSS approaches
+    #                     the 1 GiB RocksDB budget plus the runtime as the
+    #                     cache fills, so 512Mi under-stated every tier by
+    #                     about half. 1280Mi = the highest RSS read + ~25%.
+    #   limit   2Gi    <- unchanged. Peaks of 1837-1970 MiB (90-96% of 2Gi)
+    #                     include file cache, which the kernel reclaims
+    #                     before an OOM; usage less RSS was 149-462 MiB of
+    #                     cache at the time of the read. No OOMKilled
+    #                     termination was read. Raising the limit would raise
+    #                     the derived RocksDB budget with it (see above).
+    #   cpu request 150m <- unchanged: 0.017-0.021 cores average over two
+    #                     hours; 0.013-0.060 in single reads.
+    #   cpu limit   1    <- was 500m. Throttled 14 s, 6 s and 5 s in two
+    #                     hours (edge, edge, region) at 500m, during bursts;
+    #                     the root server already runs with 1.
     resources:
-      requests: { cpu: 150m, memory: 512Mi }
-      limits:   { cpu: 500m, memory: 2Gi }
+      requests: { cpu: 150m, memory: 1280Mi }
+      limits:   { cpu: "1",  memory: 2Gi }
 
   # Passive policy sidecar — Arc 2's seat. Deployed and healthy; no rules
   # loaded, no decisions made. See ADR-0029.
