@@ -328,6 +328,26 @@ jobs:
             || { cat /tmp/tm-red.log; echo "RED CHECK FAILED: failed, but without the policy line"; exit 1; }
           echo "red-check green: FAIL D no Electric policy without the lockdown"
 
+      # The follower's behaviour against a stub of toxiproxy's admin API: metrics on only while every uplink
+      # on the path is on, fail closed. Uses the runner's wget (busybox's applet is the one it runs in the pod).
+      - name: Metrics link follower test
+        run: bash scripts/tests/test_metrics_link_follow.sh
+
+      # One plant: the follower reads only the FIRST uplink of a path (a break after a successful read). The
+      # test must exit non-zero AND print case c, where only a parent's uplink is off.
+      - name: Metrics link follower red-check
+        run: |
+          mkdir -p /tmp/mf-plant
+          cp openddil-demo/files/metrics-link-follow.sh /tmp/mf-plant/metrics-link-follow.sh
+          sed -i '/^    done$/i\      break' /tmp/mf-plant/metrics-link-follow.sh
+          cmp -s openddil-demo/files/metrics-link-follow.sh /tmp/mf-plant/metrics-link-follow.sh \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if FOLLOW_SCRIPT=/tmp/mf-plant/metrics-link-follow.sh bash scripts/tests/test_metrics_link_follow.sh > /tmp/mf-red.log 2>&1; then
+            cat /tmp/mf-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL c " /tmp/mf-red.log \
+            || { cat /tmp/mf-red.log; echo "RED CHECK FAILED: failed, but without the case c line"; exit 1; }
+          echo "red-check green: FAIL c parent uplink off"
+
       # One plant: the tier tree helper with every parent forced to root (the declared tree, not the uplink
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.
       - name: Tier tree red-check

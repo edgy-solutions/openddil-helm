@@ -584,6 +584,8 @@ One `uplink-<id>` proxy per entry of openddil.uplinkLinks -- same port for
 toxiproxy's own listen address and for the upstream broker's dedicated
 listener, so no second port value needs to agree with it. Empty when link
 control is off (uplinkLinks is then empty).
+After them, one `metrics-<id>` proxy per entry of openddil.metricsLinks,
+fronting the in-chart metrics receiver (none when followLink is off).
 */}}
 {{- define "openddil.toxiproxyConfigJson" -}}
 {{- $root := . -}}
@@ -594,6 +596,13 @@ control is off (uplinkLinks is then empty).
       "name" (printf "uplink-%s" .id)
       "listen" (printf "0.0.0.0:%d" $port)
       "upstream" (printf "%s%s:%d" .parentBrokerService (include "openddil.svcDomain" $root) $port)
+      "enabled" true) -}}
+{{- end }}
+{{- range (include "openddil.metricsLinks" $root | fromYamlArray) }}
+{{- $proxies = append $proxies (dict
+      "name" .proxy
+      "listen" (printf "0.0.0.0:%d" (.port | int))
+      "upstream" (printf "%s-metrics-hub%s:%d" $root.Release.Name (include "openddil.svcDomain" $root) (int $root.Values.tierMetrics.port))
       "enabled" true) -}}
 {{- end }}
 {{- toPrettyJson $proxies -}}
@@ -908,6 +917,59 @@ Usage: {{- range (include "openddil.uplinkLinks" $root | fromYamlArray) }}
       "parentBrokerService" $p.service
       "listenerName" (printf "uplink_%d" $index)) -}}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- toYaml $out -}}
+{{- end }}
+
+{{/*
+openddil.metricsLinks -- one entry per id in tierMetrics.tiers, for the
+`metrics-<id>` proxy a tier's collector writes through. EMPTY unless
+tierMetrics.enabled, tierMetrics.followLink.enabled and link control are all
+on; with any off nothing here exists and the collector writes to the hub
+receiver directly.
+
+Each entry: id (the tier id), proxy (`metrics-<id>`), port
+(toxiproxy.metricsPortBase plus the index in tierMetrics.tiers), and follows
+(the uplink proxy names that must ALL be enabled for the metrics proxy to be).
+
+THE WALK. Start at the tierList entry for the id. Append `uplink-<id>`, take
+its openddil.effectiveParent; if the host is `hq` or the root node
+(tierNode.rootId, default "root": no uplink proxy sits above it), stop, else
+continue with the tierList entry for that host. Bounded at (length of tierList + 1) steps;
+a tier that does not reach `hq` in that bound fails the render, as does a
+name that is not an `uplink-<id>` of openddil.uplinkLinks.
+
+Usage: {{- range (include "openddil.metricsLinks" $root | fromYamlArray) }}
+*/}}
+{{- define "openddil.metricsLinks" -}}
+{{- $root := . -}}
+{{- $out := list -}}
+{{- if and $root.Values.tierMetrics.enabled $root.Values.tierMetrics.followLink.enabled (include "openddil.linkControlEnabled" $root) }}
+{{- $tl := include "openddil.tierList" $root | fromYamlArray -}}
+{{- $uplinks := list -}}
+{{- range (include "openddil.uplinkLinks" $root | fromYamlArray) }}{{- $uplinks = append $uplinks (.id | toString) -}}{{- end }}
+{{- range $i, $id := $root.Values.tierMetrics.tiers }}
+{{- $follows := list -}}
+{{- $cur := $id | toString -}}
+{{- $done := false -}}
+{{- range $step := until (add (len $tl) 1 | int) }}
+{{- if not $done }}
+{{- $entry := dict -}}
+{{- range $tl }}{{- if eq (.id | toString) $cur }}{{- $entry = . -}}{{- end }}{{- end }}
+{{- if not $entry }}{{- fail (printf "openddil.metricsLinks: tier %q: %q is not in the tier list" $id $cur) -}}{{- end }}
+{{- if not (has $cur $uplinks) }}{{- fail (printf "openddil.metricsLinks: tier %q needs proxy uplink-%s, which is not an uplink link" $id $cur) -}}{{- end }}
+{{- $follows = append $follows (printf "uplink-%s" $cur) -}}
+{{- $p := include "openddil.effectiveParent" (dict "tier" $entry "root" $root) | fromYaml -}}
+{{- if or (eq $p.host "hq") (eq $p.host (default "root" $root.Values.tierNode.rootId)) }}{{- $done = true -}}{{- else }}{{- $cur = $p.host | toString -}}{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $done }}{{- fail (printf "openddil.metricsLinks: tier %q does not reach hq within %d steps" $id (add (len $tl) 1 | int)) -}}{{- end }}
+{{- $out = append $out (dict
+      "id" $id
+      "proxy" (printf "metrics-%s" $id)
+      "port" (add (int $root.Values.toxiproxy.metricsPortBase) $i)
+      "follows" $follows) -}}
 {{- end }}
 {{- end }}
 {{- toYaml $out -}}
@@ -2917,6 +2979,21 @@ an empty tier list, or an id that is not a deployed tier node. Renders nothing.
 {{- range $id := .Values.tierMetrics.tiers -}}
 {{- if not (and (has $id $known) (include "openddil.isTierManaged" (dict "id" $id "root" $root))) -}}
 {{- fail (printf "tierMetrics.tiers names %q, which is not a deployed tier node (tierNode.enabled, tierNode.tiers)" $id) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.tierMetrics.followLink.enabled -}}
+{{- if not (include "openddil.linkControlEnabled" .) -}}
+{{- fail "tierMetrics.followLink.enabled needs linkControl.enabled: the metrics proxy follows the uplink proxies" -}}
+{{- end -}}
+{{- if .Values.tierMetrics.remoteWrite.url -}}
+{{- fail "tierMetrics.followLink.enabled follows the in-chart receiver only: unset tierMetrics.remoteWrite.url" -}}
+{{- end -}}
+{{- $taken := dict (toString (int .Values.toxiproxy.proxyPort)) "toxiproxy.proxyPort" -}}
+{{- range (include "openddil.uplinkLinks" . | fromYamlArray) -}}{{- $_ := set $taken (toString (int .port)) (printf "the uplink proxy of tier %s" .id) -}}{{- end -}}
+{{- range (include "openddil.metricsLinks" . | fromYamlArray) -}}
+{{- if hasKey $taken (toString (int .port)) -}}
+{{- fail (printf "tierMetrics.followLink: port %d for tier %s collides with %s: change toxiproxy.metricsPortBase" (int .port) .id (get $taken (toString (int .port)))) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

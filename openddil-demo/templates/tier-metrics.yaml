@@ -9,8 +9,10 @@ cut leaves it scraping and buffering, and it sends what it held on the heal.
 THE CUT. The collector's component label contains its tier id, so
 scripts/sever-tier.sh counts it as part of the site and isolates it with the
 rest. linkControl (toxiproxy) does NOT sever this path: its proxies carry the
-Kafka uplinks only. Until a metrics proxy exists, a link switched off on
-screen still lets metrics through.
+Kafka uplinks only. With tierMetrics.followLink off, a link switched off on
+screen still lets metrics through. With it on, the collector writes through
+the proxy `metrics-<id>`, which follows every uplink on the path to the hub,
+and the receiver admits only toxiproxy.
 
 ABSENCE IS VISIBLE. Targets are static names on headless Services, not
 discovered pods: a missing pod reads `up 0`, where discovery would drop the
@@ -20,6 +22,7 @@ target and read nothing.
 {{- $m := .Values.tierMetrics -}}
 {{- include "openddil.tierMetricsValidate" . -}}
 {{- $hubUrl := printf "http://%s-metrics-hub%s:%d/api/v1/write" .Release.Name (include "openddil.svcDomain" .) (int $m.port) -}}
+{{- $metricsLinks := include "openddil.metricsLinks" . | fromYamlArray -}}
 {{- $image := include "openddil.thirdPartyImage" $m.image -}}
 {{- $pull := include "openddil.pullPolicy" (dict "policy" $m.image.pullPolicy "root" .) -}}
 {{- range $id := $m.tiers }}
@@ -50,7 +53,11 @@ spec:
   selector:
     {{- include "openddil.selectorLabels" (dict "component" (printf "tier-%s-%s" $t.job $id) "root" $root) | nindent 4 }}
 {{- end }}
-{{- $config := include "openddil.tierMetricsConfig" (dict "root" $root "id" $id "name" $name "targets" $targets "hubUrl" $hubUrl) }}
+{{- $tierUrl := $hubUrl }}
+{{- range $metricsLinks }}{{- if eq (.id | toString) ($id | toString) }}
+{{- $tierUrl = printf "http://%s-toxiproxy%s:%d/api/v1/write" $root.Release.Name (include "openddil.svcDomain" $root) (.port | int) }}
+{{- end }}{{- end }}
+{{- $config := include "openddil.tierMetricsConfig" (dict "root" $root "id" $id "name" $name "targets" $targets "hubUrl" $tierUrl) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -249,10 +256,16 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
+        {{- if $metricsLinks }}
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" "toxiproxy" "root" $root) | nindent 14 }}
+        {{- else }}
         {{- range $id := $m.tiers }}
         - podSelector:
             matchLabels:
               {{- include "openddil.selectorLabels" (dict "component" (printf "tier-metrics-%s" $id) "root" $root) | nindent 14 }}
+        {{- end }}
         {{- end }}
         - podSelector:
             matchLabels:

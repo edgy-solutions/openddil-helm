@@ -335,6 +335,10 @@ toxiproxy:
   # that broker's Service port -- so it is fully deterministic and needs
   # no state.
   uplinkPortBase: 18400
+  # Base port for the `metrics-<id>` proxies (tierMetrics.followLink): this
+  # value plus the tier's index in `tierMetrics.tiers`. Used for toxiproxy's
+  # listen port and its Service port.
+  metricsPortBase: 18500
 
 # --- Electric SQL -----------------------------------------------------------
 electric:
@@ -410,7 +414,8 @@ electric:
 # Through a cut the collector keeps scraping and holds samples up to
 # bufferMaxTime. It holds them for the process's life: a collector that
 # restarts during a cut loses what it had not sent. linkControl does not sever
-# this path (templates/tier-metrics.yaml says why).
+# this path, unless tierMetrics.followLink.enabled (templates/tier-metrics.yaml
+# says why).
 tierMetrics:
   enabled: false
   tiers: []                  # tier ids, e.g. [edge-01]; each must be a tier node
@@ -429,6 +434,13 @@ tierMetrics:
     limits:   { cpu: 200m, memory: 256Mi }
   remoteWrite:
     url: ""                  # "" = the receiver below; set it to use your own, and no receiver renders
+  # followLink: the collector writes through toxiproxy proxy `metrics-<id>`,
+  # which a follower keeps on only while every uplink between the tier and
+  # the hub is on. A link switched off on screen then cuts metrics too.
+  # Toxics (latency, bandwidth) are not mirrored; only enabled.
+  followLink:
+    enabled: false           # needs linkControl.enabled and the in-chart receiver (remoteWrite.url "")
+    intervalSeconds: 2       # how often the follower reads the uplinks; a cut reaches metrics within this
   hub:
     retentionTime: 7d
     retentionSize: 1GB       # keep it under sizeLimit

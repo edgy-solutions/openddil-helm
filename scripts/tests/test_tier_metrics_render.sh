@@ -13,6 +13,11 @@
 #      renders with the Electric lockdown only.
 #   E. remoteWrite.url: that url, and no receiver.
 #   F. refusals: no tiers; an unknown tier; a tier that is not a tier node.
+#   G. followLink: refused without linkControl and with an own url; off, it
+#      renders as linkControl + tierMetrics alone; on, the collector writes
+#      through toxiproxy proxy metrics-<id>, a follower container keeps it on
+#      only while the uplinks are, the receiver admits toxiproxy only; a port
+#      clash is refused.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="${CHART:-$HERE/../../openddil-demo}"
@@ -102,6 +107,58 @@ for name, a, want in (
 nopep = render("--set", "tierNode.enabled=true", "--set", "tierMetrics.enabled=true", "--set", "tierMetrics.tiers={edge-01}")
 c3 = yaml.safe_load(nopep[("ConfigMap", "t-tier-metrics-edge-01")]["data"]["prometheus.yml"])
 ok("F without releasability there is no PEP target", [s["job_name"] for s in c3["scrape_configs"]] == ["projector", "electric"])
+
+# --- G. followLink -----------------------------------------------------------
+import json, re
+LC = BASE + ["--set", "linkControl.enabled=true"]
+FL = ["--set", "tierMetrics.enabled=true", "--set", "tierMetrics.tiers={edge-01}"]
+ON_FL = ["--set", "tierMetrics.followLink.enabled=true"]
+r = helm(*BASE, *FL, *ON_FL)
+ok("G1 followLink without linkControl is refused", r.returncode != 0 and "needs linkControl.enabled" in r.stderr, r.stderr.strip()[-200:])
+r = helm(*LC, *FL, *ON_FL, "--set", "tierMetrics.remoteWrite.url=http://x:9/api/v1/write")
+ok("G2 followLink with an own url is refused", r.returncode != 0 and "in-chart receiver only" in r.stderr, r.stderr.strip()[-200:])
+
+g3 = render(*LC, *FL)
+g3json = json.loads(g3[("ConfigMap", "t-toxiproxy-config")]["data"]["toxiproxy.json"])
+g3dep = g3[("Deployment", "t-toxiproxy")]
+g3url = yaml.safe_load(g3[("ConfigMap", "t-tier-metrics-edge-01")]["data"]["prometheus.yml"])["remote_write"][0]["url"]
+dom = re.match(r"http://t-metrics-hub(.*):9090/api/v1/write$", g3url)
+ok("G3 followLink off: the collector writes to the hub", dom is not None, g3url)
+dom = dom.group(1) if dom else ""
+ok("G3 followLink off: no metrics proxy in toxiproxy.json", not [p for p in g3json if p["name"].startswith("metrics-")], g3json)
+ok("G3 followLink off: one toxiproxy container, no follow checksum, no follow keys",
+   len(g3dep["spec"]["template"]["spec"]["containers"]) == 1
+   and "checksum/metrics-follow" not in g3dep["spec"]["template"]["metadata"]["annotations"]
+   and set(g3[("ConfigMap", "t-toxiproxy-config")]["data"]) == {"toxiproxy.json"})
+
+g4 = render(*LC, *FL, *ON_FL)
+g4json = json.loads(g4[("ConfigMap", "t-toxiproxy-config")]["data"]["toxiproxy.json"])
+mp = [p for p in g4json if p["name"] == "metrics-edge-01"]
+ok("G4 metrics-edge-01 proxy fronts the receiver",
+   mp == [{"name": "metrics-edge-01", "listen": "0.0.0.0:18500", "upstream": "t-metrics-hub%s:9090" % dom, "enabled": True}], mp)
+ok("G4 the uplink proxies are unchanged", [p for p in g4json if p["name"].startswith("uplink-")] == g3json)
+ok("G4 metrics-links follows edge-01 then region-east",
+   g4[("ConfigMap", "t-toxiproxy-config")]["data"]["metrics-links"] == "metrics-edge-01 uplink-edge-01 uplink-region-east" + chr(10),
+   g4[("ConfigMap", "t-toxiproxy-config")]["data"].get("metrics-links"))
+dep = g4[("Deployment", "t-toxiproxy")]
+cs = {c["name"]: c for c in dep["spec"]["template"]["spec"]["containers"]}
+col = g4[("Deployment", "t-tier-metrics-edge-01")]["spec"]["template"]["spec"]["containers"][0]
+ok("G4 the follower runs the collector's image", "metrics-follow" in cs and cs["metrics-follow"]["image"] == col["image"], list(cs))
+ok("G4 the toxiproxy container carries port 18500", 18500 in [p["containerPort"] for p in cs["toxiproxy"]["ports"]])
+ok("G4 the Service carries port 18500", 18500 in [p["port"] for p in g4[("Service", "t-toxiproxy")]["spec"]["ports"]])
+gurl = yaml.safe_load(g4[("ConfigMap", "t-tier-metrics-edge-01")]["data"]["prometheus.yml"])["remote_write"][0]["url"]
+ok("G4 the collector writes through the proxy", gurl == "http://t-toxiproxy%s:18500/api/v1/write" % dom, gurl)
+frm = [s["matchLabels"] for r in g4[("NetworkPolicy", "t-metrics-hub-collectors-only")]["spec"]["ingress"] for f in r["from"] for s in [f["podSelector"]]]
+ok("G4 the receiver admits toxiproxy and metrics readers, not collectors",
+   len(frm) == 2 and any(m.get("openddil.io/metrics-reader") == "true" for m in frm)
+   and any(m.get("app.kubernetes.io/component") == "toxiproxy" or "toxiproxy" in m.values() for m in frm)
+   and not any("tier-metrics-edge-01" in m.values() for m in frm), frm)
+ann = dep["spec"]["template"]["metadata"]["annotations"]
+ok("G4 checksum/config changed and checksum/metrics-follow is present",
+   ann["checksum/config"] != g3dep["spec"]["template"]["metadata"]["annotations"]["checksum/config"] and "checksum/metrics-follow" in ann, ann)
+
+r = helm(*LC, *FL, *ON_FL, "--set", "toxiproxy.metricsPortBase=18400")
+ok("G5 a metrics port equal to an uplink port is refused", r.returncode != 0 and "port 18400" in r.stderr, r.stderr.strip()[-200:])
 print("%d failed" % bad)
 sys.exit(1 if bad else 0)
 PYEOF
