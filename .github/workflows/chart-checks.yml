@@ -488,3 +488,6 @@ jobs:
 
       - name: Release retag test
         run: bash scripts/tests/test_release_retag.sh
+
+      - name: Build workflow tag test
+        run: bash scripts/tests/test_build_bundle_tags.sh
