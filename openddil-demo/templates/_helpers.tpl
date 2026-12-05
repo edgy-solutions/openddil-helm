@@ -1204,6 +1204,30 @@ change. Without it a flood fills the region broker's volume.
 {{- end }}
 
 {{/*
+openddil.validateEdgeIdentity — render-time guard for `edges[].id` and `edges[].region`.
+
+Every edge declares its tier identity: `id` and `region`. The chart passes
+them to the edge's sensor-ingest as OPENDDIL_EDGE_ID and OPENDDIL_REGION_ID,
+and the sensor-ingest refuses to start without them. A missing or blank one
+therefore fails the render here, naming the entry, instead of a crash-loop at
+start.
+
+Usage: {{ include "openddil.validateEdgeIdentity" . }}
+Called unconditionally from hub.yaml.
+*/}}
+{{- define "openddil.validateEdgeIdentity" -}}
+{{- range $i, $edge := .Values.edges -}}
+{{- $id := trim (toString (default "" $edge.id)) -}}
+{{- $region := trim (toString (default "" $edge.region)) -}}
+{{- if eq $id "" -}}
+{{- fail (printf "edges[%d] has no id: every edge declares its tier identity (id and region)" $i) -}}
+{{- else if eq $region "" -}}
+{{- fail (printf "edges[%d] (id %s) has no region: every edge declares its tier identity (id and region)" $i $id) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 openddil.validateEdgeAttachment — render-time guard for `edges[].attachment`.
 
 An edge MAY declare `attachment: tier | hq` (see values.yaml's `edges:`
