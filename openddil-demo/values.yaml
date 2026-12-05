@@ -2000,7 +2000,8 @@ tierNode:
     #                     cache at the time of the read. No OOMKilled
     #                     termination was read. Raising the limit would raise
     #                     the derived RocksDB budget with it (see above).
-    #   cpu request 150m <- unchanged: 0.013-0.060 cores average.
+    #   cpu request 150m <- unchanged: 0.017-0.021 cores average over two
+    #                     hours; 0.013-0.060 in single reads.
     #   cpu limit   1    <- was 500m. Throttled 14 s, 6 s and 5 s in two
     #                     hours (edge, edge, region) at 500m, during bursts;
     #                     the root server already runs with 1.
