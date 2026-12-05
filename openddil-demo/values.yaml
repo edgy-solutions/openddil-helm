@@ -419,11 +419,11 @@ restate:
   # chart (kubelet stats; RSS excludes file cache, "peak" includes it):
   #   request 768Mi  <- RSS 346 MiB after 16 days, 459 MiB after 3 days;
   #                     working set 277-530 MiB; peak 623 MiB since start.
-  #                     512Mi sat below the busier server's RSS.
+  #                     512Mi sat below the busier server's working set.
   #   limit   2Gi    <- unchanged. The RocksDB budget is half of it (1 GiB),
   #                     and the block cache fills toward the budget whatever
   #                     the data size, so a higher limit buys cache, not room.
-  #   cpu 250m / 1   <- unchanged: 0.009-0.011 cores average.
+  #   cpu 250m / 1   <- unchanged: 0.009 cores average over two hours.
   resources:
     requests: { cpu: 250m, memory: 768Mi }
     limits:   { cpu: "1",  memory: 2Gi }
