@@ -1,0 +1,27 @@
+# Optional images released alongside suite v2.0.0.
+#
+# release/suite-v2.0.0.yaml is the release: the chart, the bundle and the
+# images the chart runs by default. This file lists images that ship with
+# v2.0.0 but are not part of that set. Each carries a v2.0.0 tag on the digest
+# below, added by retag after the release. Nothing was rebuilt.
+#
+# This file is not read by release.yml or release-retag.yml.
+#
+# How the v2.0.0 chart (0.1.166) names each one, and what an install that uses
+# it must set to run the digest below:
+#   tak-server  egress.tak.image, off by default. The chart default pulls
+#               :latest, which is a later build. Set egress.tak.image.digest.
+#   dis-sim     exerciseControl.stubAdapter.image, off by default. The chart
+#               default pulls :1.0, which is a later build. Set
+#               exerciseControl.stubAdapter.image.digest.
+#   simulator   not referenced by the chart. It is the demo repo's standalone
+#               fleet simulator, built from the same commit as frontend and
+#               egress v2.0.0.
+suite: v2.0.0
+optional:
+  - {name: tak-server, image: ghcr.io/edgy-solutions/openddil/tak-server, digest: "sha256:4fa7e872726c55be3b46420ba1c151a957eb0cf7e5f79123f9358e1993e66305", repo: edgy-solutions/openddil-demo, commit: 4ab91204af35169fad5cb99641b5374985b31e4a, tag: v2.0.0, role: egress sink}
+  # The dis-sim build carries no revision label or provenance. It was built on
+  # 2026-10-19, and the last commit to tools/dis-sim before that date is the
+  # one named here.
+  - {name: dis-sim, image: ghcr.io/edgy-solutions/openddil/dis-sim, digest: "sha256:2a0c701addc4ab71f74e219d3292d4800b6ee44b014c99a8a55def9d9fa39b04", repo: edgy-solutions/openddil-customer-bundle-example, commit: c79b5b08feb8ff38349f32945b9d9545a5fa36fa, tag: v2.0.0, role: exercise adapter}
+  - {name: simulator, image: ghcr.io/edgy-solutions/openddil/simulator, digest: "sha256:82ac261eaf4173751fe59c2ae74da87fdf6c699240d30cec17a1aa7b8547f640", repo: edgy-solutions/openddil-demo, commit: 3c2405250fa3340da36ef39aac47ed7afaa6542f, tag: v2.0.0, role: standalone simulator}
