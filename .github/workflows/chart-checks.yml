@@ -488,3 +488,8 @@ jobs:
 
       - name: Release retag test
         run: bash scripts/tests/test_release_retag.sh
+
+      # labelPolicy: off renders nothing; on wires the PEPs, the edge stamps and the projectors.
+      # The renders are piped, never saved.
+      - name: Label policy render test
+        run: bash scripts/tests/test_label_policy_render.sh

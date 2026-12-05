@@ -3780,3 +3780,100 @@ strategy:
     claimName: {{ printf "%s-handle-state" .name }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+  labelPolicy -- the label policy set and the label switches (values.labelPolicy).
+  All off by default; with every key at its default none of these helpers
+  renders anything. The set is one content-named ConfigMap mounted read-only
+  at /labels; the services read OPENDDIL_LABEL_POLICY_SET as an absolute path
+  into it. Per-tier overrides live in labelPolicy.tiers.<id> ("hq" = the hub).
+*/}}
+{{- define "openddil.labelPolicyConfigMapName" -}}
+{{- $lp := .Values.labelPolicy | default dict -}}
+{{- $ps := $lp.policySet | default dict -}}
+{{- if toString ($ps.index | default "") -}}
+{{ .Release.Name }}-label-policy-{{ toJson ($ps.files | default dict) | sha256sum | trunc 10 }}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyFor" -}}
+{{- $lp := .root.Values.labelPolicy | default dict -}}
+{{- $ps := $lp.policySet | default dict -}}
+{{- $o := index ($lp.tiers | default dict) .id | default dict -}}
+{{- $set := ne (toString ($ps.index | default "")) "" -}}
+{{- if hasKey $o "policySet" -}}{{- $set = and $set $o.policySet -}}{{- end -}}
+{{- $out := dict "policySet" (ternary true false $set) -}}
+{{- range $k := list "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "declarationDims" -}}
+{{- $v := ternary (get $o $k) (get $lp $k) (hasKey $o $k) -}}
+{{- $_ := set $out $k (ternary true false (default false $v)) -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyValidate" -}}
+{{- $lp := .Values.labelPolicy | default dict -}}
+{{- $ps := $lp.policySet | default dict -}}
+{{- $index := toString ($ps.index | default "") -}}
+{{- $files := $ps.files | default dict -}}
+{{- range $name, $content := $files -}}
+{{- if not (regexMatch "^[-._a-zA-Z0-9]+$" $name) -}}{{- fail (printf "labelPolicy.policySet.files: file name %q does not match ^[-._a-zA-Z0-9]+$" $name) -}}{{- end -}}
+{{- if not (kindIs "string" $content) -}}{{- fail (printf "labelPolicy.policySet.files: the value of %q is not a string" $name) -}}{{- end -}}
+{{- end -}}
+{{- if and (eq $index "") $files -}}{{- fail "labelPolicy.policySet.files is non-empty while labelPolicy.policySet.index is empty: set the index or drop the files" -}}{{- end -}}
+{{- if and (ne $index "") (not (hasKey $files $index)) -}}{{- fail (printf "labelPolicy.policySet.index %q is not a key of labelPolicy.policySet.files" $index) -}}{{- end -}}
+{{- $ids := list "hq" -}}
+{{- range (include "openddil.tierList" . | fromYamlArray) -}}{{- $ids = append $ids .id -}}{{- end -}}
+{{- $switches := list "policySet" "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "declarationDims" -}}
+{{- range $id, $o := ($lp.tiers | default dict) -}}
+{{- if not (has $id $ids) -}}{{- fail (printf "labelPolicy.tiers: %q is neither hq nor a tier id" $id) -}}{{- end -}}
+{{- if not (kindIs "map" $o) -}}{{- fail (printf "labelPolicy.tiers.%s must be a map of switches" $id) -}}{{- end -}}
+{{- range $k, $_ := $o -}}
+{{- if not (has $k $switches) -}}{{- fail (printf "labelPolicy.tiers.%s: unknown switch %q (allowed: %s)" $id $k (join ", " $switches)) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $root := . -}}
+{{- range $id := $ids -}}
+{{- $p := include "openddil.labelPolicyFor" (dict "id" $id "root" $root) | fromYaml -}}
+{{- if and $p.projectorSticky (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorSticky needs projectorAppend at tier %q" $id) -}}{{- end -}}
+{{- if and $p.keyFilter (not $p.policySet) -}}{{- fail (printf "labelPolicy: keyFilter needs the policy set at tier %q" $id) -}}{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyPepEnv" -}}
+{{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
+{{- $items := list -}}
+{{- if $p.policySet -}}{{- $items = append $items (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" .root.Values.labelPolicy.policySet.index)) -}}{{- end -}}
+{{- if $p.keyFilter -}}{{- $items = append $items (dict "name" "OPENDDIL_LABEL_KEY_FILTER" "value" "true") -}}{{- end -}}
+{{- if $p.arrivalsDims -}}{{- $items = append $items (dict "name" "OPENDDIL_ARRIVALS_DIMS" "value" "true") -}}{{- end -}}
+{{- if $items -}}{{- toYaml $items -}}{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyStampEnv" -}}
+{{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
+{{- if $p.policySet -}}
+{{- toYaml (list (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" .root.Values.labelPolicy.policySet.index))) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyProjectorEnv" -}}
+{{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
+{{- $items := list -}}
+{{- if $p.projectorAppend -}}{{- $items = append $items (dict "name" "PROJECTOR_LABEL_APPEND" "value" "1") -}}{{- end -}}
+{{- if $p.projectorSticky -}}{{- $items = append $items (dict "name" "PROJECTOR_LABEL_STICKY" "value" "1") -}}{{- end -}}
+{{- if $p.declarationDims -}}{{- $items = append $items (dict "name" "PROJECTOR_DECLARATION_DIMS" "value" "1") -}}{{- end -}}
+{{- if $items -}}{{- toYaml $items -}}{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyVolume" -}}
+{{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
+{{- if $p.policySet -}}
+{{- toYaml (list (dict "name" "label-policy" "configMap" (dict "name" (include "openddil.labelPolicyConfigMapName" .root)))) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyMount" -}}
+{{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
+{{- if $p.policySet -}}
+{{- toYaml (list (dict "name" "label-policy" "mountPath" "/labels" "readOnly" true)) -}}
+{{- end -}}
+{{- end }}

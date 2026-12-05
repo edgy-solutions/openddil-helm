@@ -1,3 +1,4 @@
+{{- include "openddil.labelPolicyValidate" . }}
 {{- /*
    hub.yaml — HQ-tier services that depend on infrastructure (postgres-hq,
    redpanda-hq) being up:
@@ -1124,6 +1125,9 @@ spec:
             {{- if .Values.edgeAssignment.configMap }}
             {{- include "openddil.edgeAssignmentEnv" . | nindent 12 }}
             {{- end }}
+{{- with (include "openddil.labelPolicyProjectorEnv" (dict "id" "hq" "root" .)) }}
+{{- . | nindent 12 }}
+{{- end }}
           ports:
             - name: metrics
               containerPort: {{ .Values.projector.port }}
