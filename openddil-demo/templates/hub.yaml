@@ -13,6 +13,7 @@
      * projector-hq (HQ-cluster topic projection to postgres-hq)
      * frontend (nginx-served static + /proxies/ proxy to the PEP)
 */}}
+{{- include "openddil.validateEdgeIdentity" . }}
 {{- include "openddil.validateEdgeAttachment" . }}
 {{- include "openddil.validateLinkStatus" . }}
 {{- include "openddil.validateSiteTable" . }}
