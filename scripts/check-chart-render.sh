@@ -2229,7 +2229,8 @@ rm -rf "$G20_DIR"
 # egress.tak.enabled (TAK server + adapter), egress.tak.tls.enabled (TLS
 # proxy), tierNode.enabled (tier store), tierNode.topaz.enabled (tier topaz),
 # cmReports.enabled (connect on the hub). exerciseControl.enabled (+ adapter
-# endpoint) and resetJob.enabled are also on (reset runner).
+# endpoint) and resetJob.enabled are also on (reset runner), and
+# tierMetrics.enabled (Prometheus).
 echo "guard 21: images-pullable hook probes exactly the rendered image set"
 G21_DIR="$(mktemp -d)"
 render > "$G21_DIR/v1.yaml"
@@ -2242,7 +2243,8 @@ render --set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true \
   --set egress.tak.tls.secretName=guard21-secret --set-json 'egress.tak.tls.allowedClientCNs=["guard21-cn"]' \
   --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true \
   --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api \
-  --set exerciseControl.resetJob.enabled=true > "$G21_DIR/v5.yaml"
+  --set exerciseControl.resetJob.enabled=true \
+  --set tierMetrics.enabled=true --set 'tierMetrics.tiers={edge-01}' > "$G21_DIR/v5.yaml"
 cat > "$G21_DIR/check.py" <<'G21PY'
 import sys, yaml
 PODS = ("Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")

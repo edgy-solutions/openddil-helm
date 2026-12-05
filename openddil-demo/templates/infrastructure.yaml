@@ -9,7 +9,12 @@
        all four clusters
 */}}
 
+{{- /* tierMetrics.followLink adds a `metrics-<id>` proxy per listed tier and a
+       follower container (files/metrics-link-follow.sh); see tier-metrics.yaml. */ -}}
 {{- if include "openddil.linkControlEnabled" . }}
+{{- $metricsLinks := include "openddil.metricsLinks" . | fromYamlArray }}
+{{- $linksText := "" }}
+{{- range $metricsLinks }}{{ $linksText = printf "%s%s %s\n" $linksText .proxy (join " " .follows) }}{{- end }}
 # =============================================================================
 # Toxiproxy — DDIL sever mechanism (linkControl.enabled only)
 # =============================================================================
@@ -31,6 +36,12 @@ metadata:
 data:
   toxiproxy.json: |
 {{- include "openddil.toxiproxyConfigJson" . | nindent 4 }}
+{{- if $metricsLinks }}
+  metrics-link-follow.sh: |
+{{ .Files.Get "files/metrics-link-follow.sh" | indent 4 }}
+  metrics-links: |
+{{ $linksText | indent 4 }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -52,6 +63,9 @@ spec:
         # or a parent flip -- needs this to roll the pod; nothing else
         # would, since the ConfigMap's own content isn't in the pod spec.
         checksum/config: {{ include "openddil.toxiproxyConfigJson" . | sha256sum }}
+        {{- if $metricsLinks }}
+        checksum/metrics-follow: {{ printf "%s%s" (.Files.Get "files/metrics-link-follow.sh") $linksText | sha256sum }}
+        {{- end }}
       labels:
         {{- include "openddil.podLabels" . | nindent 8 }}
         {{- include "openddil.selectorLabels" (dict "component" "toxiproxy" "root" .) | nindent 8 }}
@@ -81,16 +95,52 @@ spec:
             - name: {{ .listenerName | replace "_" "-" }}
               containerPort: {{ .port | int }}
             {{- end }}
+            {{- range $i, $l := $metricsLinks }}
+            - name: metrics-{{ $i }}
+              containerPort: {{ $l.port | int }}
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/toxiproxy.json
               subPath: toxiproxy.json
           resources:
             {{- toYaml .Values.toxiproxy.resources | nindent 12 }}
+        {{- if $metricsLinks }}
+        # Keeps each metrics-<id> proxy on only while every uplink proxy on
+        # its path to the hub is on (fail closed; toxics are not mirrored).
+        - name: metrics-follow
+          image: "{{ include "openddil.thirdPartyImage" .Values.tierMetrics.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.tierMetrics.image.pullPolicy "root" .) }}
+          command: ["/bin/sh", "/etc/metrics-follow/metrics-link-follow.sh"]
+          env:
+            - name: TOXI_URL
+              value: "http://127.0.0.1:{{ .Values.toxiproxy.proxyPort }}"
+            - name: LINKS_FILE
+              value: /etc/metrics-follow/metrics-links
+            - name: FOLLOW_INTERVAL
+              value: {{ .Values.tierMetrics.followLink.intervalSeconds | quote }}
+          volumeMounts:
+            - name: metrics-follow
+              mountPath: /etc/metrics-follow
+              readOnly: true
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+            limits: { cpu: 50m, memory: 32Mi }
+        {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ .Release.Name }}-toxiproxy-config
+        {{- if $metricsLinks }}
+        - name: metrics-follow
+          configMap:
+            name: {{ .Release.Name }}-toxiproxy-config
+            items:
+              - key: metrics-link-follow.sh
+                path: metrics-link-follow.sh
+              - key: metrics-links
+                path: metrics-links
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -109,6 +159,11 @@ spec:
     - name: {{ .listenerName | replace "_" "-" }}
       port: {{ .port | int }}
       targetPort: {{ .listenerName | replace "_" "-" }}
+    {{- end }}
+    {{- range $i, $l := $metricsLinks }}
+    - name: metrics-{{ $i }}
+      port: {{ $l.port | int }}
+      targetPort: metrics-{{ $i }}
     {{- end }}
 ---
 {{- end }}
