@@ -1204,13 +1204,32 @@ change. Without it a flood fills the region broker's volume.
 {{- end }}
 
 {{/*
-openddil.validateEdgeIdentity — render-time guard for `edges[].id` and `edges[].region`.
+openddil.edgeRegionId — the region identity an edge stamps (OPENDDIL_REGION_ID).
 
-Every edge declares its tier identity: `id` and `region`. The chart passes
-them to the edge's sensor-ingest as OPENDDIL_EDGE_ID and OPENDDIL_REGION_ID,
-and the sensor-ingest refuses to start without them. A missing or blank one
-therefore fails the render here, naming the entry, instead of a crash-loop at
-start.
+Takes one `edges[]` entry. Returns the bare string: the trimmed `parent`,
+else the trimmed `region`, else the literal `hq`. A blank value counts as
+absent. This is NOT openddil.effectiveParent: an unmanaged parent is not
+collapsed to `hq` here, it is stamped as declared.
+
+Usage: {{ include "openddil.edgeRegionId" $edge }}
+*/}}
+{{- define "openddil.edgeRegionId" -}}
+{{- $parent := trim (toString (default "" .parent)) -}}
+{{- $region := trim (toString (default "" .region)) -}}
+{{- if ne $parent "" -}}{{- $parent -}}
+{{- else if ne $region "" -}}{{- $region -}}
+{{- else -}}hq
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.validateEdgeIdentity — render-time guard for `edges[].id`.
+
+Every edge declares its tier identity `id`. The chart passes it to the edge's
+sensor-ingest as OPENDDIL_EDGE_ID, and the sensor-ingest refuses to start
+without it. A missing or blank id therefore fails the render here, naming the
+entry, instead of a crash-loop at start. `region` is not required: the region
+env falls back per openddil.edgeRegionId (parent, region, hq).
 
 Usage: {{ include "openddil.validateEdgeIdentity" . }}
 Called unconditionally from hub.yaml.
@@ -1218,11 +1237,8 @@ Called unconditionally from hub.yaml.
 {{- define "openddil.validateEdgeIdentity" -}}
 {{- range $i, $edge := .Values.edges -}}
 {{- $id := trim (toString (default "" $edge.id)) -}}
-{{- $region := trim (toString (default "" $edge.region)) -}}
 {{- if eq $id "" -}}
-{{- fail (printf "edges[%d] has no id: every edge declares its tier identity (id and region)" $i) -}}
-{{- else if eq $region "" -}}
-{{- fail (printf "edges[%d] (id %s) has no region: every edge declares its tier identity (id and region)" $i $id) -}}
+{{- fail (printf "edges[%d] has no id: every edge declares its tier identity (id)" $i) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

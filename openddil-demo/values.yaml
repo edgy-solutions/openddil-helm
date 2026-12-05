@@ -89,10 +89,10 @@ jobs:
 # embedded in service names, hostnames advertised to Kafka, and FAUST_APP_ID.
 # Region binding controls which faust-regional aggregator the edge feeds.
 #
-# `id` and `region` are required on every entry. Together they are this
-# edge's declared tier identity, stamped on every record its sensor-ingest
-# publishes. A missing or blank one fails the render
-# (openddil.validateEdgeIdentity) rather than crash-looping the pod at start.
+# `id` is required on every entry: it is this edge's declared tier identity,
+# stamped on every record its sensor-ingest publishes. A missing or blank id
+# fails the render (openddil.validateEdgeIdentity). The edge's region identity
+# is its `parent`, else its `region`, else `hq`.
 #
 # Each entry may also carry `attachment: tier | hq` (optional, declared only
 # -- never inferred). It tells the HQ screens how this edge's rows reach

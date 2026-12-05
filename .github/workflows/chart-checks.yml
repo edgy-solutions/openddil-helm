@@ -356,8 +356,9 @@ jobs:
       - name: Entity assignment render test
         run: bash scripts/tests/test_entity_assignment.sh
 
-      # Every edge must declare id and region: the render fails, naming the
-      # entry, instead of the sensor-ingest crash-looping at start.
+      # Every edge must declare id: the render fails, naming the entry,
+      # instead of the sensor-ingest crash-looping at start. The region env
+      # falls back parent, region, hq.
       - name: Edge identity render test
         run: bash scripts/tests/test_edge_identity_render.sh
 
