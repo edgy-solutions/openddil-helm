@@ -9,6 +9,10 @@
 #   A. default values: no egress-handoff Deployment, and the default render's
 #      sha256 equals master ebd462f's (also with releasability.enabled=true,
 #      which is what renders egress.yaml).
+#   B. one one-way route, handoff enabled: exactly one egress-handoff
+#      Deployment, consumer group hq/egress-handoff, the retry env.
+#   C. one one-way route, handoff disabled: no Deployment.
+#   D. enabled with no one-way route: no Deployment.
 #   E. 1g: a forwarder entry on the one-way sink_topic fails the render and
 #      names the entry; the same for handoff_topic.
 #   F. 1h: an intake entry from the one-way destination fails the render and
@@ -71,6 +75,24 @@ got="$(helm template r "$CHART" --set releasability.enabled=true 2>"$TMP/a1.err"
 check "A releasability on: render sha256 equals master's" "$got" "$MASTER_RELEASABILITY_SHA256"
 out="$(facts "$TMP/a2.err")" || { echo "FAIL: default render failed"; head -5 "$TMP/a2.err"; exit 1; }
 check "A default: no egress-handoff Deployment" "$out" "COUNT 0"
+
+# B
+out="$(facts "$TMP/b.err" --set-json "egress.routes=$ONEWAY" --set egress.handoff.enabled=true)" \
+  || { echo "FAIL: render (B) failed"; head -5 "$TMP/b.err"; exit 1; }
+check "B one-way + enabled: one Deployment, group, command, retry env" "$out" "GROUP hq/egress-handoff
+CMD python -u /app/handoff.py
+RETRY 86400
+COUNT 1"
+out="$(facts "$TMP/b2.err" --set-json "egress.routes=$ONEWAY" --set egress.handoff.enabled=true --set-string egress.handoff.retryMaxS=30 | grep '^RETRY')"
+check "B retryMaxS flows to the env" "$out" "RETRY 30"
+
+# C
+out="$(facts "$TMP/c.err" --set-json "egress.routes=$ONEWAY")" || { echo "FAIL: render (C) failed"; head -5 "$TMP/c.err"; exit 1; }
+check "C one-way, handoff disabled: no Deployment" "$out" "COUNT 0"
+
+# D
+out="$(facts "$TMP/d.err" --set-json "egress.routes=$ORDINARY" --set egress.handoff.enabled=true)" || { echo "FAIL: render (D) failed"; head -5 "$TMP/d.err"; exit 1; }
+check "D enabled, no one-way route: no Deployment" "$out" "COUNT 0"
 
 # refused <case> <needle...> -- reads helm args from ARGS; render must fail and the error must hold each needle
 refused() {
