@@ -793,6 +793,12 @@ spec:
         {{- end }}
 {{- end }}
 {{- if and .Values.egress.handoff.enabled $hasOneWay }}
+{{- $handoffProduces := list }}
+{{- range .Values.egress.routes }}
+{{- if and .one_way .handoff_topic }}
+{{- $handoffProduces = append $handoffProduces (printf "hq/%s" .handoff_topic) }}
+{{- end }}
+{{- end }}
 ---
 # egress-handoff -- the last hop for one-way routes (handoff.py): consumes each
 # one-way route's sink_topic and produces it, byte for byte, to the route's
@@ -812,6 +818,10 @@ metadata:
     {{- include "openddil.selectorLabels" (dict "component" "egress-handoff" "root" .) | nindent 4 }}
   annotations:
     openddil.io/consumer-groups: "hq/egress-handoff"
+    # openddil.io/produces-topics -- each one-way route's handoff_topic, on
+    # hq, from the same .Values.egress.routes the routes ConfigMap is
+    # rendered from. (A one-way route without one is refused by routes.py.)
+    openddil.io/produces-topics: {{ $handoffProduces | uniq | join " " | quote }}
 spec:
   replicas: 1
   selector:

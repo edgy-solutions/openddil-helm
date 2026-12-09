@@ -51,6 +51,7 @@ for d in yaml.safe_load_all(sys.stdin):
     if d and d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("-egress-handoff"):
         n += 1
         print("GROUP", d["metadata"].get("annotations", {}).get("openddil.io/consumer-groups", ""))
+        print("PRODUCES", d["metadata"].get("annotations", {}).get("openddil.io/produces-topics", ""))
         for c in d["spec"]["template"]["spec"]["containers"]:
             print("CMD", " ".join(c.get("command") or []))
             for e in c.get("env", []):
@@ -79,7 +80,8 @@ check "A default: no egress-handoff Deployment" "$out" "COUNT 0"
 # B
 out="$(facts "$TMP/b.err" --set-json "egress.routes=$ONEWAY" --set egress.handoff.enabled=true)" \
   || { echo "FAIL: render (B) failed"; head -5 "$TMP/b.err"; exit 1; }
-check "B one-way + enabled: one Deployment, group, command, retry env" "$out" "GROUP hq/egress-handoff
+check "B one-way + enabled: one Deployment, group, produces, command, retry env" "$out" "GROUP hq/egress-handoff
+PRODUCES hq/ow-handoff
 CMD python -u /app/handoff.py
 RETRY 86400
 COUNT 1"
