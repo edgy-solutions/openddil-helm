@@ -2,7 +2,7 @@
 # they are chosen: to change a source, make a helm commit that changes its
 # line here. The build reads this file and nothing else.
 # Format: <repo> <40 lowercase hex commit>, one line per repo, in this order.
-contracts 3194a6181c301250fa3d5c9dc61f87259b43e682
-stack 2c911865027e609975ebe36de777d39ed929648f
+contracts 8d62e6257b1dc05aa5200c7980a2d13e99e30313
+stack fc23974aeda435b516fc71fb5be6a16b3e32ca6c
 tactical-agents e675f758a970be0708796d9c6149dd70a2aec8cc
 demo 37f8bfbbab4fd1e154865df0c7e6d9061a1951b0
