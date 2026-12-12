@@ -1461,8 +1461,8 @@ egress:
     enabled: false
     image:
       name: tak-server
-      tag: "latest"  # not a v2.0.0 release image; kept on its previous tag
-      digest: ""
+      tag: "latest"  # the digest below wins when set; the tag is kept for reading
+      digest: "sha256:4fa7e872726c55be3b46420ba1c151a957eb0cf7e5f79123f9358e1993e66305"
       pullPolicy: ""
     port: 8087
     # taky replays every tracked non-stale event to a client on connect and
@@ -2636,7 +2636,8 @@ exerciseControl:
     # simulator script. The dis-sim image carries no script (the lab sims mount
     # the same kind of ConfigMap). Required when the stub is enabled.
     simSourceConfigMap: ""
-    image: {repository: ghcr.io/edgy-solutions/openddil/dis-sim, tag: "1.0", digest: "", pullPolicy: IfNotPresent}
+    # Pinned by digest: the same dis-sim image the v2.0.0 optional release file lists.
+    image: {repository: ghcr.io/edgy-solutions/openddil/dis-sim, tag: "1.0", digest: "sha256:2a0c701addc4ab71f74e219d3292d4800b6ee44b014c99a8a55def9d9fa39b04", pullPolicy: IfNotPresent}
     port: 8096
     simArgs: ""
     simArgsCycle: []
