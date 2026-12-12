@@ -169,6 +169,9 @@ exerciseControl:
       restart: { method: POST, path: /restart, body: {} }
   resetJob:
     enabled: true
+tierMetrics:
+  enabled: true
+  tiers: [edge-01]
 YAML
 
 # Parse the PowerShell inventory and values-path mapping. Both are plain
