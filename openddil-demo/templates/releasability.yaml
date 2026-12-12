@@ -1230,10 +1230,26 @@ spec:
       {{- include "openddil.selectorLabels" (dict "component" "egress-pane-api" "root" $root) | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    # Every PEP the chart gives OPENDDIL_EGRESS_PANE_URL is admitted: the hub
+    # PEP, and each tier PEP (tier-node.yaml sets the same URL on it, and its
+    # case screen reads the pane through it). Admitting only the hub PEP
+    # refused every tier PEP's call, so a tier's case screen showed no cases.
+    # The tier list and filter are the ones tier-node.yaml renders tier PEPs
+    # from, so this admits exactly the PEPs that exist and nothing else.
     - from:
         - podSelector:
             matchLabels:
               {{- include "openddil.selectorLabels" (dict "component" "pep" "root" $root) | nindent 14 }}
+{{- if $root.Values.tierNode.enabled }}
+{{- $tn := $root.Values.tierNode }}
+{{- range $tier := include "openddil.tierList" $root | fromYamlArray }}
+{{- if or (not $tn.tiers) (has $tier.id $tn.tiers) }}
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" (printf "tier-pep-%s" $tier.id) "root" $root) | nindent 14 }}
+{{- end }}
+{{- end }}
+{{- end }}
       ports:
         - protocol: TCP
           port: {{ $root.Values.egress.paneApi.port }}
