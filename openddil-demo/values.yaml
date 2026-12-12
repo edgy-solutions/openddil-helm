@@ -24,8 +24,8 @@ global:
   # images below are pinned by digest to the v2.0.0 suite
   # (release/suite-v2.0.0.yaml), and a digest wins over any tag. These are
   # pinned past v2.0.0: faust-edge (sha-f672242), cm-service (the :latest
-  # build of commit 5bb2175), frontend and egress (sha-01b5ae4), and
-  # runtime-bundle (the build that adds agents/algorithms).
+  # build of commit 5bb2175), frontend (sha-01b5ae4), egress (sha-33ca635),
+  # projector (sha-733e1d1), and runtime-bundle (sha-c03757e).
   imageTag: "v2.0.0"
 
 # --- Runtime bundle image ---------------------------------------------------
@@ -37,7 +37,7 @@ bundle:
   image:
     name: runtime-bundle
     tag: ""               # Empty -> falls back to global.imageTag
-    digest: "sha256:94fab8f5596ab520fbb80fe8fd873f6ee72df31e113da0de665545dc38c88531"            # Non-empty -> <registry>/<prefix>/<name>@<digest>
+    digest: "sha256:adb451afce4819af3b53a2621969c217d7c73b4205d45b451a6e92b14663fc68"            # Non-empty -> <registry>/<prefix>/<name>@<digest>
                           # bypassing tag entirely. Mirror-time digest
                           # pinning lives in a values-pinned.yaml file
                           # emitted by scripts/mirror-to-artifactory.ps1.
@@ -842,7 +842,7 @@ projector:
   image:
     name: projector
     tag: ""
-    digest: "sha256:330d0efbea9e90af5b5fd3a189c7ac6f818b1666291fd22f96768fd8ba710eb7"
+    digest: "sha256:c83b781d478864f39479723f2a615fa04fc34644f75533f52946bbf093c5a788"
     pullPolicy: ""
   resources:
     requests: { cpu: 100m, memory: 256Mi }
@@ -1438,7 +1438,7 @@ egress:
   image:
     name: egress
     tag: ""
-    digest: "sha256:e6c552036ba69bcc94573214de7b438023278581f3dfa48eaa79dd7ab6d0d2f1"
+    digest: "sha256:827fbf050243d7f350cb6409f84390ce62f14e40310f37f51e93b78e920aef59"
     pullPolicy: ""
   # The destination is a SUBJECT in the entitlements corpus. Absent from the
   # corpus, the gate refuses every record `destination_unknown`.
