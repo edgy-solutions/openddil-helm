@@ -6,8 +6,8 @@ name: Build and publish runtime-bundle image
 # registry-driven builds.
 #
 # It also publishes .../openddil/dis-sim, the DIS generator's image, in a
-# second independent job -- see the comment above `build-dis-sim` for why a
-# fixture image is published here rather than anywhere else.
+# second independent job. That job builds only when dis-sim's source has a
+# commit with no image yet -- see the comment above `build-dis-sim`.
 #
 # Sources: bundle-sources.lock at the root of this repo names the commit of
 # each of the four source repos (contracts, stack, tactical-agents, demo). It
@@ -36,6 +36,9 @@ name: Build and publish runtime-bundle image
 #   :<tag>    a v* tag push, or the `tag` input (never `latest`).
 #   :latest   a push or a dispatch on master. Nothing else moves it: a branch,
 #             a pull request or a tag never does.
+# A sha-<7> that already exists is never rebuilt. The run skips the build and
+# pushes nothing, so a re-run, or a dispatch at the same five commits, cannot
+# put a second digest under one tag or move :latest.
 # A pull request from a fork builds but pushes nothing.
 #
 # Pinning a deployment: the job summary prints `bundle.image.digest`, the
@@ -219,8 +222,37 @@ jobs:
           fi
           echo "tags=$T" >> "$GITHUB_OUTPUT"
 
+      # A sha-<id> names five commits, and builds are not byte-reproducible:
+      # a second build at the same commits would put a new digest under the
+      # same tag and move :latest with it. If the tag exists, the build is
+      # skipped and nothing is pushed. A version goes on an existing bundle
+      # by release-retag.yml, never by a rebuild. A registry error reads as
+      # "absent" and the build runs, as it did before this check existed.
+      - name: Skip if this build already exists
+        id: exists
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          ID: ${{ steps.src.outputs.id }}
+          EXTRA: ${{ inputs.tag }}
+        run: |
+          REG=ghcr.io/${{ github.repository_owner }}/openddil/runtime-bundle
+          if D=$(docker buildx imagetools inspect "$REG:sha-$ID" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest) && [ -n "$D" ] && [ "$D" != null ]; then
+            if [ -n "$EXTRA" ]; then
+              echo "::error::$REG:sha-$ID exists ($D). Add the tag $EXTRA to it with release-retag.yml; a rebuild would put a new digest under it."
+              exit 1
+            fi
+            echo "::notice::$REG:sha-$ID exists ($D): not rebuilt, nothing pushed, :latest not moved"
+            {
+              echo "skip=true"
+              echo "digest=$D"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and push runtime-bundle
         id: build
+        if: steps.exists.outputs.skip != 'true'
         uses: docker/build-push-action@v5
         with:
           # Build context = workspace root (parent of all 5 checked-out
@@ -239,7 +271,7 @@ jobs:
       - name: Pin and compare
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.exists.outputs.digest }}
           COMPARE_TO: ${{ inputs.compare_to }}
         run: |
           REG=ghcr.io/${{ github.repository_owner }}/openddil/runtime-bundle
@@ -313,9 +345,15 @@ jobs:
   # fixture to publish.
   #
   # TRIGGERS: the Dockerfile lives in openddil-customer-bundle-example, so
-  # this repo's `paths` filter cannot see a change to it. With the schedule
-  # removed, a change there is published by the next master push of this repo
-  # or a manual dispatch.
+  # this repo's `paths` filter cannot see a change to it. The job starts on
+  # every master run of this workflow, and builds only when the last commit
+  # that touched tools/dis-sim has no image yet. A change there is published
+  # by the next master push of this repo, or a manual dispatch on master.
+  #
+  # TAGS: :sha-<7>, the first 7 hex of that commit, and :latest. A sha-<7>
+  # that exists is never rebuilt, so :latest moves only when the source
+  # does. :1.0 is not pushed. Every master run used to rebuild and move it;
+  # it now stays where it is. Pin dis-sim by digest or by sha-<7>.
   #
   # SINGLE PLATFORM, ON PURPOSE. linux/amd64 only, because `load: true` is
   # what makes the verification step below possible and load is
@@ -325,17 +363,21 @@ jobs:
   # pre-publish proof that the dependency is really in there -- and the proof
   # is worth more than an architecture nothing in the lab uses.
   #
-  # MASTER ONLY. It pushes :1.0 and :latest, so a pull request, a branch
-  # dispatch or a tag run skips it rather than publish from a branch.
+  # MASTER ONLY. A pull request, a branch dispatch or a tag run skips the
+  # job, so nothing is published from a branch and :latest moves from
+  # master only.
   build-dis-sim:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
+      # Full history: the source commit is the last one that touched
+      # tools/dis-sim, not the branch head.
       - name: Checkout openddil-customer-bundle-example
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/openddil-customer-bundle-example
           path: openddil-customer-bundle-example
+          fetch-depth: 0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -347,11 +389,32 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # :1.0 is the opendis version, which is the whole content of this
-      # image and the wire contract with sensor-ingest's decoder. It moves
-      # when that pin moves and not when a build happens. :latest exists for
-      # the mirror-script convention and is not what the manifests deploy.
+      # The tag is the source commit, so one source gives one tag. If that
+      # tag is already in the registry, every later step is skipped.
+      - name: Find the dis-sim source commit
+        id: src
+        run: |
+          REG=ghcr.io/${{ github.repository_owner }}/openddil/dis-sim
+          C=$(git -C openddil-customer-bundle-example log -1 --format=%H -- tools/dis-sim)
+          if [ -z "$C" ]; then
+            echo "::error::no commit touches tools/dis-sim"
+            exit 1
+          fi
+          T="$REG:sha-${C:0:7}"
+          skip=false
+          if docker buildx imagetools inspect "$T" > /dev/null 2>&1; then
+            skip=true
+            echo "::notice::$T exists: dis-sim not rebuilt, nothing pushed, :latest not moved"
+          fi
+          echo "dis-sim source $C, tag $T, skip=$skip"
+          {
+            echo "commit=$C"
+            echo "tag=$T"
+            echo "skip=$skip"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build dis-sim (load, do not push yet)
+        if: steps.src.outputs.skip != 'true'
         uses: docker/build-push-action@v5
         with:
           context: openddil-customer-bundle-example/tools/dis-sim
@@ -359,8 +422,10 @@ jobs:
           load: true
           push: false
           tags: |
-            ghcr.io/${{ github.repository_owner }}/openddil/dis-sim:1.0
+            ${{ steps.src.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/openddil/dis-sim:latest
+          labels: |
+            org.opencontainers.image.revision=${{ steps.src.outputs.commit }}
 
       # The same pre-publish gate the bundle has for atlas migrations, and
       # the same one build.sh runs locally: prove the dependency is IN the
@@ -369,12 +434,18 @@ jobs:
       # and --network none is what makes a container that would still reach
       # PyPI fail HERE instead of in a lab at 03:00.
       - name: Prove opendis is baked in, with no network
+        if: steps.src.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.src.outputs.tag }}
         run: |
-          docker run --rm --network none \
-            ghcr.io/${{ github.repository_owner }}/openddil/dis-sim:1.0 \
+          docker run --rm --network none "$TAG" \
             python -c "from opendis.dis7 import EntityStatePdu; from opendis.DataOutputStream import DataOutputStream; print('ok')"
 
       - name: Push dis-sim
+        if: steps.src.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.src.outputs.tag }}
         run: |
-          docker push ghcr.io/${{ github.repository_owner }}/openddil/dis-sim:1.0
+          docker push "$TAG"
           docker push ghcr.io/${{ github.repository_owner }}/openddil/dis-sim:latest
+          echo "PIN dis-sim $TAG $(docker buildx imagetools inspect "$TAG" --format '{{json .Manifest}}' | jq -r .digest)"

@@ -489,6 +489,9 @@ jobs:
       - name: Release retag test
         run: bash scripts/tests/test_release_retag.sh
 
+      - name: Build workflow tag test
+        run: bash scripts/tests/test_build_bundle_tags.sh
+
       # labelPolicy: off renders nothing; on wires the PEPs, the edge stamps and the projectors.
       # The renders are piped, never saved.
       - name: Label policy render test
