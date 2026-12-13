@@ -35,7 +35,8 @@ BASE=(--set tierNode.enabled=true --set releasability.enabled=true)
 SUMM='
 import sys, json, yaml
 NAMES = ["OPENDDIL_LABEL_POLICY_SET", "OPENDDIL_LABEL_KEY_FILTER", "OPENDDIL_ARRIVALS_DIMS",
-         "PROJECTOR_LABEL_APPEND", "PROJECTOR_LABEL_STICKY", "PROJECTOR_DECLARATION_DIMS"]
+         "PROJECTOR_LABEL_APPEND", "PROJECTOR_LABEL_STICKY", "PROJECTOR_DECLARATION_DIMS",
+         "PROJECTOR_INVENTORY_LABEL_FROM_RECORD"]
 WATCH = NAMES + ["OPENDDIL_LABEL_POLICY_FILE"]
 out = {"cms": {}, "ctrs": [], "bad": [], "mounts": []}
 def spec_of(d):
@@ -142,6 +143,8 @@ elif case == "D":
         got = (c["env"].get("PROJECTOR_LABEL_APPEND") == "1", c["env"].get("PROJECTOR_LABEL_STICKY") == "1")
         ok("D %s append/sticky" % c["obj"], got == (want, want), "got %s want %s" % (got, (want, want)))
         ok("D %s declaration dims" % c["obj"], c["env"].get("PROJECTOR_DECLARATION_DIMS") == "1", "missing")
+        inv = c["env"].get("PROJECTOR_INVENTORY_LABEL_FROM_RECORD")
+        ok("D %s inventory from record only at edge-01" % c["obj"], inv == ("1" if want else None), "got %s" % inv)
     peps = of(s1, "pep")
     ok("D PEPs found", len(peps) >= 2, "found %d" % len(peps))
     for c in peps:
@@ -210,7 +213,7 @@ VD="$SET_ON
   arrivalsDims: true
   declarationDims: true
   tiers:
-    edge-01: {projectorAppend: true, projectorSticky: true}"
+    edge-01: {projectorAppend: true, projectorSticky: true, projectorInventoryFromRecord: true}"
 S1="$(render "$VD" "${BASE[@]}" | summ)" judge D
 
 # --- E ---
