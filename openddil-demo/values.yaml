@@ -2062,7 +2062,8 @@ labelPolicy:
   projectorSticky: false # PROJECTOR_LABEL_STICKY=1: needs projectorAppend
   projectorInventoryFromRecord: false # PROJECTOR_INVENTORY_LABEL_FROM_RECORD=1: an inventory row is labelled from
                          # that tier's telemetry record of its asset, and held back (not written) and counted
-                         # when the record has no nation. Add projectorAppend for the row to copy the label body.
+                         # when the record has no nation. Needs projectorAppend at the same tier: the render
+                         # is refused without it.
   declarationDims: false # PROJECTOR_DECLARATION_DIMS=1
   tiers: {}              # per-tier overrides, keyed by tier id ("hq" = the hub): any of policySet (bool),
                          # keyFilter, arrivalsDims, projectorAppend, projectorSticky,

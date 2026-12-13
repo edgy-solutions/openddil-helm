@@ -3835,6 +3835,7 @@ strategy:
 {{- range $id := $ids -}}
 {{- $p := include "openddil.labelPolicyFor" (dict "id" $id "root" $root) | fromYaml -}}
 {{- if and $p.projectorSticky (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorSticky needs projectorAppend at tier %q" $id) -}}{{- end -}}
+{{- if and $p.projectorInventoryFromRecord (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorInventoryFromRecord needs projectorAppend at tier %q (PROJECTOR_INVENTORY_LABEL_FROM_RECORD is refused where PROJECTOR_LABEL_APPEND is off)" $id) -}}{{- end -}}
 {{- if and $p.keyFilter (not $p.policySet) -}}{{- fail (printf "labelPolicy: keyFilter needs the policy set at tier %q" $id) -}}{{- end -}}
 {{- end -}}
 {{- end }}
