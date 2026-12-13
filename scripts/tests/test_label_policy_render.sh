@@ -17,6 +17,10 @@
 #   D. per-tier projector switches and the global PEP/projector switches.
 #   E. one tier opts out of the set: no env, no mount there; the rest keep both.
 #   F. refusals, each naming its problem.
+#   G. the inventory switch on for every tier at once, tier nodes on: every
+#      projector carries it and no other container does.
+#   H. the same with tier nodes off: the hub's and each edge's own projector
+#      carry it and no other container does.
 # ===========================================================================
 set -u
 
@@ -160,6 +164,16 @@ elif case == "E":
     ok("E others found", len(others) >= 3, "found %d" % len(others))
     for c in others:
         ok("E %s keeps both" % c["obj"], c["env"].get("OPENDDIL_LABEL_POLICY_SET") == SETP and c["ro"] == [True] and c["cm"] == [cmn], "env or mount wrong")
+elif case in ("G", "H"):
+    V = "PROJECTOR_INVENTORY_LABEL_FROM_RECORD"
+    projs = of(s1, "projector")
+    least = 6 if case == "G" else 4
+    ok("%s projectors found" % case, len(projs) >= least, "found %d, want at least %d" % (len(projs), least))
+    for c in projs:
+        ok("%s %s inventory from record" % (case, c["obj"]), c["env"].get(V) == "1", "got %s" % c["env"].get(V))
+    rest = [c for c in s1["ctrs"] if c["kind"] != "projector" and V in c["env"]]
+    ok("%s no other container carries it" % case, not rest, names(rest))
+    ok("%s no other label variable" % case, not any(k != V and (k.startswith("PROJECTOR_LABEL_") or k.startswith("OPENDDIL_LABEL_") or k in ("PROJECTOR_DECLARATION_DIMS", "OPENDDIL_ARRIVALS_DIMS")) for c in s1["ctrs"] for k in c["env"]), "present")
 print("\n".join(res))
 '
 
@@ -221,6 +235,12 @@ VE="$SET_ON
   tiers:
     region-west: {policySet: false}"
 S1="$(render "$VE" "${BASE[@]}" | summ)" judge E
+
+# --- G, H ---
+VG='labelPolicy:
+  projectorInventoryFromRecord: true'
+S1="$(render "$VG" "${BASE[@]}" | summ)" judge G
+S1="$(render "$VG" | summ)" judge H
 
 # --- F: each refusal must fail the render and name its problem ---
 refuse() { # $1 label, $2 values doc, $3 expected text
