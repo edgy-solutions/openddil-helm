@@ -50,7 +50,7 @@
 .PARAMETER RepoBase
   Destination registry + path prefix. Examples:
     artifactory.mycorp.com/docker-openddil
-    cbm-containers-dev-and.artifactory-and.rmd.ray.com
+    artifactory.mycorp.com
   Trailing slashes get trimmed.
 
 .PARAMETER Method
@@ -65,24 +65,24 @@
   Print the commands without executing.
 
 .PARAMETER Release
-  Mirror a release instead of :latest, e.g. -Release v2.0.0. Every
-  OpenDDIL-owned image the inventory names at :latest is mirrored at the
-  release tag instead, on both sides:
+  Mirror a release instead of :latest, e.g. -Release v2.0.0. Each
+  OpenDDIL-owned image is looked up on ghcr at the release tag first:
     ghcr.io/edgy-solutions/openddil/cm-service:v2.0.0
       -> <RepoBase>/edgy-solutions/openddil/cm-service:v2.0.0
-  Which images the release tagged is read from release/suite-<Release>.yaml
-  next to this script, when that file is there; an OpenDDIL image the
-  suite does not list (tak-server in v2.0.0) stays at :latest and is named
-  in the output. Without the suite file every OpenDDIL :latest image takes
-  the release tag, and one the release did not tag fails at the resolve
-  step. Third-party and utility images, and the tag-pinned dis-sim, are
-  unchanged. Format: vX.Y.Z or vX.Y.Z-rcN.
+  An image that has the tag is mirrored at it, whether or not
+  release/suite-<Release>.yaml lists it. An image without it is mirrored
+  at :latest instead and named in a WARNING. dis-sim is treated the same
+  way: under -Release it is not held at its 1.0 pin. A lookup that fails
+  for any reason other than "not found" keeps the release tag, so that
+  image ends FAILED rather than quietly falling back to :latest.
+  Third-party and utility images are unchanged. The lookups are registry
+  reads, so they run under -DryRun too. Format: vX.Y.Z or vX.Y.Z-rcN.
 
 .EXAMPLE
   .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com/docker-openddil -Release v2.0.0
 
 .EXAMPLE
-  .\mirror-to-artifactory.ps1 -RepoBase cbm-containers-dev-and.artifactory-and.rmd.ray.com
+  .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com
 
 .EXAMPLE
   .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com/docker-openddil -Method crane
@@ -143,8 +143,8 @@ if ($Method -eq 'crane') {
 # -----------------------------------------------------------------------
 # Image inventory: every image the openddil-demo chart references.
 #   1. OpenDDIL-owned (ghcr.io/edgy-solutions/openddil/*) at :latest,
-#      published by the per-service GHA workflows. -Release swaps :latest
-#      for the release tag after this list (see below).
+#      published by the per-service GHA workflows. -Release puts the
+#      release tag on them, where ghcr has it, after this list (see below).
 #   2. Third-party services, semver-pinned (synced with values.yaml).
 #   3. Utility images: atlas / alpine / curl, semver-pinned.
 # Keep the src tags synced with openddil-demo/values.yaml.
@@ -180,7 +180,8 @@ $Images = @(
     # manifest actually deploys. Mirroring :latest would mirror a tag nothing
     # pulls. check-mirror-coverage.sh pass 4 holds that manifest against this
     # row, so the two cannot drift silently the way the chart's images did for
-    # 30 versions.
+    # 30 versions. Under -Release, dis-sim takes the release tag like the rest
+    # (see below); the 1.0 pin is for a :latest mirror.
     @{ src='ghcr.io/edgy-solutions/openddil/dis-sim:1.0';                     dst='edgy-solutions/openddil/dis-sim:1.0' },
 
     # Third-party services (semver-pinned, security-review-friendly)
@@ -237,61 +238,69 @@ function Get-RepoOnly {
 }
 
 # -----------------------------------------------------------------------
-# -Release: swap :latest for the release tag on the OpenDDIL-owned images.
-# The suite manifest, when present, names the images the release tagged
-# (its images: list, plus the runtime bundle, which always carries the
-# suite tag). Anything else OpenDDIL-owned stays at :latest, so a mirror
-# of a release does not fail on an optional image the release left out.
+# -Release: for each OpenDDIL-owned image, use the release tag if ghcr has
+# it, whether or not the release's suite manifest lists the image, and fall
+# back to :latest, with a warning, only when the tag is not there. dis-sim
+# included: under -Release it leaves its 1.0 pin like the rest. A lookup
+# that fails some other way (network, auth, rate limit) keeps the release
+# tag, so the main loop reports that image FAILED instead of quietly
+# mirroring :latest.
 # -----------------------------------------------------------------------
 $OpenddilPrefix = 'ghcr.io/edgy-solutions/openddil/'
 $KeptAtLatest   = @()
-if ($Release) {
-    $suitePath = Join-Path $PSScriptRoot "..\release\suite-$Release.yaml"
-    $released  = $null
-    if (Test-Path $suitePath) {
-        $released = @{ 'runtime-bundle' = $true }
-        $suiteName = $null
-        foreach ($line in Get-Content $suitePath) {
-            if ($line -match '^suite:\s*(\S+)') { $suiteName = $Matches[1] }
-            if ($line -match '^\s*-\s*\{\s*name:\s*([a-z0-9-]+)\s*,\s*image:\s*ghcr\.io/edgy-solutions/openddil/') {
-                $released[$Matches[1]] = $true
-            }
-        }
-        if ($suiteName -ne $Release) {
-            Write-Host "ERROR: $suitePath names suite '$suiteName', not '$Release'." -ForegroundColor Red
-            exit 1
-        }
-        Write-Host "Release ${Release}: images from $suitePath" -ForegroundColor Cyan
-    } else {
-        Write-Host "Release ${Release}: no release\suite-$Release.yaml beside this script;" -ForegroundColor Yellow
-        Write-Host "  every OpenDDIL :latest image takes the release tag." -ForegroundColor Yellow
-    }
 
+# $true = the tag exists; $false = the registry says it does not;
+# $null = the lookup failed some other way.
+function Test-TagExists {
+    param([string]$Ref)
+    # 'Continue' for the same PowerShell 5.1 stderr reason as in
+    # Resolve-DesiredDigest below.
+    $ErrorActionPreference = 'Continue'
+    if ($Method -eq 'crane') {
+        $out = & crane digest $Ref 2>&1 | ForEach-Object { "$_" }
+    } else {
+        $out = & docker buildx imagetools inspect $Ref --raw 2>&1 | ForEach-Object { "$_" }
+    }
+    if ($LASTEXITCODE -eq 0) { return $true }
+    if (($out -join "`n") -match '(?i)not found|manifest unknown|NAME_UNKNOWN') { return $false }
+    return $null
+}
+
+if ($Release) {
+    Write-Host "Release ${Release}: looking up the $Release tag of each OpenDDIL image on ghcr" -ForegroundColor Cyan
     $inventoryShort = @{}
     $swapped = @()
     foreach ($i in $Images) {
         $s = $i.src
-        if ($s.StartsWith($OpenddilPrefix) -and $s.EndsWith(':latest')) {
-            $short = ((Get-RepoOnly $s) -split '/')[-1]
-            $inventoryShort[$short] = $true
-            if ($null -eq $released -or $released.ContainsKey($short)) {
-                $swapped += @{ src = ($s -replace ':latest$', ":$Release"); dst = ($i.dst -replace ':latest$', ":$Release") }
-                continue
-            }
-            $KeptAtLatest += $s
+        if (-not $s.StartsWith($OpenddilPrefix)) { $swapped += $i; continue }
+        $repo    = Get-RepoOnly $s
+        $dstRepo = Get-RepoOnly $i.dst
+        $inventoryShort[($repo -split '/')[-1]] = $true
+        $exists  = Test-TagExists "${repo}:$Release"
+        if ($exists -eq $false) {
+            $KeptAtLatest += $repo
+            $swapped += @{ src = "${repo}:latest"; dst = "${dstRepo}:latest" }
+            continue
         }
-        $swapped += $i
+        if ($null -eq $exists) {
+            Write-Host "  WARNING: could not look up ${repo}:$Release; keeping the release tag." -ForegroundColor Yellow
+        }
+        $swapped += @{ src = "${repo}:$Release"; dst = "${dstRepo}:$Release" }
     }
     $Images = $swapped
 
     if ($KeptAtLatest.Count -gt 0) {
-        Write-Host "  Not in release ${Release}, mirrored at :latest:" -ForegroundColor Yellow
-        $KeptAtLatest | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow }
+        Write-Host "  WARNING: no $Release tag on ghcr, mirrored at :latest instead:" -ForegroundColor Yellow
+        $KeptAtLatest | ForEach-Object { Write-Host "    ${_}:latest" -ForegroundColor Yellow }
     }
-    if ($released) {
-        foreach ($name in $released.Keys) {
-            if (-not $inventoryShort.ContainsKey($name)) {
-                Write-Host "  WARNING: release $Release lists '$name', which this script does not mirror." -ForegroundColor Yellow
+    # The suite manifest no longer decides anything; it only flags a
+    # released image this script does not mirror at all.
+    $suitePath = Join-Path $PSScriptRoot "..\release\suite-$Release.yaml"
+    if (Test-Path $suitePath) {
+        foreach ($line in Get-Content $suitePath) {
+            if ($line -match '^\s*-\s*\{\s*name:\s*([a-z0-9-]+)\s*,\s*image:\s*ghcr\.io/edgy-solutions/openddil/' -and
+                -not $inventoryShort.ContainsKey($Matches[1])) {
+                Write-Host "  WARNING: release $Release lists '$($Matches[1])', which this script does not mirror." -ForegroundColor Yellow
             }
         }
     }
