@@ -183,6 +183,11 @@ $Images = @(
     # 30 versions. Under -Release, dis-sim takes the release tag like the rest
     # (see below); the 1.0 pin is for a :latest mirror.
     @{ src='ghcr.io/edgy-solutions/openddil/dis-sim:1.0';                     dst='edgy-solutions/openddil/dis-sim:1.0' },
+    #
+    # simulator is the other image a site runs beside the chart rather than
+    # through it, so the chart does not render it either. :latest like the
+    # rest; -Release takes its release tag where ghcr has one.
+    @{ src='ghcr.io/edgy-solutions/openddil/simulator:latest';                dst='edgy-solutions/openddil/simulator:latest' },
 
     # Third-party services (semver-pinned, security-review-friendly)
     @{ src='docker.redpanda.com/redpandadata/redpanda:v26.1.7';               dst='redpandadata/redpanda:v26.1.7' },
@@ -582,6 +587,8 @@ $SrcShortNameToValuesPaths = @{
     # gap somebody should close. There is nothing to close -- the reference
     # lives in the bundle-example manifest.
     'dis-sim'                  = @()
+    # simulator: likewise not deployed by the chart, so likewise empty.
+    'simulator'                = @()
     # Third-party (use openddil.thirdPartyImage helper, accepts .digest)
     'redpanda'                 = @('redpandaEdge.image.digest', 'redpandaHq.image.digest')
     'connect'                  = @('redpandaConnect.image.digest', 'edgeHqBridge.image.digest')
