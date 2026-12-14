@@ -3803,7 +3803,7 @@ strategy:
 {{- $set := ne (toString ($ps.index | default "")) "" -}}
 {{- if hasKey $o "policySet" -}}{{- $set = and $set $o.policySet -}}{{- end -}}
 {{- $out := dict "policySet" (ternary true false $set) -}}
-{{- range $k := list "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "declarationDims" -}}
+{{- range $k := list "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "projectorInventoryFromRecord" "declarationDims" -}}
 {{- $v := ternary (get $o $k) (get $lp $k) (hasKey $o $k) -}}
 {{- $_ := set $out $k (ternary true false (default false $v)) -}}
 {{- end -}}
@@ -3823,7 +3823,7 @@ strategy:
 {{- if and (ne $index "") (not (hasKey $files $index)) -}}{{- fail (printf "labelPolicy.policySet.index %q is not a key of labelPolicy.policySet.files" $index) -}}{{- end -}}
 {{- $ids := list "hq" -}}
 {{- range (include "openddil.tierList" . | fromYamlArray) -}}{{- $ids = append $ids .id -}}{{- end -}}
-{{- $switches := list "policySet" "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "declarationDims" -}}
+{{- $switches := list "policySet" "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "projectorInventoryFromRecord" "declarationDims" -}}
 {{- range $id, $o := ($lp.tiers | default dict) -}}
 {{- if not (has $id $ids) -}}{{- fail (printf "labelPolicy.tiers: %q is neither hq nor a tier id" $id) -}}{{- end -}}
 {{- if not (kindIs "map" $o) -}}{{- fail (printf "labelPolicy.tiers.%s must be a map of switches" $id) -}}{{- end -}}
@@ -3835,6 +3835,7 @@ strategy:
 {{- range $id := $ids -}}
 {{- $p := include "openddil.labelPolicyFor" (dict "id" $id "root" $root) | fromYaml -}}
 {{- if and $p.projectorSticky (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorSticky needs projectorAppend at tier %q" $id) -}}{{- end -}}
+{{- if and $p.projectorInventoryFromRecord (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorInventoryFromRecord needs projectorAppend at tier %q (PROJECTOR_INVENTORY_LABEL_FROM_RECORD is refused where PROJECTOR_LABEL_APPEND is off)" $id) -}}{{- end -}}
 {{- if and $p.keyFilter (not $p.policySet) -}}{{- fail (printf "labelPolicy: keyFilter needs the policy set at tier %q" $id) -}}{{- end -}}
 {{- end -}}
 {{- end }}
@@ -3860,6 +3861,7 @@ strategy:
 {{- $items := list -}}
 {{- if $p.projectorAppend -}}{{- $items = append $items (dict "name" "PROJECTOR_LABEL_APPEND" "value" "1") -}}{{- end -}}
 {{- if $p.projectorSticky -}}{{- $items = append $items (dict "name" "PROJECTOR_LABEL_STICKY" "value" "1") -}}{{- end -}}
+{{- if $p.projectorInventoryFromRecord -}}{{- $items = append $items (dict "name" "PROJECTOR_INVENTORY_LABEL_FROM_RECORD" "value" "1") -}}{{- end -}}
 {{- if $p.declarationDims -}}{{- $items = append $items (dict "name" "PROJECTOR_DECLARATION_DIMS" "value" "1") -}}{{- end -}}
 {{- if $items -}}{{- toYaml $items -}}{{- end -}}
 {{- end }}

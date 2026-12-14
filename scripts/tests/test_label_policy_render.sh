@@ -17,6 +17,10 @@
 #   D. per-tier projector switches and the global PEP/projector switches.
 #   E. one tier opts out of the set: no env, no mount there; the rest keep both.
 #   F. refusals, each naming its problem.
+#   G. the inventory switch and projectorAppend on for every tier at once,
+#      tier nodes on: every projector carries both and no other container does.
+#   H. the same with tier nodes off: the hub's and each edge's own projector
+#      carry both and no other container does.
 # ===========================================================================
 set -u
 
@@ -35,7 +39,8 @@ BASE=(--set tierNode.enabled=true --set releasability.enabled=true)
 SUMM='
 import sys, json, yaml
 NAMES = ["OPENDDIL_LABEL_POLICY_SET", "OPENDDIL_LABEL_KEY_FILTER", "OPENDDIL_ARRIVALS_DIMS",
-         "PROJECTOR_LABEL_APPEND", "PROJECTOR_LABEL_STICKY", "PROJECTOR_DECLARATION_DIMS"]
+         "PROJECTOR_LABEL_APPEND", "PROJECTOR_LABEL_STICKY", "PROJECTOR_DECLARATION_DIMS",
+         "PROJECTOR_INVENTORY_LABEL_FROM_RECORD"]
 WATCH = NAMES + ["OPENDDIL_LABEL_POLICY_FILE"]
 out = {"cms": {}, "ctrs": [], "bad": [], "mounts": []}
 def spec_of(d):
@@ -142,6 +147,8 @@ elif case == "D":
         got = (c["env"].get("PROJECTOR_LABEL_APPEND") == "1", c["env"].get("PROJECTOR_LABEL_STICKY") == "1")
         ok("D %s append/sticky" % c["obj"], got == (want, want), "got %s want %s" % (got, (want, want)))
         ok("D %s declaration dims" % c["obj"], c["env"].get("PROJECTOR_DECLARATION_DIMS") == "1", "missing")
+        inv = c["env"].get("PROJECTOR_INVENTORY_LABEL_FROM_RECORD")
+        ok("D %s inventory from record only at edge-01" % c["obj"], inv == ("1" if want else None), "got %s" % inv)
     peps = of(s1, "pep")
     ok("D PEPs found", len(peps) >= 2, "found %d" % len(peps))
     for c in peps:
@@ -157,6 +164,17 @@ elif case == "E":
     ok("E others found", len(others) >= 3, "found %d" % len(others))
     for c in others:
         ok("E %s keeps both" % c["obj"], c["env"].get("OPENDDIL_LABEL_POLICY_SET") == SETP and c["ro"] == [True] and c["cm"] == [cmn], "env or mount wrong")
+elif case in ("G", "H"):
+    V = "PROJECTOR_INVENTORY_LABEL_FROM_RECORD"
+    projs = of(s1, "projector")
+    least = 6 if case == "G" else 4
+    ok("%s projectors found" % case, len(projs) >= least, "found %d, want at least %d" % (len(projs), least))
+    for c in projs:
+        ok("%s %s inventory from record" % (case, c["obj"]), c["env"].get(V) == "1", "got %s" % c["env"].get(V))
+        ok("%s %s append" % (case, c["obj"]), c["env"].get("PROJECTOR_LABEL_APPEND") == "1", "missing")
+    rest = [c for c in s1["ctrs"] if c["kind"] != "projector" and (V in c["env"] or "PROJECTOR_LABEL_APPEND" in c["env"])]
+    ok("%s no other container carries either" % case, not rest, names(rest))
+    ok("%s no other label variable" % case, not any(k not in (V, "PROJECTOR_LABEL_APPEND") and (k.startswith("PROJECTOR_LABEL_") or k.startswith("OPENDDIL_LABEL_") or k in ("PROJECTOR_DECLARATION_DIMS", "OPENDDIL_ARRIVALS_DIMS")) for c in s1["ctrs"] for k in c["env"]), "present")
 print("\n".join(res))
 '
 
@@ -210,7 +228,7 @@ VD="$SET_ON
   arrivalsDims: true
   declarationDims: true
   tiers:
-    edge-01: {projectorAppend: true, projectorSticky: true}"
+    edge-01: {projectorAppend: true, projectorSticky: true, projectorInventoryFromRecord: true}"
 S1="$(render "$VD" "${BASE[@]}" | summ)" judge D
 
 # --- E ---
@@ -218,6 +236,13 @@ VE="$SET_ON
   tiers:
     region-west: {policySet: false}"
 S1="$(render "$VE" "${BASE[@]}" | summ)" judge E
+
+# --- G, H ---
+VG='labelPolicy:
+  projectorAppend: true
+  projectorInventoryFromRecord: true'
+S1="$(render "$VG" "${BASE[@]}" | summ)" judge G
+S1="$(render "$VG" | summ)" judge H
 
 # --- F: each refusal must fail the render and name its problem ---
 refuse() { # $1 label, $2 values doc, $3 expected text
@@ -233,6 +258,9 @@ refuse "index not in files" 'labelPolicy: {policySet: {index: x.json, files: {in
 refuse "bad file name" 'labelPolicy: {policySet: {index: "a b", files: {"a b": "{}"}}}' "does not match"
 refuse "files without index" 'labelPolicy: {policySet: {files: {index.json: "{}"}}}' "non-empty while labelPolicy.policySet.index is empty"
 refuse "sticky without append" 'labelPolicy: {tiers: {edge-01: {projectorSticky: true}}}' "projectorSticky needs projectorAppend"
+refuse "inventory from record without append, one tier" 'labelPolicy: {tiers: {edge-01: {projectorInventoryFromRecord: true}}}' 'projectorInventoryFromRecord needs projectorAppend at tier "edge-01"'
+refuse "inventory from record without append, names both variables" 'labelPolicy: {projectorInventoryFromRecord: true}' "PROJECTOR_INVENTORY_LABEL_FROM_RECORD is refused where PROJECTOR_LABEL_APPEND is off"
+refuse "inventory from record on everywhere, append off at one tier" 'labelPolicy: {projectorAppend: true, projectorInventoryFromRecord: true, tiers: {edge-02: {projectorAppend: false}}}' 'projectorInventoryFromRecord needs projectorAppend at tier "edge-02"'
 refuse "keyFilter without the set" 'labelPolicy: {keyFilter: true}' "keyFilter needs the policy set"
 refuse "unknown tier key" 'labelPolicy: {tiers: {nowhere: {keyFilter: false}}}' "is neither hq nor a tier id"
 refuse "unknown switch key" 'labelPolicy: {tiers: {edge-01: {bogus: true}}}' "unknown switch"
