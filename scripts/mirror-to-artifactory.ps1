@@ -64,6 +64,23 @@
 .PARAMETER DryRun
   Print the commands without executing.
 
+.PARAMETER Release
+  Mirror a release instead of :latest, e.g. -Release v2.0.0. Every
+  OpenDDIL-owned image the inventory names at :latest is mirrored at the
+  release tag instead, on both sides:
+    ghcr.io/edgy-solutions/openddil/cm-service:v2.0.0
+      -> <RepoBase>/edgy-solutions/openddil/cm-service:v2.0.0
+  Which images the release tagged is read from release/suite-<Release>.yaml
+  next to this script, when that file is there; an OpenDDIL image the
+  suite does not list (tak-server in v2.0.0) stays at :latest and is named
+  in the output. Without the suite file every OpenDDIL :latest image takes
+  the release tag, and one the release did not tag fails at the resolve
+  step. Third-party and utility images, and the tag-pinned dis-sim, are
+  unchanged. Format: vX.Y.Z or vX.Y.Z-rcN.
+
+.EXAMPLE
+  .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com/docker-openddil -Release v2.0.0
+
 .EXAMPLE
   .\mirror-to-artifactory.ps1 -RepoBase cbm-containers-dev-and.artifactory-and.rmd.ray.com
 
@@ -93,7 +110,12 @@ param(
     # asset_cm_state replays after redeploys.
     #
     # Set to '' to skip emission (back-compat / dry-run scenarios).
-    [string]$PinnedValuesPath = "$PSScriptRoot\..\values-pinned.yaml"
+    [string]$PinnedValuesPath = "$PSScriptRoot\..\values-pinned.yaml",
+
+    # Mirror this release's tag instead of :latest for the OpenDDIL-owned
+    # images (see .PARAMETER Release). Empty = :latest, as before.
+    [ValidatePattern('^$|^v\d+\.\d+\.\d+(-rc\.?\d+)?$')]
+    [string]$Release = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -121,7 +143,8 @@ if ($Method -eq 'crane') {
 # -----------------------------------------------------------------------
 # Image inventory: every image the openddil-demo chart references.
 #   1. OpenDDIL-owned (ghcr.io/edgy-solutions/openddil/*) at :latest,
-#      published by the per-service GHA workflows.
+#      published by the per-service GHA workflows. -Release swaps :latest
+#      for the release tag after this list (see below).
 #   2. Third-party services, semver-pinned (synced with values.yaml).
 #   3. Utility images: atlas / alpine / curl, semver-pinned.
 # Keep the src tags synced with openddil-demo/values.yaml.
@@ -211,6 +234,68 @@ $Images = @(
 function Get-RepoOnly {
     param([string]$Ref)
     return ($Ref -replace ':[^:/]+$', '')
+}
+
+# -----------------------------------------------------------------------
+# -Release: swap :latest for the release tag on the OpenDDIL-owned images.
+# The suite manifest, when present, names the images the release tagged
+# (its images: list, plus the runtime bundle, which always carries the
+# suite tag). Anything else OpenDDIL-owned stays at :latest, so a mirror
+# of a release does not fail on an optional image the release left out.
+# -----------------------------------------------------------------------
+$OpenddilPrefix = 'ghcr.io/edgy-solutions/openddil/'
+$KeptAtLatest   = @()
+if ($Release) {
+    $suitePath = Join-Path $PSScriptRoot "..\release\suite-$Release.yaml"
+    $released  = $null
+    if (Test-Path $suitePath) {
+        $released = @{ 'runtime-bundle' = $true }
+        $suiteName = $null
+        foreach ($line in Get-Content $suitePath) {
+            if ($line -match '^suite:\s*(\S+)') { $suiteName = $Matches[1] }
+            if ($line -match '^\s*-\s*\{\s*name:\s*([a-z0-9-]+)\s*,\s*image:\s*ghcr\.io/edgy-solutions/openddil/') {
+                $released[$Matches[1]] = $true
+            }
+        }
+        if ($suiteName -ne $Release) {
+            Write-Host "ERROR: $suitePath names suite '$suiteName', not '$Release'." -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "Release ${Release}: images from $suitePath" -ForegroundColor Cyan
+    } else {
+        Write-Host "Release ${Release}: no release\suite-$Release.yaml beside this script;" -ForegroundColor Yellow
+        Write-Host "  every OpenDDIL :latest image takes the release tag." -ForegroundColor Yellow
+    }
+
+    $inventoryShort = @{}
+    $swapped = @()
+    foreach ($i in $Images) {
+        $s = $i.src
+        if ($s.StartsWith($OpenddilPrefix) -and $s.EndsWith(':latest')) {
+            $short = ((Get-RepoOnly $s) -split '/')[-1]
+            $inventoryShort[$short] = $true
+            if ($null -eq $released -or $released.ContainsKey($short)) {
+                $swapped += @{ src = ($s -replace ':latest$', ":$Release"); dst = ($i.dst -replace ':latest$', ":$Release") }
+                continue
+            }
+            $KeptAtLatest += $s
+        }
+        $swapped += $i
+    }
+    $Images = $swapped
+
+    if ($KeptAtLatest.Count -gt 0) {
+        Write-Host "  Not in release ${Release}, mirrored at :latest:" -ForegroundColor Yellow
+        $KeptAtLatest | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow }
+    }
+    if ($released) {
+        foreach ($name in $released.Keys) {
+            if (-not $inventoryShort.ContainsKey($name)) {
+                Write-Host "  WARNING: release $Release lists '$name', which this script does not mirror." -ForegroundColor Yellow
+            }
+        }
+    }
+    Write-Host ""
 }
 
 # -----------------------------------------------------------------------
@@ -596,6 +681,7 @@ function Write-PinnedValuesYaml {
         '#',
         ('# Mirror source / destination: {0}' -f $RepoBase),
         ('# Platform pinned: {0}' -f $Platform),
+        ('# OpenDDIL release: {0}' -f $(if ($Release) { $Release } else { 'none (:latest)' })),
         '#',
         '# Each <image>.image.digest below is the content sha256 of the image at',
         '# the destination registry RIGHT NOW. The OSS chart uses these in',
