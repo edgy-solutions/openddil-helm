@@ -1,3 +1,4 @@
+{{- include "openddil.labelPolicyValidate" . }}
 {{- include "openddil.cmReportsFaultCodesGuard" . }}
 {{- if .Values.releasability.enabled }}
 {{- $root := . }}
@@ -625,6 +626,9 @@ spec:
 {{- with (include "openddil.pepHandleState.env" (dict "root" $root "name" (printf "%s-pep" $root.Release.Name))) }}
 {{- . | nindent 12 }}
 {{- end }}
+{{- with (include "openddil.labelPolicyPepEnv" (dict "id" "hq" "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
           ports:
             - containerPort: 8080
               name: http
@@ -662,6 +666,9 @@ spec:
 {{- with (include "openddil.pepHandleState.mount" (dict "root" $root "name" (printf "%s-pep" $root.Release.Name))) }}
 {{- . | nindent 12 }}
 {{- end }}
+{{- with (include "openddil.labelPolicyMount" (dict "id" "hq" "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
       volumes:
         - name: bundle-shared
           emptyDir:
@@ -683,6 +690,9 @@ spec:
             name: {{ $root.Release.Name }}-pep-source-bands-{{ $root.Values.releasability.pep.sourceBands | sha256sum | trunc 10 }}
         {{- end }}
 {{- with (include "openddil.pepHandleState.volume" (dict "root" $root "name" (printf "%s-pep" $root.Release.Name))) }}
+{{- . | nindent 8 }}
+{{- end }}
+{{- with (include "openddil.labelPolicyVolume" (dict "id" "hq" "root" $root)) }}
 {{- . | nindent 8 }}
 {{- end }}
 {{- if $root.Values.releasability.pep.sourceBands }}
