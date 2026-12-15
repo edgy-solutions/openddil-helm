@@ -131,6 +131,10 @@ toxiproxy:
   image:
     repository: <ARTIFACTORY>/shopify/toxiproxy
 
+tierMetrics:
+  image:
+    repository: <ARTIFACTORY>/prom/prometheus
+
 electric:
   image:
     repository: <ARTIFACTORY>/electricsql/electric

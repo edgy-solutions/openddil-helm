@@ -157,6 +157,7 @@ bitten by. Provenance for the change is in `openddil-stack` commit
 | BYO Postgres | `postgresHq.enabled: false` + `externalPostgresql.host: ...` (TODO) |
 | Different storage class | `persistence.storageClass: fast-ssd` |
 | Disable ingress | `ingress.enabled: false` (use port-forward) |
+| Collect metrics at a tier (off by default) | `tierMetrics.enabled: true`, `tierMetrics.tiers: [edge-01]` |
 
 ## Publishing the chart as an OCI artifact
 

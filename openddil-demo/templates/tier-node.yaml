@@ -893,6 +893,10 @@ spec:
               value: {{ . | toString | quote }}
             {{- end }}
             {{- include "openddil.electricEnv" $root | nindent 12 }}
+            {{- if and $root.Values.tierMetrics.enabled (has $tier.id $root.Values.tierMetrics.tiers) }}
+            - name: ELECTRIC_PROMETHEUS_PORT
+              value: {{ $root.Values.tierMetrics.electricPort | quote }}
+            {{- end }}
           ports:
             - containerPort: 3000
           resources:
