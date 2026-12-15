@@ -42,6 +42,30 @@ on egress.routes/.kinds/.assembler/.forwarder/.stubSink for the shapes.
 {{- fail (printf "egress.routes[%d]: per-route 'group' is not supported -- every route shares the gate's ONE consumer group (routes.py refuses this too; see egress.yaml's comment on egress-gate-c2)" $i) }}
 {{- end }}
 {{- end }}
+{{- /*
+One-way routes (ADR-0061): a destination reached through a boundary device may
+have no HTTP transport and no intake. The gate cannot see the forwarder's or
+intake's config, so the cross-process refusals are made here.
+1g: a forwarder entry may not consume a one-way route's sink_topic or handoff_topic.
+1h: an intake entry may not read from a one-way route's destination.
+*/}}
+{{- $hasOneWay := false }}
+{{- range $i, $r := .Values.egress.routes }}
+{{- if $r.one_way }}
+{{- $hasOneWay = true }}
+{{- $rname := $r.name | default (printf "#%d" $i) }}
+{{- range $j, $f := $.Values.egress.forwarder.config }}
+{{- if or (and $r.sink_topic (eq (toString $f.sink_topic) (toString $r.sink_topic))) (and $r.handoff_topic (eq (toString $f.sink_topic) (toString $r.handoff_topic))) }}
+{{- fail (printf "egress.forwarder.config[%d] (%s): consumes topic %q of one-way route egress.routes[%d] (%s); a one-way route has no HTTP transport (ADR-0061)" $j ($f.name | default "unnamed") $f.sink_topic $i $rname) }}
+{{- end }}
+{{- end }}
+{{- range $j, $n := $.Values.egress.intake.config }}
+{{- if and $r.destination (eq (toString $n.source_destination) (toString $r.destination)) }}
+{{- fail (printf "egress.intake.config[%d] (%s): reads from destination %q of one-way route egress.routes[%d] (%s); a one-way destination may not declare intake (ADR-0061)" $j ($n.name | default "unnamed") $n.source_destination $i $rname) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $c2Route := dict "name" "c2" "source_topic" .Values.egress.sourceTopic "destination" .Values.egress.destination "sink_topic" .Values.egress.sinkTopic }}
 {{- $allRoutes := prepend .Values.egress.routes $c2Route }}
 {{- $routesJSON := toJson $allRoutes }}
@@ -766,6 +790,98 @@ spec:
             optional: false
         - name: egress-trust
           emptyDir: {}
+        {{- end }}
+{{- end }}
+{{- if and .Values.egress.handoff.enabled $hasOneWay }}
+{{- $handoffProduces := list }}
+{{- range .Values.egress.routes }}
+{{- if and .one_way .handoff_topic }}
+{{- $handoffProduces = append $handoffProduces (printf "hq/%s" .handoff_topic) }}
+{{- end }}
+{{- end }}
+---
+# egress-handoff -- the last hop for one-way routes (handoff.py): consumes each
+# one-way route's sink_topic and produces it, byte for byte, to the route's
+# handoff_topic. It reads the SAME routes.json as the gate (filtered to
+# one_way routes) and has no config of its own. Own consumer group.
+#
+# Each one-way route's handoff_topic MUST have exactly ONE partition: that is
+# what gives the boundary device one order, records then the manifest listing
+# them. handoff.py checks the partition count at start and refuses to start
+# otherwise; the chart does not create the topic.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-egress-handoff
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+    {{- include "openddil.selectorLabels" (dict "component" "egress-handoff" "root" .) | nindent 4 }}
+  annotations:
+    openddil.io/consumer-groups: "hq/egress-handoff"
+    # openddil.io/produces-topics -- each one-way route's handoff_topic, on
+    # hq, from the same .Values.egress.routes the routes ConfigMap is
+    # rendered from. (A one-way route without one is refused by routes.py.)
+    openddil.io/produces-topics: {{ $handoffProduces | uniq | join " " | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" "egress-handoff" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openddil.podLabels" . | nindent 8 }}
+        {{- include "openddil.selectorLabels" (dict "component" "egress-handoff" "root" .) | nindent 8 }}
+      annotations:
+        checksum/routes: {{ $routesJSON | sha256sum | quote }}
+        {{- if .Values.egress.kinds }}
+        checksum/kinds: {{ toJson .Values.egress.kinds | sha256sum | quote }}
+        {{- end }}
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: handoff
+          image: {{ $image }}
+          imagePullPolicy: {{ $pullPolicy }}
+          command: ["python", "-u", "/app/handoff.py"]
+          env:
+            - name: OPENDDIL_EGRESS_BROKERS
+              value: {{ $hqBroker | quote }}
+            - name: OPENDDIL_EGRESS_ROUTES_PATH
+              value: {{ printf "%s/routes.json" $routesMountPath | quote }}
+            - name: OPENDDIL_HANDOFF_RETRY_MAX_S
+              value: {{ .Values.egress.handoff.retryMaxS | toString | quote }}
+            # The ledger (egress_oneway_records, egress_delivered_events) is
+            # in the hub's Postgres; the password is a Secret reference.
+            {{- include "openddil.pgHqEnv" . | nindent 12 }}
+            {{- if .Values.egress.kinds }}
+            - name: OPENDDIL_EGRESS_KINDS_DIR
+              value: {{ $kindsMountPath | quote }}
+            {{- end }}
+            - name: LOG_LEVEL
+              value: "INFO"
+          resources:
+            {{- toYaml .Values.egress.handoff.resources | nindent 12 }}
+          volumeMounts:
+            - name: egress-routes
+              mountPath: {{ $routesMountPath }}
+              readOnly: true
+            {{- if .Values.egress.kinds }}
+            - name: egress-kinds
+              mountPath: {{ $kindsMountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: egress-routes
+          configMap:
+            name: {{ .Release.Name }}-egress-routes
+        {{- if .Values.egress.kinds }}
+        - name: egress-kinds
+          configMap:
+            name: {{ .Release.Name }}-egress-kinds
         {{- end }}
 {{- end }}
 {{- if .Values.egress.stubSink.enabled }}

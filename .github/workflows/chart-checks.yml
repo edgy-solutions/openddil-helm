@@ -254,6 +254,9 @@ jobs:
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh
+      # One-way routes: egress-handoff renders only when enabled with a one-way route; a forwarder or intake on one is refused. Piped, never saved.
+      - name: Egress handoff render test
+        run: bash scripts/tests/test_egress_handoff_render.sh
 
       # The Restate wipe hook refuses while a failure-episodes backfill pod does not read ok. The wipe script is
       # piped from the render into sh against a stub kubectl; nothing rendered is saved.

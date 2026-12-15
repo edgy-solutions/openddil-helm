@@ -1588,6 +1588,20 @@ egress:
     # OPENDDIL_FORWARD_MAX_POLL_INTERVAL_MS, OPENDDIL_FORWARD_SESSION_TIMEOUT_MS.
     # Empty = the forwarder's own defaults.
     extraEnv: []
+  # egress-handoff: the last hop for one-way routes (a route entry with
+  # `one_way: true`, plus `handoff_topic`, `manifest`, `declared_label` and
+  # `declared_by`; those pass into routes.json unchanged). Renders only when
+  # `enabled` AND at least one route is one-way. It reads the same routes.json
+  # as the gate. Each one-way route's `handoff_topic` must have exactly one
+  # partition; handoff.py checks this at start and refuses otherwise.
+  # `retryMaxS` is OPENDDIL_HANDOFF_RETRY_MAX_S, the same ceiling as the
+  # forwarder's OPENDDIL_FORWARD_RETRY_MAX_S default (86400).
+  handoff:
+    enabled: false
+    retryMaxS: 86400
+    resources:
+      requests: { cpu: 50m,  memory: 128Mi }
+      limits:   { cpu: 300m, memory: 256Mi }
   # A destination's OAuth2 client_credentials secret (client_credentials.py,
   # forwarder.py's/intake.py's `auth`): `existingSecret` names a Kubernetes
   # Secret created OUT OF BAND -- the chart never creates, renders or reads

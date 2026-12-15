@@ -51,6 +51,7 @@ PATTERNS = [
     (r"egress-assembler",           "openddil-demo",            "egress-assembler"),
     (r"egress-intake",              "openddil-demo",            "egress-intake"),
     (r"egress-pane-api",            "openddil-demo",            "egress-pane-api"),
+    (r"egress-handoff",             "openddil-demo",            "egress-handoff"),
     (r"redpanda-connect-.+",        "openddil-demo",            "connect-edge"),
 ]
 
@@ -163,10 +164,21 @@ def producible(mod, wl, env, container, podspec, configmaps):
                 doc = resolve_config(env[key], container, podspec, configmaps)
                 if not isinstance(doc, list):
                     raise LookupError(f"{env[key]}: not a list of entries")
+                # A field may be optional per entry (a route's handoff_topic is set only on one-way
+                # routes): an entry without it gives no topic; a list in which none has it is an error,
+                # and so is a field present with a non-string or empty value.
+                found = 0
                 for i, e in enumerate(doc):
-                    if not isinstance(e, dict) or not isinstance(e.get(field), str) or not e[field]:
-                        raise LookupError(f"{env[key]}: entry {i} has no {field!r}")
+                    if not isinstance(e, dict):
+                        raise LookupError(f"{env[key]}: entry {i} is not a mapping")
+                    if e.get(field) is None:
+                        continue
+                    if not isinstance(e[field], str) or not e[field]:
+                        raise LookupError(f"{env[key]}: entry {i} has an empty or non-string {field!r}")
                     topics.add(e[field])
+                    found += 1
+                if not found:
+                    raise LookupError(f"{env[key]}: no entry has {field!r}")
             else:
                 topics.add(mod.expand(tpl, env))
         except (KeyError, LookupError, ValueError) as ex:
