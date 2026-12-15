@@ -286,6 +286,27 @@ def t5():
     case("T5 guard (releasability off)", p)
 
 
+def pane_admits_every_pep(docs, np):
+    """Every PEP given the pane URL is admitted; no other Deployment is."""
+    p = []
+    ing = np["spec"].get("ingress") or []
+    if len(ing) != 1:
+        return ["egress-pane policy: %d ingress rules, want 1" % len(ing)]
+    sels = [(f.get("podSelector") or {}).get("matchLabels") or {} for f in ing[0].get("from") or []]
+    pod_labels = {d["metadata"]["name"]: d["spec"]["template"]["metadata"]["labels"]
+                  for d in docs if d.get("kind") == "Deployment"}
+    callers = {n for n, (_, c) in peps(docs).items() if "OPENDDIL_EGRESS_PANE_URL" in envmap(c)}
+    if not any(n.startswith(REL + "-tier-pep-") for n in callers):
+        p.append("egress-pane policy: no tier PEP has the pane URL (nothing to check)")
+    for n, labels in pod_labels.items():
+        admitted = any(matches(labels, s) for s in sels)
+        if n in callers and not admitted:
+            p.append("egress-pane policy: %s has the pane URL but is not admitted" % n)
+        if n not in callers and admitted:
+            p.append("egress-pane policy: %s is admitted but is not a pane caller" % n)
+    return p
+
+
 def t6():
     docs = must_render(BASE + ["--set", "releasability.lockDownElectric=true"])
     p = []
@@ -296,6 +317,8 @@ def t6():
         p.append("no tier Electric policy")
     if REL + "-egress-pane-pep-only" not in nps:
         p.append("egress-pane policy missing")
+    else:
+        p += pane_admits_every_pep(docs, nps[REL + "-egress-pane-pep-only"])
     for n, (key, c) in electric_deploys(docs).items():
         env = envmap(c)
         if env.get("ELECTRIC_INSECURE", {}).get("value") != "true" or "ELECTRIC_SECRET" in env:
