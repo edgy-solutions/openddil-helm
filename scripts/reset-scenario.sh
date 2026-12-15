@@ -209,8 +209,9 @@ USAGE
              (default 1800). Exceeding it halts the reset.
     RESET_CLEAR_DECLARATIONS  whether the reset also clears exercise
              declarations (a person's act, ADR-0050). Unset, "" or "0" (the
-             default) KEEPS them: the asset_declaration and asset_correlation
-             tables are not deleted, the asset-declarations topic is neither
+             default) KEEPS them: the asset_declaration, asset_correlation,
+             asset_declaration_history and site_declaration tables are not
+             deleted, the asset-declarations and site-declarations topics are neither
              trimmed nor policy-trimmed, and phase 8 verifies them UNCHANGED
              against the phase-1 baseline. asset_fielding and its topic are
              still cleared. "1" clears them too. Any other value halts before
@@ -1311,8 +1312,16 @@ TABLES=(
   parts_availability
   asset_declaration
   asset_correlation
+  asset_declaration_history
+  site_declaration
   asset_fielding
 )
+# asset_declaration_history holds an amended declaration's replaced records
+# (stack migration 20261204000000). site_declaration is the projection of the
+# compacted site-declarations topic (20261205000000), which no chart creates
+# yet. Both are declarations, a person's act, and go with asset_declaration
+# (see KEPT_TABLES below). Neither exists on a store until its PR merges; phase
+# 6 and the quick SQL guard every table, so a store without them is unchanged.
 # effector_declared_load is deliberately NOT in TABLES. It is the declared
 # munitions-per-launcher-variant config, not run data — the projector
 # reloads it wholesale from EFFECTOR_DECLARED_LOAD_PATH at every startup
@@ -1321,11 +1330,23 @@ TABLES=(
 # effector_launch rows it's compared against (effector_launcher_counts) ARE
 # reset above. Clearing config tables on a scenario reset is not what this
 # script is for.
-EXCLUDED_TABLES=(audit_log egress_delivered_events)  # ADR-0029 decision log
+EXCLUDED_TABLES=(audit_log egress_delivered_events \
+  label_policy label_policy_held label_registry label_refusal)  # ADR-0029 decision log
 # (audit_log, PERMANENT, see header) plus the forwarder's own delivery
 # dedup ledger (egress_delivered_events) -- a reset must not erase the
 # record of what was already sent, or a re-delivery on the next run would
 # look like a first delivery. delete_table() refuses both the same way.
+# The label tables are never cleared either, and are not in TABLES:
+#   label_policy       the tier's no-body policy id, written by a person's
+#                      script; clearing it unkeys every row written after the
+#                      reset.
+#   label_policy_held  the held and active policy declarations, written by a
+#                      person's script.
+#   label_registry     key to body, a cache the label trigger fills (ADR-0055
+#                      section 2). The kept declarations' keys point into it;
+#                      losing it costs a backfill.
+#   label_refusal      a counter of refused rows by table, reason and
+#                      dimension, read by a person; it holds no ids.
 
 # Exercise declarations are a person's act (ADR-0050): someone looked at an
 # observed entity and said what it is. A reset keeps them unless the
@@ -1344,8 +1365,10 @@ esac
 KEPT_TABLES=()
 KEPT_TOPICS=()
 if ! $CLEAR_DECLARATIONS; then
-  KEPT_TABLES=(asset_declaration asset_correlation)
-  KEPT_TOPICS=(asset-declarations)
+  KEPT_TABLES=(asset_declaration asset_correlation asset_declaration_history site_declaration)
+  # Topics are discovered from the brokers, so a kept topic that does not
+  # exist (site-declarations, today) is simply absent.
+  KEPT_TOPICS=(asset-declarations site-declarations)
 fi
 KEPT_NOTE="kept: clearExerciseDeclarations=false"
 
