@@ -2188,8 +2188,9 @@ releasability:
     #                   creates it and no values file ever holds a password.
     #                   While it is set, every password in the realm file is
     #                   removed, realmUsersJson may carry no `credentials`
-    #                   (the render fails), and every enabled user, the
-    #                   bundle's own included, needs a key: a missing key, a
+    #                   (the render fails), and every user not marked
+    #                   "enabled": false, the bundle's own included, needs a
+    #                   key (a user with no `enabled` counts): a missing key, a
     #                   key naming no user, an empty password or a trailing
     #                   newline stops Keycloak before it starts, and the old
     #                   pod keeps serving. To keep a shipped user from signing

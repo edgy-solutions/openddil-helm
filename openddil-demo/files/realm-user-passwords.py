@@ -41,7 +41,8 @@ MARKER = "__TIER_CLIENTS__"
 def read_password(path):
     """The password, or (None, reason). The reason never quotes the value."""
     try:
-        value = open(path, "rb").read().decode("utf-8")
+        with open(path, "rb") as f:
+            value = f.read().decode("utf-8")
     except UnicodeDecodeError:
         return None, "is not UTF-8"
     if not value:
@@ -63,7 +64,8 @@ def main(argv):
     merge = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                         "merge-realm-users.py"))["merge"]
 
-    text = open(realm_path, encoding="utf-8").read()
+    with open(realm_path, encoding="utf-8") as f:
+        text = f.read()
     users = json.loads(text.replace(MARKER, "{},")).get("users")
     if not isinstance(users, list):
         raise SystemExit("FATAL: the realm has no top-level \"users\" array")
