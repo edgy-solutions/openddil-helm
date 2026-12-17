@@ -233,6 +233,13 @@ jobs:
           REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
         run: bash scripts/tests/test_deployment_layer_users.sh
 
+      # Realm user passwords from a Secret (releasability.deploymentLayer.realmUserPasswords): the render and
+      # the script that puts the passwords in, against the same realm template. Exit 2 (not run) fails too.
+      - name: Realm user passwords test
+        env:
+          REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
+        run: python scripts/tests/test_realm_user_passwords.py
+
       # The projectors' declared consumer groups: openddil.projectorGroupIds as the rendered
       # openddil.io/consumer-groups annotation on projector-hq and each per-edge projector. The render is
       # piped, never saved. Exit 2 (no python with PyYAML) fails the step too.

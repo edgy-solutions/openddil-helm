@@ -2177,6 +2177,34 @@ releasability:
     usersYaml: ""
     usersPromotedYaml: ""
     realmUsersJson: ""
+    # REALM USER PASSWORDS FROM A SECRET, off by default. Off, each user's
+    # password is the one in the bundle's realm file or in realmUsersJson,
+    # and both sit in plain text in a ConfigMap or an image. Turn this on
+    # for any deployment whose sign-in is meant to keep someone out.
+    #
+    #   existingSecret  a Secret the cluster already holds, in the release's
+    #                   namespace. One key per realm user: the key is the
+    #                   user's `id`, the value the password. The chart never
+    #                   creates it and no values file ever holds a password.
+    #                   While it is set, every password in the realm file is
+    #                   removed, realmUsersJson may carry no `credentials`
+    #                   (the render fails), and every enabled user, the
+    #                   bundle's own included, needs a key: a missing key, a
+    #                   key naming no user, an empty password or a trailing
+    #                   newline stops Keycloak before it starts, and the old
+    #                   pod keeps serving. To keep a shipped user from signing
+    #                   in, override that user by id with "enabled": false.
+    #                   A tier identity replica reads only the keys of users
+    #                   whose home_tiers names that tier. Every replica mounts
+    #                   the same Secret, though: giving each tier its own is
+    #                   for the day tiers run in separate clusters.
+    #   version         any string. The chart cannot see the Secret's content,
+    #                   so after changing a password change this too: it rolls
+    #                   every Keycloak and every PEP, and the new passwords
+    #                   are read when Keycloak starts.
+    realmUserPasswords:
+      existingSecret: ""
+      version: ""
     # A mapping of DIS entity type string ->
     # {beams, erp_dbm, erp_tolerance_db, silence_after_s}, merged by the DIS
     # sidecar over dis_condition.yaml's (empty) emission.baselines. Per
