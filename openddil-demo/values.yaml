@@ -142,6 +142,64 @@ regions:
 regionFanIn:
   retentionBytes: 2147483648   # 2 GiB
 
+# What an EDGE broker keeps when its disk is short, topic by topic. Edges only:
+# a region broker has regionFanIn above, and the root is not cut off.
+#
+# Edge topics were bounded by time alone. Time does not bound bytes: a flood
+# fills the volume inside the retention window, and below minFreeBytes of free
+# disk the broker refuses EVERY producer, alarms and custody records included.
+# The shares below decide instead, so one topic's flood costs only that topic.
+#
+# Each topic gets `percent` of the edge's budget:
+#     budget = persistence.redpandaSize - minFreeBytes
+# so a larger edge disk raises every share with no other change. At the
+# default 10Gi the budget is 5 GiB and 1 percent is 51 MiB.
+#
+# Classes, first kept to last kept:
+#   P0  kept at full rate: alarms, faults, commands, custody and audit
+#       records, events. The share is RESERVED and NOT enforced: the broker
+#       never deletes a P0 record for size. Size it for the longest cut at
+#       peak, because a P0 topic that outgrows it eats the headroom.
+#   P1  history that can be thinned: windows, summaries, tracks. Enforced.
+#   P2  dropped first: raw samples, duplicates, diagnostics. Enforced.
+#
+# WHAT A SHARE IS NOT. The broker trims each topic against its own share; it
+# does not trim P2 further to make room for P1. The order is in the sizes.
+# Nor is a drop counted here: an enforced share deletes the oldest records
+# whether or not the uplink has forwarded them.
+#
+# topic-init turns an enforced share into retention.bytes and segment.bytes
+# per partition, on every install and upgrade. ON A LIVE BROKER THAT DELETES
+# what is already above the share, for good.
+#
+# The render fails when the percents pass 100, when an edge topic with
+# cleanup.policy delete has no entry here, and when an entry names a topic
+# that does not exist or is compacted only (a size cap has no effect there).
+edgeTopicBudget:
+  # The broker's own storage_min_free_bytes default. Free disk it never gives
+  # to topics, so it is not part of the budget.
+  minFreeBytes: 5368709120     # 5 GiB
+  # Compacted topics, stream changelogs and consumer offsets. They are bounded
+  # by how many keys they hold, not by bytes, so this is room kept for them.
+  compactedPercent: 29
+  topics:
+    tactical-events:                {class: P0, percent: 5}
+    failure-episodes:               {class: P0, percent: 5}
+    cm-events:                      {class: P0, percent: 5}
+    element-band-events:            {class: P0, percent: 5}
+    effector-events:                {class: P0, percent: 3}
+    failure-episodes-withheld:      {class: P0, percent: 2}
+    asset-telemetry-windows:        {class: P1, percent: 8}
+    munition-tracks:                {class: P1, percent: 3}
+    derived-sustainment:            {class: P1, percent: 2}
+    raw-sensor-stream:              {class: P2, percent: 12}
+    ingress-dis-raw:                {class: P2, percent: 10}
+    ingress-proprietary-raw:        {class: P2, percent: 3}
+    ingress-sim-a-raw:              {class: P2, percent: 3}
+    ingress-weapons-capability-raw: {class: P2, percent: 3}
+    ingress-dlq:                    {class: P2, percent: 1}
+    link-heartbeat:                 {class: P2, percent: 1}
+
 # --- Persistence ------------------------------------------------------------
 # storageClass is the default StorageClass for EVERY PersistentVolumeClaim
 # the chart creates (redpanda-edge x N, redpanda-hq, postgres-hq,

@@ -473,7 +473,8 @@ spec:
                 fi
                 sleep 2
               done
-              {{- include "openddil.topicInitCreateLoop" (dict "broker" $brokerAddr "extra" (include "openddil.regionFanInSpecs" (dict "brokerId" $edge.id "root" $) | fromJsonArray)) | nindent 14 }}
+              {{- $topicLoop := ternary "openddil.edgeTopicInitCreateLoop" "openddil.topicInitCreateLoop" (eq $edge.kind "edge") }}
+              {{- include $topicLoop (dict "root" $ "broker" $brokerAddr "extra" (include "openddil.regionFanInSpecs" (dict "brokerId" $edge.id "root" $) | fromJsonArray)) | nindent 14 }}
 ---
 {{- end }}
 {{- end }}
