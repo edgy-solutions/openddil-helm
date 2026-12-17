@@ -146,20 +146,22 @@ regionFanIn:
 # a region broker has regionFanIn above, and the root is not cut off.
 #
 # Edge topics were bounded by time alone. Time does not bound bytes: a flood
-# fills the volume inside the retention window, and below minFreeBytes of free
-# disk the broker refuses EVERY producer, alarms and custody records included.
-# The shares below decide instead, so one topic's flood costs only that topic.
+# fills the volume inside the retention window, and a broker out of disk
+# refuses EVERY producer, alarms and custody records included. The shares
+# below decide instead, so one topic's flood costs only that topic.
 #
 # Each topic gets `percent` of the edge's budget:
-#     budget = persistence.redpandaSize - minFreeBytes
+#     budget = redpandaSize less fsOverheadPercent, less minFreeBytes
 # so a larger edge disk raises every share with no other change. At the
-# default 10Gi the budget is 5 GiB and 1 percent is 51 MiB.
+# default 10Gi the budget is 4.3 GiB and 1 percent is 44 MiB.
 #
 # Classes, first kept to last kept:
 #   P0  kept at full rate: alarms, faults, commands, custody and audit
-#       records, events. The share is RESERVED and NOT enforced: the broker
-#       never deletes a P0 record for size. Size it for the longest cut at
-#       peak, because a P0 topic that outgrows it eats the headroom.
+#       records, events. NO SIZE LIMIT: the broker never deletes a P0 record
+#       for size, and custody records never age out either. The share is room
+#       the limits on P1 and P2 leave free for P0. It has to last the longest
+#       severance, seven days, at peak. Watch it: a P0 topic near its share
+#       is the warning, because past it P0 eats the other reserves.
 #   P1  history that can be thinned: windows, summaries, tracks. Enforced.
 #   P2  dropped first: raw samples, duplicates, diagnostics. Enforced.
 #
@@ -168,16 +170,25 @@ regionFanIn:
 # Nor is a drop counted here: an enforced share deletes the oldest records
 # whether or not the uplink has forwarded them.
 #
+# A STORAGE CLASS THAT DOES NOT ENFORCE THE VOLUME SIZE (node-local folders,
+# for one) lets other pods use the same disk. The shares still hold, but the
+# free room then depends on the node, not on redpandaSize.
+#
 # topic-init turns an enforced share into retention.bytes and segment.bytes
 # per partition, on every install and upgrade. ON A LIVE BROKER THAT DELETES
-# what is already above the share, for good.
+# what is already above the share, for good: compare
+# `rpk cluster logdirs describe` with the shares before the first upgrade.
 #
 # The render fails when the percents pass 100, when an edge topic with
 # cleanup.policy delete has no entry here, and when an entry names a topic
 # that does not exist or is compacted only (a size cap has no effect there).
 edgeTopicBudget:
-  # The broker's own storage_min_free_bytes default. Free disk it never gives
-  # to topics, so it is not part of the budget.
+  # What the filesystem keeps for itself: its own metadata, and the blocks
+  # many filesystems reserve for root.
+  fsOverheadPercent: 7
+  # Free room no topic is given. 5 GiB is Redpanda's documented default for
+  # storage_min_free_bytes, under which it refuses producers. This chart does
+  # not set that property, and a broker may run with a much lower one.
   minFreeBytes: 5368709120     # 5 GiB
   # Compacted topics, stream changelogs and consumer offsets. They are bounded
   # by how many keys they hold, not by bytes, so this is room kept for them.

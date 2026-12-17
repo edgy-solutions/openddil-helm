@@ -2528,9 +2528,9 @@ smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
 {{- end -}}
 {{- $units := dict "" 1 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
 {{- $volume := mul (regexFind "^[0-9]+" $size | int64) (get $units (regexFind "[A-Za-z]*$" $size) | int64) -}}
-{{- $budget := sub $volume (int64 $cfg.minFreeBytes) -}}
+{{- $budget := sub (mul (div $volume 100) (sub 100 (int64 $cfg.fsOverheadPercent))) (int64 $cfg.minFreeBytes) -}}
 {{- if le $budget 0 -}}
-{{- fail (printf "edgeTopicBudget: persistence.redpandaSize %s leaves nothing above minFreeBytes %d; the broker would refuse every producer" $size (int64 $cfg.minFreeBytes)) -}}
+{{- fail (printf "edgeTopicBudget: persistence.redpandaSize %s leaves nothing above minFreeBytes %d for the topics" $size (int64 $cfg.minFreeBytes)) -}}
 {{- end -}}
 {{- $loop := include "openddil.topicInitCreateLoop" (dict "broker" .broker "extra" .extra) -}}
 {{- $total := int $cfg.compactedPercent -}}

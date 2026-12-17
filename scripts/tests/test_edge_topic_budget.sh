@@ -15,7 +15,7 @@
 #   B. each edge: no P0 topic is given retention.bytes, and the shares that
 #      are enforced, all at once, leave the P0 and compacted room free.
 #   C. the region and hub brokers: no topic but the region fan-in is capped.
-#   D. twice the budget doubles the shares, with no other value changed.
+#   D. a larger volume raises every share, with no other value changed.
 #   E. the render refuses: percents over 100; a topic with cleanup.policy
 #      delete and no share; an unknown topic; a compacted topic; an unknown
 #      class; a volume with nothing above minFreeBytes; an unreadable size; a
@@ -92,7 +92,11 @@ with open(CHART + "/values.yaml", encoding="utf-8") as fh:
 cfg = values["edgeTopicBudget"]
 edges = [e["id"] for e in values["edges"]]
 assert values["persistence"]["redpandaSize"] == "10Gi"
-budget = 10 * GI - cfg["minFreeBytes"]
+
+def budget_of(gib):
+    return gib * GI // 100 * (100 - cfg["fsOverheadPercent"]) - cfg["minFreeBytes"]
+
+budget = budget_of(10)
 
 def ceiling(topic):
     """The most a topic can hold, or None when it has no size bound."""
@@ -129,8 +133,8 @@ wrong = ["%s %s" % (n, t) for n in others for t, v in ran[n].items()
          if "retention.bytes" in v[1] and not t.endswith("-fan-in")]
 report(len(others) >= 2 and not wrong, "C %s: only the region fan-in is capped" % " ".join(sorted(others)), wrong)
 
-bad, _ = judge(run(scripts("persistence.redpandaSize=15Gi")[edges[0]]), 2 * budget)
-report(not bad, "D 15Gi volume: twice the budget, every share doubled", bad)
+bad, _ = judge(run(scripts("persistence.redpandaSize=20Gi")[edges[0]]), budget_of(20))
+report(not bad and budget_of(20) > 2 * budget, "D 20Gi volume: every share grows with the budget", bad)
 
 T = "edgeTopicBudget.topics."
 for text, want, sets in (
