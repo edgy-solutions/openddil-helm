@@ -301,8 +301,8 @@ jobs:
           plant "clash refusal removed" "FAIL R3 username clash with a bundle user is refused" /tmp/dlu-clash
           cp -r openddil-demo /tmp/dlu-args
           sed -i 's#"/bundle-realm/realm-openddil.json", "/subst/realm-users-overlay.json"\]#"/subst/realm-users-overlay.json", "/bundle-realm/realm-openddil.json"]#' \
-            /tmp/dlu-args/templates/releasability.yaml
-          cmp -s openddil-demo/templates/releasability.yaml /tmp/dlu-args/templates/releasability.yaml \
+            /tmp/dlu-args/templates/_helpers.tpl
+          cmp -s openddil-demo/templates/_helpers.tpl /tmp/dlu-args/templates/_helpers.tpl \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
           plant "merge arguments swapped" "FAIL R1 merge container runs the script on the staged realm" /tmp/dlu-args
 
