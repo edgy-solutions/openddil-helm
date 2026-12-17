@@ -22,6 +22,8 @@
 #   D. every image line in the templates that names a Connect image has a
 #      matching flag, so a container no render above reaches is not missed.
 #   E. the judge itself refuses a missing, doubled and misplaced flag.
+#   F. every Redpanda broker starts with its own usage reporter off. Connect's
+#      flag does not reach it.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -110,5 +112,16 @@ for text, args in (("missing", ["--chilled", "run", "/c"]),
                    ("before run", ["--chilled", FLAG, "run", "/c"])):
     report(problem(args) is not None, "E judge refuses the flag %s" % text)
 report(problem([FLAG, "-c", "/c"]) is None, "E judge accepts the form without `run`")
+
+SETTING = "redpanda.enable_metrics_reporter=false"
+r = subprocess.run(["helm", "template", "t", CHART, "--set", "tierNode.enabled=true"],
+                   capture_output=True, text=True)
+brokers = [(d["metadata"]["name"], c.get("args") or [])
+           for d in yaml.safe_load_all(r.stdout) if d and d.get("kind") == "StatefulSet"
+           for c in d["spec"]["template"]["spec"]["containers"]
+           if (c.get("args") or [])[:2] == ["redpanda", "start"]]
+bad = [n for n, a in brokers if a.count(SETTING) != 1 or a[a.index(SETTING) - 1] != "--set"]
+report(not bad and len(brokers) >= 6, "F %d brokers, usage reporter off on all; wrong: %s"
+       % (len(brokers), " ".join(bad) or "none"))
 sys.exit(1 if fails else 0)
 PYEOF

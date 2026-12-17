@@ -257,6 +257,13 @@ spec:
             # and conclude the setting never applied.
             - --set
             - redpanda.auto_create_topics_enabled=false
+            # No usage reports to the vendor: the broker's own reporter is on
+            # by default and posts once a day. Connect's --disable-telemetry
+            # does not cover it. Like the arg above, this only seeds a NEW
+            # cluster; an existing one needs, once per broker,
+            # `rpk cluster config set enable_metrics_reporter false`.
+            - --set
+            - redpanda.enable_metrics_reporter=false
           ports:
             - name: kafka
               containerPort: {{ $.Values.redpandaEdge.internalPort }}
@@ -591,6 +598,13 @@ spec:
             # and conclude the setting never applied.
             - --set
             - redpanda.auto_create_topics_enabled=false
+            # No usage reports to the vendor: the broker's own reporter is on
+            # by default and posts once a day. Connect's --disable-telemetry
+            # does not cover it. Like the arg above, this only seeds a NEW
+            # cluster; an existing one needs, once per broker,
+            # `rpk cluster config set enable_metrics_reporter false`.
+            - --set
+            - redpanda.enable_metrics_reporter=false
           ports:
             - name: kafka
               containerPort: {{ .Values.redpandaHq.kafkaPort }}
