@@ -200,9 +200,9 @@ edgeTopicBudget:
     element-band-events:            {class: P0, percent: 5}
     effector-events:                {class: P0, percent: 3}
     failure-episodes-withheld:      {class: P0, percent: 2}
-    asset-telemetry-windows:        {class: P1, percent: 8}
+    asset-telemetry-windows:        {class: P1, percent: 5}
     munition-tracks:                {class: P1, percent: 3}
-    derived-sustainment:            {class: P1, percent: 2}
+    derived-sustainment:            {class: P1, percent: 5}
     raw-sensor-stream:              {class: P2, percent: 12}
     ingress-dis-raw:                {class: P2, percent: 10}
     ingress-proprietary-raw:        {class: P2, percent: 3}
