@@ -1,6 +1,7 @@
 {{- /*
 =============================================================================
-hook-redpanda-auto-create-off.yaml — enforce auto_create_topics_enabled=false
+hook-redpanda-auto-create-off.yaml — enforce the cluster settings in
+.Values.redpandaClusterSettings (auto_create_topics_enabled=false among them)
 on every broker, for clusters the broker start arg cannot reach
 =============================================================================
 See openddil-contracts/decisions/FOLLOW-UPS.md, "OPEN 2026-09-27 —
@@ -38,7 +39,9 @@ scripts/redpanda-auto-create-off.sh, read in here with `.Files.Get` rather
 than duplicated inline — so the hook's behavior and the standalone
 kubectl-exec red-check documented at the top of that file are, byte for
 byte, the same script. BROKERS is supplied here from the chart's own
-tier-list derivation; ASSERT_ONLY is left unset (0) for the enforcing run —
+tier-list derivation; SETTINGS is built from .Values.redpandaClusterSettings
+(keys sorted, values via toString) as space-separated name=value pairs;
+ASSERT_ONLY is left unset (0) for the enforcing run —
 the script also supports ASSERT_ONLY=1 (skip the `set`, read-back + report
 only) for a standalone red-check against brokers suspected still at `true`.
 
@@ -63,6 +66,10 @@ start arg is the path that holds; this Job is for clusters that persist.
 {{- end }}
 {{- end }}
 {{- $acAdminBrokers = append $acAdminBrokers (printf "%s-redpanda-hq:%d" .Release.Name (int .Values.redpandaHq.adminPort)) }}
+{{- $acSettings := list }}
+{{- range $k := keys .Values.redpandaClusterSettings | sortAlpha }}
+{{- $acSettings = append $acSettings (printf "%s=%s" $k (toString (get $.Values.redpandaClusterSettings $k))) }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -95,6 +102,8 @@ spec:
           env:
             - name: BROKERS
               value: "{{ range $acAdminBrokers }}{{ . }} {{ end }}"
+            - name: SETTINGS
+              value: {{ $acSettings | join " " | quote }}
           command:
             - sh
             - -c

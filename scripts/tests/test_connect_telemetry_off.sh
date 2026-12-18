@@ -23,7 +23,12 @@
 #      matching flag, so a container no render above reaches is not missed.
 #   E. the judge itself refuses a missing, doubled and misplaced flag.
 #   F. every Redpanda broker starts with its own usage reporter off. Connect's
-#      flag does not reach it.
+#      flag does not reach it. Each also carries the two balancing args that
+#      stay off without a licence.
+#   G. the auto-create hook Job passes exactly the four cluster settings.
+#   H. (no cluster) the hook's script, run against a fake rpk: every setting is
+#      set then read on every broker, a wrong read-back fails, ASSERT_ONLY sets
+#      nothing, and an unset SETTINGS touches only auto_create_topics_enabled.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -39,7 +44,7 @@ done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
 $PY - <<'PYEOF'
-import glob, os, re, subprocess, sys, yaml
+import glob, os, re, subprocess, sys, tempfile, yaml
 
 CHART = os.environ["CHART"]
 FLAG = "--disable-telemetry"
@@ -120,8 +125,87 @@ brokers = [(d["metadata"]["name"], c.get("args") or [])
            for d in yaml.safe_load_all(r.stdout) if d and d.get("kind") == "StatefulSet"
            for c in d["spec"]["template"]["spec"]["containers"]
            if (c.get("args") or [])[:2] == ["redpanda", "start"]]
-bad = [n for n, a in brokers if a.count(SETTING) != 1 or a[a.index(SETTING) - 1] != "--set"]
-report(not bad and len(brokers) >= 6, "F %d brokers, usage reporter off on all; wrong: %s"
+WANT_ARGS = [SETTING, "redpanda.partition_autobalancing_mode=node_add",
+             "redpanda.core_balancing_continuous=false"]
+bad = [n for n, a in brokers
+       if any(a.count(w) != 1 or a[a.index(w) - 1] != "--set" for w in WANT_ARGS)]
+report(not bad and len(brokers) >= 6, "F %d brokers, usage reporter off and balancing args on all; wrong: %s"
        % (len(brokers), " ".join(bad) or "none"))
+
+# G: the hook Job's SETTINGS env.
+WANT_SET = ("auto_create_topics_enabled=false core_balancing_continuous=false "
+            "enable_metrics_reporter=false partition_autobalancing_mode=node_add")
+got = [e.get("value") for d in yaml.safe_load_all(r.stdout)
+       if d and d.get("kind") == "Job" and d["metadata"]["name"].endswith("-redpanda-auto-create-off")
+       for c in d["spec"]["template"]["spec"]["containers"] for e in (c.get("env") or [])
+       if e["name"] == "SETTINGS"]
+report(got == [WANT_SET], "G hook SETTINGS env: %r" % got)
+
+# H: the script against a fake rpk. The stub dir is outside the repo.
+SCRIPT = os.path.join(CHART, "scripts", "redpanda-auto-create-off.sh")
+STUB = r"""#!/bin/sh
+echo "$*" >> "$RPK_LOG"
+host=""
+for a in "$@"; do case "$a" in admin.hosts=*) host=${a#admin.hosts=};; esac; done
+[ "$1 $2" = "cluster health" ] && exit 0
+if [ "$1 $2 $3" = "cluster config get" ]; then
+  v=$(grep "^$host $4 " "$RPK_TABLE" | head -1 | cut -d' ' -f3-)
+  echo "  $v "; exit 0
+fi
+exit 0
+"""
+tmp = tempfile.mkdtemp(prefix="rpk-stub-", dir=os.environ.get("TEST_SCRATCH") or None)
+with open(os.path.join(tmp, "rpk"), "w") as fh:
+    fh.write(STUB)
+os.chmod(os.path.join(tmp, "rpk"), 0o755)
+log, table = os.path.join(tmp, "log"), os.path.join(tmp, "table")
+PAIRS = {"auto_create_topics_enabled": "false", "enable_metrics_reporter": "false",
+         "partition_autobalancing_mode": "node_add"}
+
+def run_h(rows, assert_only=False, settings=None):
+    open(log, "w").close()
+    with open(table, "w") as fh:
+        fh.write("".join("%s %s %s\n" % row for row in rows))
+    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], BROKERS="a:1 b:2",
+               RPK_LOG=log, RPK_TABLE=table, ASSERT_ONLY="1" if assert_only else "0")
+    env.pop("SETTINGS", None)
+    if settings is not None:
+        env["SETTINGS"] = settings
+    p = subprocess.run(["sh", SCRIPT], capture_output=True, text=True, env=env)
+    with open(log) as fh:
+        calls = [l.strip() for l in fh]
+    return p, calls
+
+def idx(calls, kind, host, name):
+    pre = "cluster config %s %s" % (kind, name)
+    for i, c in enumerate(calls):
+        if c.startswith(pre) and ("admin.hosts=" + host) in c:
+            return i
+    return -1
+
+good = [(h, n, v) for h in ("a:1", "b:2") for n, v in PAIRS.items()]
+S3 = " ".join("%s=%s" % kv for kv in PAIRS.items())
+p, calls = run_h(good, settings=S3)
+order = all(0 <= idx(calls, "set", h, n) < idx(calls, "get", h, n) for h in ("a:1", "b:2") for n in PAIRS)
+sums = all(("%s: 2/2 brokers %s" % kv) in p.stdout for kv in PAIRS.items())
+report(p.returncode == 0 and order and sums and p.stdout.count("OK:") == 6,
+       "H all read back: rc=%d, set before get on every broker and property=%s, summaries=%s" % (p.returncode, order, sums))
+
+bad_rows = [(h, n, "true" if (h, n) == ("b:2", "enable_metrics_reporter") else v) for h, n, v in good]
+p, calls = run_h(bad_rows, settings=S3)
+report(p.returncode == 1 and p.stdout.count("FAIL:") == 1 and "enable_metrics_reporter: 1/2 brokers false" in p.stdout
+       and "FAIL: b:2 enable_metrics_reporter='true'" in p.stdout,
+       "H one wrong read-back: rc=%d, FAIL lines=%d" % (p.returncode, p.stdout.count("FAIL:")))
+
+p, calls = run_h(good, assert_only=True, settings=S3)
+report(p.returncode == 0 and not any(c.startswith("cluster config set") for c in calls)
+       and any(c.startswith("cluster config get") for c in calls),
+       "H ASSERT_ONLY: rc=%d, set calls=%d" % (p.returncode, sum(c.startswith("cluster config set") for c in calls)))
+
+p, calls = run_h(good)
+touched = {c.split()[3] for c in calls if c.startswith("cluster config set") or c.startswith("cluster config get")}
+report(p.returncode == 0 and touched == {"auto_create_topics_enabled"},
+       "H SETTINGS unset: rc=%d, touched=%s" % (p.returncode, sorted(touched)))
+import shutil; shutil.rmtree(tmp, ignore_errors=True)
 sys.exit(1 if fails else 0)
 PYEOF

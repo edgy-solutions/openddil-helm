@@ -264,6 +264,12 @@ spec:
             # `rpk cluster config set enable_metrics_reporter false`.
             - --set
             - redpanda.enable_metrics_reporter=false
+            # The next two only seed a NEW cluster too; the hook Job
+            # (hook-redpanda-auto-create-off.yaml) sets live ones.
+            - --set
+            - redpanda.partition_autobalancing_mode=node_add
+            - --set
+            - redpanda.core_balancing_continuous=false
           ports:
             - name: kafka
               containerPort: {{ $.Values.redpandaEdge.internalPort }}
@@ -605,6 +611,12 @@ spec:
             # `rpk cluster config set enable_metrics_reporter false`.
             - --set
             - redpanda.enable_metrics_reporter=false
+            # The next two only seed a NEW cluster too; the hook Job
+            # (hook-redpanda-auto-create-off.yaml) sets live ones.
+            - --set
+            - redpanda.partition_autobalancing_mode=node_add
+            - --set
+            - redpanda.core_balancing_continuous=false
           ports:
             - name: kafka
               containerPort: {{ .Values.redpandaHq.kafkaPort }}
