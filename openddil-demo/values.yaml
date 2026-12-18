@@ -179,6 +179,24 @@ regionFanIn:
 # what is already above the share, for good: compare
 # `rpk cluster logdirs describe` with the shares before the first upgrade.
 #
+# MEASURED on a lab edge carrying two simulators (a 78 GiB volume, 24 h time
+# limits on P1 and P2), sizes on disk and growth over 7.4 hours:
+#     ingress-dis-raw       498 MiB  +3.4 MiB/h   P2 10 %
+#     raw-sensor-stream     120 MiB  +3.1 MiB/h   P2 12 %
+#     derived-sustainment    85-280 MiB           P1  5 %  (time-trimmed)
+#     asset-telemetry-windows 12-21 MiB           P1  5 %
+#     link-heartbeat         12-71 MiB            P2  1 %
+#     every P0 topic          under 4 MiB in all  P0 20 %
+#     compacted, changelogs and consumer offsets  780 MiB  +12 MiB/h
+# At those rates one day of each enforced topic fits its share at the
+# default 10Gi, except ingress-dis-raw (498 MiB against 440 MiB): its
+# oldest tenth is trimmed, as P2 may be. Seven days of P1 do not fit at
+# 10Gi (derived-sustainment needs about 1.3 GiB against 220 MiB); they fit
+# from about 35Gi. P0 at seven days needs under 30 MiB. The figure to
+# watch is the compacted room: it grew 12 MiB/h (consumer offsets 4.6 of
+# it) and did not level off within the 7.4 hours. At that rate the
+# 1.25 GiB it holds at 10Gi is full in under two days.
+#
 # The render fails when the percents pass 100, when an edge topic with
 # cleanup.policy delete has no entry here, and when an entry names a topic
 # that does not exist or is compacted only (a size cap has no effect there).
