@@ -335,6 +335,12 @@ toxiproxy:
   # that broker's Service port -- so it is fully deterministic and needs
   # no state.
   uplinkPortBase: 18400
+  # The admin API (proxyPort) has no login, so a NetworkPolicy keeps it to the
+  # PEPs (hub and per-tier), the only callers. Turning this off restores open
+  # access to it. While on, the exercise's link steps (exerciseControl
+  # sequences) must go through a PEP's /proxies link routes, not call
+  # <release>-toxiproxy:<proxyPort> directly; the render fails if one does.
+  adminPepOnly: true
 
 # --- Electric SQL -----------------------------------------------------------
 electric:
