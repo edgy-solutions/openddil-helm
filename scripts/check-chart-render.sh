@@ -824,7 +824,7 @@ done
 #   1. the set of non-hq <rel>-redpanda-<id> StatefulSets equals the set of
 #      <rel>-topic-init-<id> Jobs -- same cardinality AND same ids, not just
 #      the same count (a swapped id would pass a count-only check);
-#   2. each such Job's `rpk ... -X brokers=` target names ITS OWN tier's
+#   2. each such Job's `BROKERS=` target names ITS OWN tier's
 #      broker Service, not another tier's or the hub's;
 #   3. the topic spec set (the quoted "name|args" strings fed to the create
 #      loop) is IDENTICAL across every per-broker Job, and that common set
@@ -890,8 +890,8 @@ def specs_of(d):
 
 for tid, d in job_by_id.items():
     text = script_text(d)
-    if f"brokers=t-redpanda-{tid}" not in text:
-        bad.append(f"FAIL: Job/t-topic-init-{tid} rpk broker does not target its own tier (t-redpanda-{tid})")
+    if f"BROKERS=t-redpanda-{tid}" not in text:
+        bad.append(f"FAIL: Job/t-topic-init-{tid} broker does not target its own tier (t-redpanda-{tid})")
 
 tier_spec_sets = {tid: specs_of(d) for tid, d in job_by_id.items()}
 distinct = set(frozenset(s) for s in tier_spec_sets.values())

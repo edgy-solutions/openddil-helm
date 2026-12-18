@@ -255,6 +255,19 @@ redpandaHq:
   outsidePort: 19093
   adminPort: 19644
 
+# --- Kafka admin tool (topic-init Jobs, connectivity test) -------------------
+# kafkactl (Apache-2.0) replaces rpk in the pods that only speak the Kafka
+# protocol: rpk is under Redpanda's new licence from 26.3.1, so nothing we run
+# or ship may depend on a newer rpk. The broker images still carry their own
+# rpk wrapper; this block is only the admin client. `digest:` stays empty like
+# redpanda's; the mirror script's values-path mapping writes it.
+kafkaTool:
+  image:
+    repository: deviceinsight/kafkactl
+    tag: "v5.22.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+
 # --- Redpanda auto-create-topics enforcement ---------------------------------
 # See openddil-contracts/decisions/FOLLOW-UPS.md, "OPEN 2026-09-27 —
 # auto_create_topics_enabled=false, as a revision 52 chart change": Redpanda's
