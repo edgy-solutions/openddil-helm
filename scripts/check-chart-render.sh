@@ -2540,7 +2540,7 @@ render --set tierNode.enabled=true > "$G26_DIR/t.yaml"
 render --set relayStallProbe.enabled=false --set tierNode.enabled=true > "$G26_DIR/off.yaml"
 cat > "$G26_DIR/stall.py" <<'G26PY'
 import sys, re, yaml
-IMG = re.compile(r"(^|/)redpandadata/connect[:@]")
+IMG = re.compile(r"(^|/)warpstreamlabs/bento[:@]")
 def load(p): return [d for d in yaml.safe_load_all(open(p, encoding="utf-8")) if d]
 def hook(d): return "helm.sh/hook" in ((d.get("metadata") or {}).get("annotations") or {})
 def selected(docs):

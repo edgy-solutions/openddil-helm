@@ -3511,11 +3511,11 @@ anything the system did (scripts/RECORDING-READINESS.md "Resilience";
 scripts/sever-tier.sh --restart-relay-on-heal).
 
 THE GATE. Wait for the destination in a shell loop instead of exiting, so no
-back-off accrues, then `exec` Connect so it is PID 1 from then on. Any later
+back-off accrues, then `exec` the relay binary (/bento) so it is PID 1 from then on. Any later
 exit is an ordinary kubelet restart; the gate removes only the one exit that
 happens at startup because the parent is unreachable. Reads DEST_HOST and
 DEST_PORT from the container env (the same env the stall probe reads). The
-Connect image is busybox: /bin/sh and /bin/nc exist.
+Bento image is busybox: /bin/sh and /bin/nc exist.
 
 Usage: include "openddil.relayGateScript" $root
 */}}
@@ -3526,7 +3526,7 @@ while ! nc -z -w 2 "$DEST_HOST" "$DEST_PORT" 2>/dev/null; do
   n=$((n+1)); sleep {{ int .Values.relayGate.pollSeconds }}
 done
 [ "$n" -gt 0 ] && echo "relay gate: $DEST_HOST:$DEST_PORT reachable after $n failed probe(s); starting the relay"
-exec /redpanda-connect "$@"
+exec /bento "$@"
 {{- end }}
 
 {{/*

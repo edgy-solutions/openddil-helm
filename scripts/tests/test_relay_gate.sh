@@ -18,7 +18,7 @@
 #
 # Cases:
 #   A. default render: every bridge and uplink has command /bin/sh -c, a script
-#      with `nc -z` and `exec /redpanda-connect "$@"`, the original args, and
+#      with `nc -z` and `exec /bento "$@"`, the original args, and
 #      DEST_HOST/DEST_PORT. At least one of each kind.
 #   B. relayGate.enabled=false: no command, original args.
 #   C. relayStallProbe.enabled=false: DEST_* still present, gate still
@@ -79,7 +79,7 @@ for line in sys.stdin:
             continue
         if not cmd or cmd[:2] != ["/bin/sh", "-c"] or len(cmd) < 3:
             bad.append(who + ": no /bin/sh -c command"); continue
-        if "nc -z" not in cmd[2] or 'exec /redpanda-connect "$@"' not in cmd[2]:
+        if "nc -z" not in cmd[2] or 'exec /bento "$@"' not in cmd[2]:
             bad.append(who + ": script lacks nc -z / exec")
         if not {"DEST_HOST", "DEST_PORT"} <= env:
             bad.append(who + ": DEST_HOST/DEST_PORT missing")
@@ -138,7 +138,7 @@ cat > "$TMP/connect-stub" <<CSEOF
 echo "\$*" >> "$TMP/connect.argv"
 CSEOF
 chmod +x "$TMP/bin/nc" "$TMP/connect-stub"
-sed "s#/redpanda-connect#$TMP/connect-stub#" "$TMP/gate1.sh" > "$TMP/gate-run.sh"
+sed "s#/bento#$TMP/connect-stub#" "$TMP/gate1.sh" > "$TMP/gate-run.sh"
 
 gate_run() { # number of nc failures before success
   rm -f "$TMP/nc.count" "$TMP/connect.argv"; echo "$1" > "$TMP/nc.fails"

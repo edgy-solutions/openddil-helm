@@ -759,9 +759,9 @@ redpandaConnect:
     asset: "1"
     track: "2"
   image:
-    repository: docker.redpanda.com/redpandadata/connect
-    tag: "4.91.0"
-    digest: ""
+    repository: ghcr.io/warpstreamlabs/bento
+    tag: "1.23.0"
+    digest: "sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1"
     pullPolicy: IfNotPresent
   resources:
     requests: { cpu: 100m, memory: 256Mi }
@@ -913,9 +913,9 @@ movement:
 
 edgeHqBridge:
   image:
-    repository: docker.redpanda.com/redpandadata/connect
-    tag: "4.91.0"
-    digest: ""
+    repository: ghcr.io/warpstreamlabs/bento
+    tag: "1.23.0"
+    digest: "sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1"
     pullPolicy: IfNotPresent
   resources:
     requests: { cpu: 100m, memory: 256Mi }

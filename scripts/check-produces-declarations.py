@@ -215,7 +215,7 @@ def check_render(label, text, manifests, release):
                 hit = [c["image"] for c in containers if any(image_ends(c["image"], i) for i in all_images)]
                 if hit:
                     problems.append(f"unmapped workload with a manifest image ({image_path(hit[0])}); no pattern maps it")
-                elif any(image_path(c["image"]).endswith("redpandadata/connect") for c in containers):
+                elif any(image_path(c["image"]).endswith("warpstreamlabs/bento") for c in containers):
                     chart_owned.append(name)
                     continue
                 else:
