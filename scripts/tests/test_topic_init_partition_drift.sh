@@ -5,16 +5,16 @@
 #
 # Renders the chart, takes one tier topic-init script and the hub one (the hub
 # render carries the HQ-only egress loop too), and runs each under `sh` with a
-# stub `rpk` first on PATH. No cluster.
+# stub `kafkactl` first on PATH. No cluster.
 #
 # Cases (each for the tier script and the hub script):
-#   A. drift: `topic list` shows three spec topics at the wrong count (the last
+#   A. drift: `get topics` shows three spec topics at the wrong count (the last
 #      is an HQ-only egress topic on the hub) and one absent. Expect one
 #      TOPIC_INIT_PARTITION_DRIFT line each (absent -> live=missing), the
 #      "4 topic(s)" summary, and exit 0.
 #   B. no drift: every spec topic at its spec count. Expect no drift line,
 #      "0 topic(s)", exit 0.
-#   C. `topic list` failing after the wait loop: no drift line, exit 0.
+#   C. `get topics` failing after the wait loop: no drift line, exit 0.
 # ===========================================================================
 set -u
 
@@ -64,13 +64,13 @@ if set(picked) != {"hub", "tier"}:
 PYEOF
 [ $? -eq 0 ] || { echo "FAIL: could not extract topic-init scripts"; exit 1; }
 
-# Stub rpk. `topic list` prints $STUB_TABLE (header + rows) unless
+# Stub kafkactl. `get topics` prints $STUB_TABLE (header + rows) unless
 # STUB_LIST_FAIL is set AND the list has been called once already (so the
 # wait loop's probe succeeds). Every other subcommand exits 0 silently.
-cat > "$TMP/bin/rpk" <<'STUB'
+cat > "$TMP/bin/kafkactl" <<'STUB'
 #!/bin/sh
 case " $* " in
-  *" topic list "*)
+  *" get topics "*)
     if [ -n "${STUB_LIST_FAIL:-}" ]; then
       n=$(cat "$STUB_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_COUNT"
       [ "$n" -gt 1 ] && exit 1
@@ -80,11 +80,11 @@ case " $* " in
 esac
 exit 0
 STUB
-chmod +x "$TMP/bin/rpk"
+chmod +x "$TMP/bin/kafkactl"
 
 # $1 which, $2 mode (drift|clean)
 make_table() {
-  { printf 'NAME PARTITIONS REPLICAS\n'
+  { printf 'TOPIC PARTITIONS REPLICATION FACTOR\n'
     i=0; total=$(grep -c . "$TMP/$1.specs")
     while read -r t p; do
       [ -n "$t" ] || continue

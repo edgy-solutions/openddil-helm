@@ -115,6 +115,10 @@ redpandaHq:
   image:
     repository: <ARTIFACTORY>/redpandadata/redpanda
 
+kafkaTool:
+  image:
+    repository: <ARTIFACTORY>/deviceinsight/kafkactl
+
 redpandaConnect:
   image:
     repository: <ARTIFACTORY>/redpandadata/connect

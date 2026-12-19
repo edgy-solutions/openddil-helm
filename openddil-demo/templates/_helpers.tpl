@@ -2481,17 +2481,18 @@ for spec in \
   # fails with MessageSizeTooLargeError and NO tiles ever land.
   # Observed on openddil-test 2026-07-31.
   #
-  # So ALSO enforce the -c configs via alter-config, which
+  # So ALSO enforce the -c configs via `kafkactl alter topic`, which
   # corrects a pre-existing/auto-created topic to the intended
   # spec. Idempotent: re-setting a config to its current value
   # is a no-op, so this is safe to run on every install/upgrade
   # and self-heals a topic that lost the create race. -p/-r are
   # stripped (partition/replica counts aren't config-altered
-  # here); each `-c k=v` becomes `--set k=v`.
-  rpk -X brokers={{ $B }} topic create $topic $args || true
-  setargs=$(printf ' %s' "$args" | sed -E 's/ -p [0-9]+//; s/ -r [0-9]+//; s/ -c / --set /g')
+  # here); the `-c k=v` flags are the same for create and alter, and
+  # alter is incremental (other configs stay as they are).
+  BROKERS={{ $B }} kafkactl create topic $topic $args || true
+  setargs=$(printf ' %s' "$args" | sed -E 's/ -p [0-9]+//; s/ -r [0-9]+//')
   if [ -n "$setargs" ]; then
-    rpk -X brokers={{ $B }} topic alter-config $topic $setargs || true
+    BROKERS={{ $B }} kafkactl alter topic $topic $setargs || true
   fi
   {{- include "openddil.topicInitDriftCheck" (dict "broker" $B) | nindent 2 }}
 done
@@ -2507,11 +2508,11 @@ topic created at 1 stays at 1 forever; raising it on a compacted keyed topic
 restarts offsets and needs a cold reset. The hook's log is deleted when the
 hook succeeds, so scripts/check-topic-partitions.sh is the durable report.
 Every command is safe under `set -e` when it matches nothing.
-Takes .broker -- the host:port string (or shell variable) used for `-X brokers=`.
+Takes .broker -- the host:port string (or shell variable) used for `BROKERS=`.
 */ -}}
 {{- define "openddil.topicInitDriftCheck" -}}
 want=$(printf '%s' "$args" | sed -n -E 's/.*-p ([0-9]+).*/\1/p')
-livelist=$(rpk -X brokers={{ .broker }} topic list 2>/dev/null) || livelist=""
+livelist=$(BROKERS={{ .broker }} kafkactl get topics 2>/dev/null) || livelist=""
 if [ -n "$want" ] && [ -n "$livelist" ]; then
   have=$(printf '%s\n' "$livelist" | awk -v t="$topic" '$1 == t { print $2; exit }')
   if [ "$have" != "$want" ]; then
@@ -2842,7 +2843,7 @@ hook probes are not the same set.
 {{- $i := (get $v $k).image -}}
 {{- $o = append $o (include "openddil.image" (dict "name" $i.name "tag" $i.tag "digest" $i.digest "root" $root)) -}}
 {{- end -}}
-{{- range $i := (list $v.redpandaEdge.image $v.redpandaHq.image $v.postgresHq.image $v.electric.image $v.restate.image $v.utilities.atlas $v.utilities.alpine $v.utilities.curl) -}}
+{{- range $i := (list $v.redpandaEdge.image $v.redpandaHq.image $v.kafkaTool.image $v.postgresHq.image $v.electric.image $v.restate.image $v.utilities.atlas $v.utilities.alpine $v.utilities.curl) -}}
 {{- $o = append $o (include "openddil.thirdPartyImage" $i) -}}
 {{- end -}}
 {{- if $v.edges -}}
