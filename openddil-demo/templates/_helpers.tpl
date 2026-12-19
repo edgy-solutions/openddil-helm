@@ -2504,6 +2504,76 @@ echo "INFO: Topics initialized on {{ $B }}"
 {{- end -}}
 
 {{/*
+openddil.edgeTopicInitCreateLoop -- openddil.topicInitCreateLoop for an EDGE
+broker, with .Values.edgeTopicBudget applied (values.yaml says what it is for).
+Takes .broker, .extra and .root.
+
+It EDITS the text of the one shared spec list rather than keeping a second
+list of edge topics: each enforced topic's spec gains retention.bytes and
+segment.bytes, every other line stays as it was, and the partition count is
+read from the spec itself. A topic added to the shared list with cleanup.policy
+delete and no share fails the render, so a new topic cannot arrive unbounded.
+
+retention.bytes is PER PARTITION and the broker deletes only closed segments,
+so a partition holds up to retention.bytes plus one open segment. Both come out
+of the share: with share s per partition, segment.bytes = s/4 (at most the
+broker default, 128 MiB) and retention.bytes = s - segment.bytes. Without the
+smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
+*/}}
+{{- define "openddil.edgeTopicInitCreateLoop" -}}
+{{- $cfg := .root.Values.edgeTopicBudget -}}
+{{- $size := .root.Values.persistence.redpandaSize | toString -}}
+{{- if not (regexMatch "^[0-9]+(Mi|Gi|Ti|M|G|T)?$" $size) -}}
+{{- fail (printf "edgeTopicBudget: cannot read persistence.redpandaSize %q; use a whole number with Mi, Gi, Ti, M, G or T" $size) -}}
+{{- end -}}
+{{- $units := dict "" 1 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
+{{- $volume := mul (regexFind "^[0-9]+" $size | int64) (get $units (regexFind "[A-Za-z]*$" $size) | int64) -}}
+{{- $budget := sub (mul (div $volume 100) (sub 100 (int64 $cfg.fsOverheadPercent))) (int64 $cfg.minFreeBytes) -}}
+{{- if le $budget 0 -}}
+{{- fail (printf "edgeTopicBudget: persistence.redpandaSize %s leaves nothing above minFreeBytes %d for the topics" $size (int64 $cfg.minFreeBytes)) -}}
+{{- end -}}
+{{- $loop := include "openddil.topicInitCreateLoop" (dict "broker" .broker "extra" .extra) -}}
+{{- $total := int $cfg.compactedPercent -}}
+{{- range $topic, $share := $cfg.topics -}}
+{{- if $share -}}
+{{- if not (has $share.class (list "P0" "P1" "P2")) -}}
+{{- fail (printf "edgeTopicBudget.topics.%s: class must be P0, P1 or P2" $topic) -}}
+{{- end -}}
+{{- if le (int $share.percent) 0 -}}
+{{- fail (printf "edgeTopicBudget.topics.%s: percent must be above 0" $topic) -}}
+{{- end -}}
+{{- $total = add $total (int $share.percent) -}}
+{{- $spec := regexFind (printf "\"%s\\|[^\"]*\"" $topic) $loop -}}
+{{- if not $spec -}}
+{{- fail (printf "edgeTopicBudget.topics.%s: topic-init creates no such topic" $topic) -}}
+{{- end -}}
+{{- if regexMatch "cleanup\\.policy=compact( |\")" $spec -}}
+{{- fail (printf "edgeTopicBudget.topics.%s: the topic is compacted only, so a size cap has no effect; it belongs in compactedPercent" $topic) -}}
+{{- end -}}
+{{- if ne $share.class "P0" -}}
+{{- $parts := regexFind "-p [0-9]+" $spec | trimPrefix "-p " | int64 -}}
+{{- $each := div (div (mul $budget (int64 $share.percent)) 100) $parts -}}
+{{- $segment := min (div $each 4) 134217728 -}}
+{{- if lt $segment 1048576 -}}
+{{- fail (printf "edgeTopicBudget.topics.%s: %d percent over %d partitions leaves a segment under 1 MiB, the broker's minimum; raise percent or persistence.redpandaSize" $topic (int64 $share.percent) $parts) -}}
+{{- end -}}
+{{- $loop = replace $spec (printf "%s -c retention.bytes=%d -c segment.bytes=%d\"" (trimSuffix "\"" $spec) (sub $each $segment) $segment) $loop -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if gt $total 100 -}}
+{{- fail (printf "edgeTopicBudget: the shares and compactedPercent add up to %d percent; the most is 100" $total) -}}
+{{- end -}}
+{{- range $spec := regexFindAll "\"[a-z0-9-]+\\|-p [^\"]*\"" $loop -1 -}}
+{{- $topic := regexFind "[a-z0-9-]+" $spec -}}
+{{- if not (or (regexMatch "cleanup\\.policy=compact( |\")" $spec) (contains "retention.bytes=" $spec) (get $cfg.topics $topic)) -}}
+{{- fail (printf "edgeTopicBudget: edge topic %s has cleanup.policy delete and no share; add it to edgeTopicBudget.topics" $topic) -}}
+{{- end -}}
+{{- end -}}
+{{- $loop -}}
+{{- end -}}
+
+{{/*
 openddil.topicInitDriftCheck / openddil.topicInitDriftSummary -- partition
 drift is LOGGED here, never fixed and never fatal. `topic create` leaves an
 existing topic's partition count alone, so a spec that later said -p 8 over a
