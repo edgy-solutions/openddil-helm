@@ -8,6 +8,12 @@
 # releasability stack, since the root pep is its one permitted caller.
 # =============================================================================
 {{- $adapter := $root.Values.exerciseControl.adapter | default dict }}
+{{- /* The exercise's link-control identity (exerciseControl.linkControl). Off: nothing below renders. */}}
+{{- include "openddil.exerciseLinkControlValidate" $root }}
+{{- $lc := $root.Values.exerciseControl.linkControl | default dict }}
+{{- $lcTier := include "openddil.exerciseLinkControlPepTier" $root | fromYaml }}
+{{- $lcPepComponent := ternary (printf "tier-pep-%s" $lcTier.id) "pep" (not (empty $lcTier)) }}
+{{- $lcKcComponent := ternary (printf "tier-keycloak-%s" $lcTier.id) "keycloak" (and (not (empty $lcTier)) (eq (include "openddil.tierIdentityReplica" (dict "tier" $lcTier "root" $root)) "true")) }}
 {{- /*
 RENDER-TIME VALIDATION, mirroring control.py's own startup refusal
 (AdapterConfigError) so a bad adapter map fails `helm template`, not a
@@ -427,6 +433,18 @@ spec:
             - name: EXERCISE_RESET_MODE
               value: {{ $rjMode | quote }}
             {{- end }}
+            {{- if $lc.enabled }}
+            # Link steps (/proxies/...) go to a PEP's link routes with an OAuth2
+            # client_credentials token. The secret is read from a mounted file.
+            - name: EXERCISE_LINK_CONTROL_PEP_URL
+              value: {{ printf "http://%s-%s%s:8080" $root.Release.Name $lcPepComponent (include "openddil.svcDomain" $root) | quote }}
+            - name: EXERCISE_LINK_CONTROL_TOKEN_URL
+              value: {{ printf "%s/protocol/openid-connect/token" (include "openddil.oidcInternalIssuer" (dict "tier" $lcTier "root" $root)) | quote }}
+            - name: EXERCISE_LINK_CONTROL_CLIENT_ID
+              value: {{ $lc.clientId | quote }}
+            - name: EXERCISE_LINK_CONTROL_CLIENT_SECRET_FILE
+              value: /etc/openddil/link-control/client-secret
+            {{- end }}
           ports:
             - containerPort: {{ $root.Values.exerciseControl.port }}
               name: http
@@ -455,6 +473,11 @@ spec:
               mountPath: /etc/exercise-reset-job
               readOnly: true
             {{- end }}
+            {{- if $lc.enabled }}
+            - name: link-control-secret
+              mountPath: /etc/openddil/link-control
+              readOnly: true
+            {{- end }}
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -472,6 +495,15 @@ spec:
         - name: reset-job
           configMap:
             name: {{ $root.Release.Name }}-exercise-reset-job
+        {{- end }}
+        {{- if $lc.enabled }}
+        - name: link-control-secret
+          secret:
+            secretName: {{ $lc.existingSecret.name | quote }}
+            items:
+              - key: {{ $lc.existingSecret.key | quote }}
+                path: client-secret
+            defaultMode: 0400
         {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -561,6 +593,22 @@ spec:
         {{- if ne (int $root.Values.restate.adminPort) 9070 }}
         - port: {{ $root.Values.restate.adminPort }}
         {{- end }}
+    {{- if $lc.enabled }}
+    # The link-control identity: the token from the Keycloak the chosen PEP
+    # trusts, then the link routes on that PEP.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" $lcKcComponent "root" $root) | nindent 14 }}
+      ports:
+        - port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" $lcPepComponent "root" $root) | nindent 14 }}
+      ports:
+        - port: 8080
+    {{- end }}
     {{- range $root.Values.exerciseControl.adapterEgress }}
     - to:
         {{- toYaml .to | nindent 8 }}

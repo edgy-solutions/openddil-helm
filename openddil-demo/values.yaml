@@ -2548,6 +2548,25 @@ exerciseControl:
   # OPENDDIL_EXERCISE_CONTROL_URL when this is true (releasability.yaml).
   enabled: false
   port: 8095
+  # The exercise's own identity for link steps (/proxies/...): an OAuth2
+  # client_credentials client in the realm, whose token the PEP's link routes
+  # accept. Off by default; with it off nothing here renders.
+  #   - The ROLE for serviceAccountUserId is NOT set here. It is policy data in
+  #     the deployment layer's users data (releasability.deploymentLayer.usersYaml),
+  #     with role `link-control`. Without it the PEP refuses every link step
+  #     with a 403.
+  #   - The client secret is read from existingSecret (the chart never creates
+  #     it), mounted into the exercise pod as a file and never set in an env var.
+  #   - pepTier must be the tier whose PEP fronts the link the exercise cuts
+  #     ("" = the hub PEP). A tier PEP trusts its own identity replica's
+  #     Keycloak when it has one, so the client and user go into that realm.
+  linkControl:
+    enabled: false
+    clientId: openddil-exercise-link-control
+    serviceAccountUserId: ""        # the pinned id of the client's service-account user: the token's sub
+    existingSecret: {name: "", key: ""}   # the client secret; the chart never creates it
+    audience: openddil-link-control
+    pepTier: ""                     # "" = the hub PEP; else a rendered tier id whose PEP the exercise calls
   # {name, endpoint, operations: {op: {method, path, body}}}. An op may also
   # be a non-empty list of calls, sent in order and halted at the first
   # non-2xx or transport error, e.g. restart: [{method: POST, path: /rewind},

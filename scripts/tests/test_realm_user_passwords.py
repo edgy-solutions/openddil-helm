@@ -15,6 +15,8 @@ releasability.deploymentLayer.realmUserPasswords.
       Secret's in, root and tier, twice the same, and the tier import step
       accepts the result.
   S2. each refusal, and no refusal prints a password.
+  S3. a service-account user (serviceAccountClientId set) is skipped: no key
+      needed, no credential given; a key naming it is refused.
 
 Renders stay in memory. Needs helm, PyYAML and the demo checkout
 (REALM=<path to realm-openddil.json>). Exit 0 pass, 1 fail, 2 NOT RUN.
@@ -238,6 +240,19 @@ noid = realm_text.replace('"id": "%s"' % shipped[1]["id"], '"x": ""')
 check("S2 fixture: the id was taken out", noid != realm_text)
 rc, after, out = run(PW, overlay=[], text=noid)
 check("S2 a user with no pinned id is refused", rc == 1 and "no pinned id" in out, out)
+
+SA = {"id": "77777777-7777-4777-8777-777777777777", "username": "service-account-x", "enabled": True,
+      "serviceAccountClientId": "x"}
+rc, after, out = run(PW, overlay=OVERLAY + [SA])
+check("S3 a service-account user needs no key and gets no credential",
+      rc == 0 and SA["id"] in after and SA["id"] not in creds(after), out)
+check("S3 the others still get theirs", creds(after) == {i: [("password", PW[i], False)] for i in merged_ids}, out)
+rc, after, out = run(PW, overlay=OVERLAY + [dict(SA, credentials=[{"type": "password", "value": "x"}])])
+check("S3 a credential it carried is removed", rc == 0 and SA["id"] not in creds(after), out)
+rc, after, out = run(dict(PW, **{SA["id"]: SECRETISH}), overlay=OVERLAY + [SA])
+check("S3 a key naming it is refused with its own reason",
+      rc == 1 and "takes no password" in out and "names no realm user" not in out, out)
+check("S3 the refusal prints no password", SECRETISH not in out)
 
 print("%s: %d failed" % ("FAIL" if fails else "PASS", len(fails)))
 sys.exit(1 if fails else 0)
