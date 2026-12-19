@@ -111,6 +111,70 @@ spec:
       targetPort: {{ .listenerName | replace "_" "-" }}
     {{- end }}
 ---
+{{- if .Values.toxiproxy.adminPepOnly }}
+{{- $tpRoot := . }}
+{{- $tpAdminPort := .Values.toxiproxy.proxyPort | int }}
+{{- /* Render guard: a sequence step that calls the admin port directly would be
+       refused by the policy below, so refuse the render instead. */}}
+{{- range $sname, $seq := ((.Values.exerciseControl | default dict).sequences | default dict) }}
+{{- range $i, $step := ($seq.steps | default list) }}
+{{- if and (kindIs "map" $step) (kindIs "string" $step.url) (contains "-toxiproxy" $step.url) (contains (printf ":%d" $tpAdminPort) $step.url) }}
+{{- fail (printf "exerciseControl sequence %s step %s calls Toxiproxy's admin port directly; with toxiproxy.adminPepOnly on it is refused by policy: route link steps through a PEP's /proxies routes, or set toxiproxy.adminPepOnly=false" $sname (ternary (toString $step.name) (toString $i) (and (kindIs "string" $step.name) (ne $step.name "")))) }}
+{{- end }}
+{{- end }}
+{{- end }}
+# Toxiproxy's REST API (the admin port) is plain HTTP with no login, so any pod
+# that reaches it can cut or heal any link. The PEPs (the hub PEP and each tier
+# PEP) are its only callers; their link routes enforce the role gate. This
+# policy keeps the admin port to them, and leaves the uplink proxy ports open
+# to every pod, as before. A `kubectl port-forward` to the pod is not stopped by
+# it: the forwarded connection arrives on the pod's loopback, not on its
+# network interface (true on the usual CNIs).
+{{- $tpPeps := list }}
+{{- if .Values.releasability.enabled }}
+{{- $tpPeps = append $tpPeps "pep" }}
+{{- if .Values.tierNode.enabled }}
+{{- range $tier := (include "openddil.tierList" . | fromYamlArray) }}
+{{- if or (not $.Values.tierNode.tiers) (has $tier.id $.Values.tierNode.tiers) }}
+{{- $tpPeps = append $tpPeps (printf "tier-pep-%s" ($tier.id | toString)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $tpLinks := include "openddil.uplinkLinks" . | fromYamlArray }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-toxiproxy-admin-pep-only
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" "toxiproxy" "root" .) | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    {{- if $tpPeps }}
+    - ports:
+        - protocol: TCP
+          port: {{ $tpAdminPort }}
+      from:
+        {{- range $c := $tpPeps }}
+        - podSelector:
+            matchLabels:
+              {{- include "openddil.selectorLabels" (dict "component" $c "root" $tpRoot) | nindent 14 }}
+        {{- end }}
+    {{- end }}
+    {{- if $tpLinks }}
+    - ports:
+        {{- range $tpLinks }}
+        - protocol: TCP
+          port: {{ .port | int }}
+        {{- end }}
+    {{- end }}
+---
+{{- end }}
 {{- end }}
 # =============================================================================
 # Redpanda — one single-broker StatefulSet per edge cluster
