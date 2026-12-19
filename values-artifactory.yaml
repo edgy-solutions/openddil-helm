@@ -117,11 +117,11 @@ redpandaHq:
 
 redpandaConnect:
   image:
-    repository: <ARTIFACTORY>/redpandadata/connect
+    repository: <ARTIFACTORY>/warpstreamlabs/bento
 
 edgeHqBridge:
   image:
-    repository: <ARTIFACTORY>/redpandadata/connect
+    repository: <ARTIFACTORY>/warpstreamlabs/bento
 
 postgresHq:
   image:

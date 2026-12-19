@@ -1,6 +1,6 @@
 #!/bin/sh
 # ===========================================================================
-# relay-stall-probe.sh — liveness for a Benthos/redpanda-connect relay
+# relay-stall-probe.sh — liveness for a Bento relay
 # ===========================================================================
 # Exit 0 = alive. Exit 1 = stalled, restart me.
 #

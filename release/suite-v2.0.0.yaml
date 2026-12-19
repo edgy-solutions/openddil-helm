@@ -32,7 +32,7 @@ images:
 # docker.redpanda.com name serves.
 thirdParty:
   - {name: redpanda, image: docker.redpanda.com/redpandadata/redpanda, tag: v26.1.7, digest: "sha256:70e28c21d23e222efbe45eb862b65792507c1928675d52ed1aa72ac642ef12da", pinned: false}
-  - {name: redpanda-connect, image: docker.redpanda.com/redpandadata/connect, tag: 4.91.0, digest: "sha256:90eabe80cc4d7f3989f8c6b9f423c72dc148df1e898bd2234ba62d697843bdce", pinned: false}
+  - {name: redpanda-connect, image: ghcr.io/warpstreamlabs/bento, tag: 1.23.0, digest: "sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1", pinned: true}
   - {name: postgres, image: postgres, tag: "15", digest: "sha256:c961aa287d8698297cb26cdfadfbe9fd2cbaf77e53cfffe9636e8d8a1e4d842c", pinned: true}
   - {name: electric, image: electricsql/electric, tag: 1.8.1, digest: "sha256:efb6fa43859d67cb8c73439e0c8bc0f7a3daa467500fb06f2a924bcb2070c139", pinned: true}
   - {name: restate, image: docker.io/restatedev/restate, tag: 1.6.2, digest: "sha256:78858ccbfe3385805ddcf81dc48ae1bea12f63daf0c207da81468ef49a7b10f6", pinned: false}
