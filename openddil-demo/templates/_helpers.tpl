@@ -3107,7 +3107,7 @@ spec:
         - name: connect
           image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
           imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.redpandaConnect.image.pullPolicy "root" $root) }}
-          args: ["--chilled", "run", "/connect.yaml"]
+          args: ["--chilled", "run", "--disable-telemetry", "/connect.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ .broker | quote }}

@@ -536,7 +536,7 @@ spec:
         - name: connect
           image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
           imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.redpandaConnect.image.pullPolicy "root" $root) }}
-          args: ["--chilled", "run", "-r", "/mappings/*.yaml", "/connect.yaml"]
+          args: ["--chilled", "run", "--disable-telemetry", "-r", "/mappings/*.yaml", "/connect.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ $edgeBroker | quote }}
@@ -888,7 +888,7 @@ spec:
               {{- include "openddil.relayGateScript" $root | nindent 14 }}
             - relay-gate
           {{- end }}
-          args: ["--chilled", "run", "/connect.yaml"]
+          args: ["--chilled", "run", "--disable-telemetry", "/connect.yaml"]
           # NO bundle-loader initContainer and NO broker env vars.
           #
           # Both were vestigial. The generated ConfigMap carries fully

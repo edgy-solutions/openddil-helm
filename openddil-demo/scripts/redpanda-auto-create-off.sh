@@ -1,6 +1,7 @@
 #!/bin/sh
-# redpanda-auto-create-off.sh — enforce, or assert, that
-# auto_create_topics_enabled=false on every broker's Admin API.
+# redpanda-auto-create-off.sh — enforce, or assert, the Redpanda cluster
+# settings in SETTINGS (default: auto_create_topics_enabled=false) on every
+# broker's Admin API. The file keeps its name: hook names and docs refer to it.
 #
 # ONE SCRIPT, TWO CONSUMERS, SO THEY CANNOT DISAGREE:
 #   1. The `{{ .Release.Name }}-redpanda-auto-create-off` post-install/
@@ -19,7 +20,16 @@
 #      diverged from what was tested."
 #
 # USAGE
-#   BROKERS="host1:adminport host2:adminport ..." ASSERT_ONLY=0|1 sh redpanda-auto-create-off.sh
+#   BROKERS="host1:adminport host2:adminport ..." ASSERT_ONLY=0|1 \
+#     SETTINGS="name=value name=value ..." sh redpanda-auto-create-off.sh
+#
+#   SETTINGS is space-separated name=value pairs; unset, it is
+#   `auto_create_topics_enabled=false`, so the invocations below still work.
+#   For each broker and each pair: `rpk cluster config set <name> <value>`
+#   (unless ASSERT_ONLY=1), then `rpk cluster config get <name>`, compared to
+#   <value> with whitespace trimmed. One OK/FAIL line per broker per property,
+#   then a `<name>: k/n brokers <value>` line per property; exit 1 on any FAIL.
+#   The chart's hook passes the pairs from .Values.redpandaClusterSettings.
 #
 #   ASSERT_ONLY=1 skips the `rpk cluster config set` step (waits for the
 #   Admin API and reads the property back only) — the red-check mode: a
@@ -51,11 +61,13 @@
 
 set -u
 : "${ASSERT_ONLY:=0}"
+: "${SETTINGS:=auto_create_topics_enabled=false}"
 : "${BROKERS:?BROKERS must be set to a space-separated list of host:adminport}"
 
-ok=0
 total=0
-
+fail=0
+# Per-property count of brokers that read back the wanted value, in a variable
+# named ok_<index> (POSIX sh has no arrays).
 for B in $BROKERS; do
   total=$((total + 1))
   echo "Waiting for $B (Admin API)..."
@@ -68,30 +80,38 @@ for B in $BROKERS; do
   until rpk cluster health -X admin.hosts="$B" >/dev/null 2>&1; do
     attempts=$((attempts + 1))
     if [ "$attempts" -ge 60 ]; then
-      # Counted, not fatal: the summary must still say N/M, so an unreachable
-      # broker reads as one of the M that is not false.
+      # Counted, not fatal: the summary must still say k/n, so an unreachable
+      # broker reads as one of the n that is not at the wanted value.
       echo "FAIL: $B Admin API unreachable after ~3min"
+      fail=1
       continue 2
     fi
     sleep 3
   done
 
-  if [ "$ASSERT_ONLY" != "1" ]; then
-    echo "INFO: Setting auto_create_topics_enabled=false on $B"
-    rpk cluster config set auto_create_topics_enabled false -X admin.hosts="$B" || true
-  fi
+  i=0
+  for pair in $SETTINGS; do
+    i=$((i + 1))
+    name=${pair%%=*}
+    want=${pair#*=}
+    if [ "$ASSERT_ONLY" != "1" ]; then
+      echo "INFO: Setting $name=$want on $B"
+      rpk cluster config set "$name" "$want" -X admin.hosts="$B" || true
+    fi
 
-  # READ IT BACK. Never infer the setting from the `set` call's exit code,
-  # and never infer it from the broker start arg being present (that arg is
-  # a no-op on a cluster old enough to have formed before it shipped — the
-  # whole reason this script exists).
-  val=$(rpk cluster config get auto_create_topics_enabled -X admin.hosts="$B" 2>/dev/null | tr -d '[:space:]')
-  if [ "$val" = "false" ]; then
-    echo "OK:   $B auto_create_topics_enabled=false"
-    ok=$((ok + 1))
-  else
-    echo "FAIL: $B auto_create_topics_enabled='${val:-<empty>}' (want false)"
-  fi
+    # READ IT BACK. Never infer the setting from the `set` call's exit code,
+    # and never infer it from the broker start arg being present (that arg is
+    # a no-op on a cluster old enough to have formed before it shipped — the
+    # whole reason this script exists).
+    val=$(rpk cluster config get "$name" -X admin.hosts="$B" 2>/dev/null | tr -d '[:space:]')
+    if [ "$val" = "$want" ]; then
+      echo "OK:   $B $name=$want"
+      eval "ok_$i=\$((\${ok_$i:-0} + 1))"
+    else
+      echo "FAIL: $B $name='${val:-<empty>}' (want $want)"
+      fail=1
+    fi
+  done
 
   # For the record only (restart-needed column) — does not gate the job.
   echo "INFO: $B cluster config status:"
@@ -99,7 +119,12 @@ for B in $BROKERS; do
   echo
 done
 
-echo "auto_create_topics_enabled: ${ok}/${total} brokers false"
-if [ "$ok" -ne "$total" ]; then
+i=0
+for pair in $SETTINGS; do
+  i=$((i + 1))
+  eval "k=\${ok_$i:-0}"
+  echo "${pair%%=*}: ${k}/${total} brokers ${pair#*=}"
+done
+if [ "$fail" -ne 0 ]; then
   exit 1
 fi

@@ -59,7 +59,7 @@ PYEOF
 cat > "$TMP/check.py" <<'PYEOF'
 import sys, json
 mode = sys.argv[1]
-want = {"bridge": ["--chilled", "run", "/connect.yaml"], "uplink": ["-c", "/connect/connect.yaml"]}
+want = {"bridge": ["--chilled", "run", "--disable-telemetry", "/connect.yaml"], "uplink": ["--disable-telemetry", "-c", "/connect/connect.yaml"]}
 seen = {"bridge": 0, "uplink": 0}
 bad = []
 for line in sys.stdin:
@@ -143,7 +143,7 @@ sed "s#/redpanda-connect#$TMP/connect-stub#" "$TMP/gate1.sh" > "$TMP/gate-run.sh
 gate_run() { # number of nc failures before success
   rm -f "$TMP/nc.count" "$TMP/connect.argv"; echo "$1" > "$TMP/nc.fails"
   PATH="$TMP/bin:$PATH" DEST_HOST=parent.example DEST_PORT=9092 \
-    sh "$TMP/gate-run.sh" --chilled run /connect.yaml > "$TMP/gate.log" 2>&1
+    sh "$TMP/gate-run.sh" --chilled run --disable-telemetry /connect.yaml > "$TMP/gate.log" 2>&1
 }
 
 F0=$FAIL
@@ -151,7 +151,7 @@ gate_run 3
 ncs="$(cat "$TMP/nc.count" 2>/dev/null || echo 0)"
 nconn="$(wc -l < "$TMP/connect.argv" 2>/dev/null || echo 0)"
 [ "$ncs" -eq 4 ] || fail "D: expected 4 nc calls, saw $ncs"
-[ "$nconn" -eq 1 ] && [ "$(cat "$TMP/connect.argv")" = "--chilled run /connect.yaml" ] \
+[ "$nconn" -eq 1 ] && [ "$(cat "$TMP/connect.argv")" = "--chilled run --disable-telemetry /connect.yaml" ] \
   || fail "D: connect stub not called once with the original args: $(cat "$TMP/connect.argv" 2>/dev/null)"
 [ "$(grep -c unreachable "$TMP/gate.log")" -eq 1 ] || fail "D: expected one unreachable line"
 [ "$(grep -c 'reachable after 3' "$TMP/gate.log")" -eq 1 ] || fail "D: expected one 'reachable after 3' line"
