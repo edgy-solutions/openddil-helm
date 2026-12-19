@@ -87,8 +87,23 @@
 .EXAMPLE
   .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com/docker-openddil -Method crane
 
+.PARAMETER SbomDir
+  Write a CycloneDX 1.7 SBOM for each image into this directory, named
+  <dst path with / and : as _>@<sha256 hex>.cdx.json, plus an index.tsv
+  (source, destination, digest, file, file sha256; sorted). The SBOM is of
+  the platform digest the mirror resolves, UNCHANGED images included. A file
+  that exists is not rewritten. A failed SBOM is counted and listed in the
+  summary; it does not fail the copy. Empty (default) = no SBOMs, and syft
+  is not looked up. Needs syft 1.58.0 or later.
+
+.PARAMETER SyftPath
+  The syft binary used with -SbomDir (default 'syft' on PATH).
+
 .EXAMPLE
   .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com/docker-openddil -DryRun
+
+.EXAMPLE
+  .\mirror-to-artifactory.ps1 -RepoBase artifactory.mycorp.com/docker-openddil -SbomDir .\sbom
 #>
 [CmdletBinding()]
 param(
@@ -115,7 +130,14 @@ param(
     # Mirror this release's tag instead of :latest for the OpenDDIL-owned
     # images (see .PARAMETER Release). Empty = :latest, as before.
     [ValidatePattern('^$|^v\d+\.\d+\.\d+(-rc\.?\d+)?$')]
-    [string]$Release = ''
+    [string]$Release = '',
+
+    # Per-image CycloneDX 1.7 SBOMs (see .PARAMETER SbomDir). The BOM format
+    # is CycloneDX (ruled 17 Dec); 1.7 is the version ECMA-424 2nd edition
+    # defines. Empty = off, and the script behaves as before.
+    [string]$SbomDir = '',
+
+    [string]$SyftPath = 'syft'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -138,6 +160,17 @@ if ($Method -eq 'crane') {
         Write-Host "buildx ships with Docker Desktop; update Docker Desktop if missing." -ForegroundColor Yellow
         exit 1
     }
+}
+
+# -SbomDir: syft must be 1.58.0 or later; the directory is created.
+if ($SbomDir) {
+    . (Join-Path $PSScriptRoot 'lib/mirror-sbom.ps1')
+    if (-not (Get-Command $SyftPath -ErrorAction SilentlyContinue)) {
+        Write-Host "ERROR: -SbomDir set but '$SyftPath' was not found." -ForegroundColor Red
+        exit 1
+    }
+    if (-not (Test-SyftVersion -SyftPath $SyftPath)) { exit 1 }
+    New-Item -ItemType Directory -Force -Path $SbomDir | Out-Null
 }
 
 # -----------------------------------------------------------------------
@@ -464,6 +497,34 @@ $unchanged  = @()
 # now," not just "what was new this run."
 $DigestByShortName = @{}
 
+# SBOM bookkeeping (only used with -SbomDir).
+$sbomWritten = 0
+$sbomExists  = 0
+$sbomDry     = 0
+$sbomFailed  = @()
+$sbomRows    = @()
+
+function Invoke-ImageSbom {
+    param([string]$Src, [string]$Digest, [string]$ImgDst, [string]$FullDst)
+    if (-not $SbomDir) { return }
+    $r = Write-ImageSbom -SyftPath $SyftPath -Src $Src -Digest $Digest `
+            -Dst $ImgDst -SbomDir $SbomDir -DryRun:$DryRun
+    switch ($r) {
+        'written' { $script:sbomWritten++ }
+        'exists'  { $script:sbomExists++ }
+        'dry-run' { $script:sbomDry++ }
+        default   { $script:sbomFailed += $Src }
+    }
+    Write-Host "    sbom: $r"
+    if ($r -eq 'written' -or $r -eq 'exists') {
+        $f = Get-SbomFileName -Dst $ImgDst -Digest $Digest
+        $script:sbomRows += [pscustomobject]@{
+            Src = $Src; Dst = $FullDst; Digest = $Digest; File = $f
+            Sha256 = (Get-SbomFileSha256 -Path (Join-Path (Resolve-SbomPath $SbomDir) $f))
+        }
+    }
+}
+
 foreach ($img in $Images) {
     $src = $img.src
     $dst = "$RepoBase/$($img.dst)"
@@ -495,6 +556,7 @@ foreach ($img in $Images) {
         if ($dstDigest -eq $srcDigest) {
             Write-Host "    UNCHANGED: destination already at $srcDigest" -ForegroundColor DarkGray
             $unchanged += $src
+            Invoke-ImageSbom -Src $src -Digest $srcDigest -ImgDst $img.dst -FullDst $dst
             Write-Host ""
             continue
         }
@@ -512,6 +574,7 @@ foreach ($img in $Images) {
             Copy-WithBuildx -Src $src -Dst $dst -Platform $Platform -SrcDigest $srcDigest
         }
         $mirrored += $src
+        Invoke-ImageSbom -Src $src -Digest $srcDigest -ImgDst $img.dst -FullDst $dst
     } catch {
         Write-Host "    FAILED: $_" -ForegroundColor Red
         $failed += $src
@@ -525,11 +588,28 @@ Write-Host ("  unchanged : {0,3}" -f $unchanged.Count) -ForegroundColor DarkGray
 Write-Host ("  mirrored  : {0,3}" -f $mirrored.Count)  -ForegroundColor Green
 $failColor = if ($failed.Count -gt 0) { 'Red' } else { 'DarkGray' }
 Write-Host ("  failed    : {0,3}" -f $failed.Count)    -ForegroundColor $failColor
+if ($SbomDir) {
+    $sbomColor = if ($sbomFailed.Count -gt 0) { 'Red' } else { 'DarkGray' }
+    Write-Host ("  sbom      : written {0}, exists {1}, failed {2}" -f $sbomWritten, $sbomExists, $sbomFailed.Count) -ForegroundColor $sbomColor
+    if ($sbomDry -gt 0) { Write-Host ("  sbom      : dry-run {0}" -f $sbomDry) -ForegroundColor DarkGray }
+}
 Write-Host ""
 
 if ($mirrored.Count -gt 0) {
     Write-Host "Newly mirrored / updated images:" -ForegroundColor Green
     $mirrored | ForEach-Object { Write-Host "  + $_" -ForegroundColor Green }
+    Write-Host ""
+}
+
+if ($sbomFailed.Count -gt 0) {
+    Write-Host "SBOM failed (image mirrored; rerun to retry):" -ForegroundColor Red
+    $sbomFailed | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+    Write-Host ""
+}
+
+if ($SbomDir -and -not $DryRun -and $sbomRows.Count -gt 0) {
+    Write-SbomIndex -SbomDir $SbomDir -Rows $sbomRows
+    Write-Host "Wrote $(Join-Path $SbomDir 'index.tsv') ($($sbomRows.Count) row(s))." -ForegroundColor Green
     Write-Host ""
 }
 
