@@ -847,8 +847,15 @@ data:
   # container. Present only when the value is set.
   realm-users-overlay.json: |
     {{- $realmUsers | nindent 4 }}
+{{- end }}
+{{- $pwSecret := include "openddil.realmUserPasswordsSecret" $root }}
+{{- if or $realmUsers $pwSecret }}
   merge-realm-users.py: |
     {{- .Files.Get "files/merge-realm-users.py" | nindent 4 }}
+{{- end }}
+{{- if $pwSecret }}
+  realm-user-passwords.py: |
+    {{- .Files.Get "files/realm-user-passwords.py" | nindent 4 }}
 {{- end }}
 
   substitutions.sh: |
@@ -1003,7 +1010,7 @@ spec:
           ) }}
       annotations:
         {{- /* the session mode, TTL, idle and max are baked into the realm import (SSO lifetimes); without them here a change to any never rolls Keycloak or re-imports the realm */}}
-        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) (include "openddil.keycloakTierClients" $root)) (ternary (list (toJson $root.Values.picture.serviceClients)) (list) $root.Values.picture.enabled) (ternary (list (include "openddil.keycloakExternalClients" $root)) (list) (and $root.Values.releasability.oidc.enabled (not (empty $root.Values.releasability.keycloak.externalClients)))) (ternary (list (include "openddil.realmUsersOverlay" $root)) (list) (ne (include "openddil.realmUsersOverlay" $root) "")))) | sha256sum | quote }}
+        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) (include "openddil.keycloakTierClients" $root)) (ternary (list (toJson $root.Values.picture.serviceClients)) (list) $root.Values.picture.enabled) (ternary (list (include "openddil.keycloakExternalClients" $root)) (list) (and $root.Values.releasability.oidc.enabled (not (empty $root.Values.releasability.keycloak.externalClients)))) (ternary (list (include "openddil.realmUsersOverlay" $root)) (list) (ne (include "openddil.realmUsersOverlay" $root) "")) (ternary (list (include "openddil.realmUserPasswordsInputs" $root)) (list) (ne (include "openddil.realmUserPasswordsInputs" $root) "")))) | sha256sum | quote }}
         checksum/theme: {{ include "openddil.keycloakThemeData" $root | sha256sum | quote }}
         {{- if include "openddil.anyIdentityReplica" $root }}
         # ADR-0045 next increment, item 6: the digest of the realm inputs this
@@ -1028,14 +1035,10 @@ spec:
         # the "users" array of the staged realm copy; prepare-realm then
         # splices, substitutes and guards as usual, so the placeholder guard
         # covers overlay users too. Re-runs are idempotent (merge by id).
-        - name: merge-realm-users
-          image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}
-          command: ["python", "-I", "/subst/merge-realm-users.py", "/bundle-realm/realm-openddil.json", "/subst/realm-users-overlay.json"]
-          resources:
-            {{- toYaml $root.Values.bundle.initResources | nindent 12 }}
-          volumeMounts:
-            - { name: subst,         mountPath: /subst, readOnly: true }
-            - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm }
+        {{- include "openddil.mergeRealmUsersInit" (dict "root" $root) | nindent 8 }}
+        {{- end }}
+        {{- if include "openddil.realmUserPasswordsSecret" $root }}
+        {{- include "openddil.realmUserPasswordsInit" (dict "root" $root) | nindent 8 }}
         {{- end }}
         - name: prepare-realm
           image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.keycloak.image.repository "tag" $root.Values.releasability.keycloak.image.tag "digest" $root.Values.releasability.keycloak.image.digest "root" $root) }}
@@ -1156,6 +1159,13 @@ spec:
         - name: subst
           configMap:
             name: {{ $root.Release.Name }}-keycloak-realm
+        {{- with include "openddil.realmUserPasswordsSecret" $root }}
+        # One key per realm user id. Not optional: without it the pod does not
+        # start, rather than starting on the realm file's own passwords.
+        - name: realm-user-passwords
+          secret:
+            secretName: {{ . | quote }}
+        {{- end }}
         - name: bundle-shared
           emptyDir:
             sizeLimit: {{ $root.Values.releasability.keycloak.realmVolumeSize }}

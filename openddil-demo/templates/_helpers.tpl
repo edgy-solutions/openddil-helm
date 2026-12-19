@@ -1102,6 +1102,9 @@ Takes the chart root. Output: `sha256:` + the first 16 hex of the input.
     from bundle.contentDigests.paths, failing the render if absent) plus the
     deployment-layer users overlay. A bundle bump that leaves the realm file
     alone leaves the version alone.
+  - In both, the passwords' source when it is a Secret (its name and
+    realmUserPasswords.version), so a rotation rolls every replica and the
+    drift check sees one that did not.
   - OTHERWISE: the bundle reference plus the overlay, plus the Release.Revision
     when unpinned (the rule openddil.policyChecksum applies). It may move when
     the realm did not (a bundle change elsewhere): a false roll, never a
@@ -1126,6 +1129,7 @@ emitting them is the follow-up.
 {{- $in = printf "%s\n%s" $bundleImage $overlay -}}
 {{- if not $digest -}}{{- $in = printf "%s\nrevision=%v" $in $root.Release.Revision -}}{{- end -}}
 {{- end -}}
+{{- with include "openddil.realmUserPasswordsInputs" $root -}}{{- $in = printf "%s\n%s" $in . -}}{{- end -}}
 sha256:{{ $in | sha256sum | trunc 16 }}
 {{- end }}
 
@@ -3198,6 +3202,70 @@ a usersYaml-only deployment keeps its value. Takes the chart root.
 {{- end }}
 
 {{/*
+The Secret the realm users' passwords come from
+(releasability.deploymentLayer.realmUserPasswords.existingSecret), or "" when
+they come from the realm file and the overlay. Takes the chart root.
+*/}}
+{{- define "openddil.realmUserPasswordsSecret" -}}
+{{- $p := .Values.releasability.deploymentLayer.realmUserPasswords | default dict -}}
+{{- if and $p.version (not $p.existingSecret) -}}{{- fail "releasability.deploymentLayer.realmUserPasswords.version is set without existingSecret" -}}{{- end -}}
+{{- $p.existingSecret | default "" -}}
+{{- end }}
+
+{{/*
+What a change of the realm users' password SOURCE looks like to a checksum:
+the Secret's name, realmUserPasswords.version and the script. Never a
+password: the chart cannot see one. "" when no Secret is named, so a release
+without one renders as before. Takes the chart root.
+*/}}
+{{- define "openddil.realmUserPasswordsInputs" -}}
+{{- $s := include "openddil.realmUserPasswordsSecret" . -}}
+{{- if $s -}}
+{{- printf "passwords=%s version=%v script=%s" $s (.Values.releasability.deploymentLayer.realmUserPasswords.version | default "") (.Files.Get "files/realm-user-passwords.py" | sha256sum) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The init container that puts the realm users' passwords in from the Secret,
+after the merge and before the realm is prepared. Args: dict "root" and, at a
+tier, "tier" (its id).
+*/}}
+{{- define "openddil.realmUserPasswordsInit" -}}
+{{- $root := .root -}}
+# REALM USER PASSWORDS FROM A SECRET
+# (releasability.deploymentLayer.realmUserPasswords). Removes every password
+# the realm file carries and puts in the Secret's, one key per user id.
+# Refuses (exit 1, reason printed, no password printed) before Keycloak
+# starts; the running pod keeps serving meanwhile.
+- name: realm-user-passwords
+  image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}
+  command: ["python", "-I", "/subst/realm-user-passwords.py", "/bundle-realm/realm-openddil.json", "/realm-user-passwords"{{ with .tier }}, {{ . | quote }}{{ end }}]
+  resources:
+    {{- toYaml $root.Values.bundle.initResources | nindent 4 }}
+  volumeMounts:
+    - { name: subst,                mountPath: /subst, readOnly: true }
+    - { name: realm-user-passwords, mountPath: /realm-user-passwords, readOnly: true }
+    - { name: bundle-shared,        mountPath: /bundle-realm, subPath: bundle-realm }
+{{- end }}
+
+{{/*
+The init container that merges the deployment-layer users into the staged
+realm. The root Keycloak always runs it when there is an overlay; a tier runs
+it only when passwords come from a Secret. Args: dict "root".
+*/}}
+{{- define "openddil.mergeRealmUsersInit" -}}
+{{- $root := .root -}}
+- name: merge-realm-users
+  image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}
+  command: ["python", "-I", "/subst/merge-realm-users.py", "/bundle-realm/realm-openddil.json", "/subst/realm-users-overlay.json"]
+  resources:
+    {{- toYaml $root.Values.bundle.initResources | nindent 4 }}
+  volumeMounts:
+    - { name: subst,         mountPath: /subst, readOnly: true }
+    - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm }
+{{- end }}
+
+{{/*
 releasability.deploymentLayer.realmUsersJson, validated, as compact JSON (so
 a whitespace-only edit does not roll Keycloak). Takes the chart root. Renders
 "" when unset or an empty array. Refuses at render time: text that is not a
@@ -3208,6 +3276,7 @@ is readable.
 */}}
 {{- define "openddil.realmUsersOverlay" -}}
 {{- $raw := .Values.releasability.deploymentLayer.realmUsersJson -}}
+{{- $secretName := include "openddil.realmUserPasswordsSecret" . -}}
 {{- if $raw -}}
 {{- if not (kindIs "string" $raw) -}}{{- fail "releasability.deploymentLayer.realmUsersJson must be a string holding a JSON array (use --set-file)" -}}{{- end -}}
 {{- if not (regexMatch "^\\s*\\[" $raw) -}}{{- fail "releasability.deploymentLayer.realmUsersJson must be a JSON array of Keycloak user objects" -}}{{- end -}}
@@ -3222,6 +3291,7 @@ is readable.
 {{- if not (and (kindIs "string" $u.username) $u.username) -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson[%d] needs a non-empty string \"username\"" $i) -}}{{- end -}}
 {{- if hasKey $ids $u.id -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson repeats id %s" $u.id) -}}{{- end -}}
 {{- if hasKey $names $u.username -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson repeats username %s" $u.username) -}}{{- end -}}
+{{- if and $secretName (hasKey $u "credentials") -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson[%d] carries credentials while realmUserPasswords.existingSecret is set: the password belongs in the Secret, under the user's id" $i) -}}{{- end -}}
 {{- $_ := set $ids $u.id true -}}
 {{- $_ := set $names $u.username true -}}
 {{- end -}}
