@@ -324,6 +324,10 @@ redpandaEdge:
   # --memory; the headroom is for allocations outside Seastar's allocator.
   # Raise the limit, not the headroom, to give the broker more.
   memoryHeadroomMi: 384
+  # fsync on: the broker flushes writes to disk instead of skipping the
+  # flush, as the image's developer mode does by default. false renders
+  # no flag and keeps the image default (fsync bypassed).
+  fsync: true
   # Kafka listener on 9092, OUTSIDE listener (host-debug) on 9093.
   internalPort: 9092
   outsidePort: 9093
@@ -346,6 +350,10 @@ redpandaHq:
   # --memory; the headroom is for allocations outside Seastar's allocator.
   # Raise the limit, not the headroom, to give the broker more.
   memoryHeadroomMi: 384
+  # fsync on: the broker flushes writes to disk instead of skipping the
+  # flush, as the image's developer mode does by default. false renders
+  # no flag and keeps the image default (fsync bypassed).
+  fsync: true
   kafkaPort: 19092
   outsidePort: 19093
   adminPort: 19644
@@ -394,6 +402,10 @@ redpandaClusterSettings:
   core_balancing_continuous: false
   enable_metrics_reporter: false
   partition_autobalancing_mode: node_add
+  # Acknowledge a write only once it is flushed. The image's developer
+  # mode seeds "true" (acknowledge first, flush within
+  # raft_replica_max_flush_delay_ms). Topics left at the default follow it.
+  write_caching_default: "false"
 
 # --- Postgres HQ ------------------------------------------------------------
 postgresHq:
