@@ -102,12 +102,21 @@ spec:
           imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.electric.image.pullPolicy "root" .) }}
           env:
             {{- include "openddil.pgHqEnv" . | nindent 12 }}
+            {{- if .Values.postgresHq.tls.enabled }}
+            # Electric 1.8.1 takes only sslmode disable/allow/prefer/require, so it gets
+            # require plus a CA file: with the CA set it verifies the peer certificate and
+            # the hostname, and never falls back to plaintext (the other clients use verify-full).
+            - name: PGSSLMODE_ELECTRIC
+              value: "require"
+            - name: ELECTRIC_DATABASE_CA_CERTIFICATE_FILE
+              value: "/etc/openddil/pg-ca/hq/ca.crt"
+            {{- end }}
             # Electric takes only a URL: built by env expansion from the PG* parts
             # above, so the rendered template carries references, never the password.
             # A password with URL-reserved characters must be percent-encoded in the
             # Secret for this image (and the atlas image), which only take a URL.
             - name: DATABASE_URL
-              value: "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE)"
+              value: "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE{{ if .Values.postgresHq.tls.enabled }}_ELECTRIC{{ end }})"
             - name: LOGICAL_PUBLISHER_HOST
               value: {{ printf "%s-electric-sync%s" .Release.Name (include "openddil.svcDomain" .) | quote }}
             {{- if include "openddil.electricSecure" . }}
@@ -129,8 +138,8 @@ spec:
               containerPort: {{ .Values.electric.port }}
           resources:
             {{- toYaml .Values.electric.resources | nindent 12 }}
-          {{- include "openddil.electricMount" . | nindent 10 }}
-      {{- include "openddil.electricVolumes" (dict "root" . "name" (printf "%s-electric-sync-data" .Release.Name)) | nindent 6 }}
+          {{- include "openddil.electricMount" (dict "root" . "store" "hq") | nindent 10 }}
+      {{- include "openddil.electricVolumes" (dict "root" . "store" "hq" "name" (printf "%s-electric-sync-data" .Release.Name)) | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service
@@ -470,6 +479,7 @@ spec:
             - name: http
               containerPort: {{ .Values.cmService.port }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" . "store" "hq") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -482,6 +492,7 @@ spec:
           resources:
             {{- toYaml .Values.cmService.resources | nindent 12 }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" . "store" "hq") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
         {{- with (include "openddil.baselinesLayerVolume" .) }}
@@ -735,6 +746,7 @@ spec:
             - name: faust-web
               containerPort: {{ .Values.assetRegistry.webPort }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" . "store" "hq") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -744,6 +756,7 @@ spec:
           resources:
             {{- toYaml .Values.assetRegistry.resources | nindent 12 }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" . "store" "hq") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
         {{- if .Values.edgeAssignment.configMap }}
@@ -1128,6 +1141,7 @@ spec:
             - name: metrics
               containerPort: {{ .Values.projector.port }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" . "store" "hq") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -1139,6 +1153,7 @@ spec:
           resources:
             {{- toYaml .Values.projector.resources | nindent 12 }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" . "store" "hq") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
         - name: effector-declared-load

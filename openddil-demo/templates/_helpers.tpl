@@ -2722,9 +2722,10 @@ openddil.linkDeclaredIdleIds — ids of edges carrying `declaredIdle`
 
 {{/*
 Store connection parts as libpq environment. Takes a dict: host, port,
-database, user, sslmode, secretName, secretKey. Renders PGHOST, PGPORT,
-PGDATABASE, PGUSER, PGSSLMODE, then PGPASSWORD by secretKeyRef: the password
-never appears as a rendered value. Indent with nindent at the call site.
+database, user, sslmode, secretName, secretKey, and optionally sslrootcert.
+Renders PGHOST, PGPORT, PGDATABASE, PGUSER, PGSSLMODE, PGSSLROOTCERT (only when
+sslrootcert is non-empty), then PGPASSWORD by secretKeyRef: the password never
+appears as a rendered value. Indent with nindent at the call site.
 */}}
 {{- define "openddil.pgEnv" -}}
 - name: PGHOST
@@ -2737,6 +2738,10 @@ never appears as a rendered value. Indent with nindent at the call site.
   value: {{ .user | quote }}
 - name: PGSSLMODE
   value: {{ .sslmode | quote }}
+{{- if .sslrootcert }}
+- name: PGSSLROOTCERT
+  value: {{ .sslrootcert | quote }}
+{{- end }}
 - name: PGPASSWORD
   valueFrom:
     secretKeyRef:
@@ -2757,6 +2762,7 @@ Use: include "openddil.pgHqEnv" $root | nindent N
     "database" $a.database
     "user" $a.username
     "sslmode" .Values.postgresHq.sslmode
+    "sslrootcert" (ternary "/etc/openddil/pg-ca/hq/ca.crt" "" (eq (toString .Values.postgresHq.tls.enabled) "true"))
     "secretName" ($a.existingSecret | default (printf "%s-postgres-hq" .Release.Name))
     "secretKey" $a.passwordKey) -}}
 {{- end }}
@@ -2774,8 +2780,152 @@ All tiers share tierNode.postgres.auth, so one Secret serves them all.
     "database" $p.auth.database
     "user" $p.auth.username
     "sslmode" $p.sslmode
+    "sslrootcert" (ternary "/etc/openddil/pg-ca/tier/ca.crt" "" (eq (toString $p.tls.enabled) "true"))
     "secretName" ($p.auth.existingSecret | default (printf "%s-tier-pg" $root.Release.Name))
     "secretKey" $p.auth.passwordKey) -}}
+{{- end }}
+
+{{/*
+Postgres TLS (opt-in; postgresHq.tls / tierNode.postgres.tls). Every helper
+below renders nothing when the store's tls.enabled is false, so the default
+render is unchanged. Takes (dict "root" $root "store" "hq"|"tier").
+*/}}
+{{- define "openddil.pgCaVolume" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
+{{- if $t.enabled -}}
+- name: pg-ca-{{ .store }}
+  {{- if $t.ca.secret }}
+  secret:
+    secretName: {{ $t.ca.secret | quote }}
+    items:
+      - key: {{ $t.ca.key | quote }}
+        path: ca.crt
+  {{- else }}
+  configMap:
+    name: {{ $t.ca.configMap | quote }}
+    items:
+      - key: {{ $t.ca.key | quote }}
+        path: ca.crt
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "openddil.pgCaMount" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
+{{- if $t.enabled -}}
+- name: pg-ca-{{ .store }}
+  mountPath: /etc/openddil/pg-ca/{{ .store }}
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{/*
+Validation for both stores. Renders nothing; fails the render on a bad
+combination. Called from postgres-tls.yaml on every render.
+*/}}
+{{- define "openddil.pgTlsValidate" -}}
+{{- $stores := list (dict "path" "postgresHq" "sslmode" .Values.postgresHq.sslmode "tls" .Values.postgresHq.tls) -}}
+{{- if .Values.tierNode.enabled -}}
+{{- $stores = append $stores (dict "path" "tierNode.postgres" "sslmode" .Values.tierNode.postgres.sslmode "tls" .Values.tierNode.postgres.tls) -}}
+{{- end -}}
+{{- range $stores -}}
+{{- $p := .path -}}{{- $s := .sslmode -}}{{- $t := .tls -}}
+{{- if not (has $s (list "disable" "allow" "prefer" "require" "verify-ca" "verify-full")) -}}
+{{- fail (printf "%s.sslmode=%q: must be one of disable, allow, prefer, require, verify-ca, verify-full" $p $s) -}}
+{{- end -}}
+{{- if and $t.enabled (not (has $s (list "verify-full" "verify-ca"))) -}}
+{{- fail (printf "%s.tls.enabled needs %s.sslmode verify-full (or verify-ca); anything weaker does not check the server (got %q)" $p $p $s) -}}
+{{- end -}}
+{{- if and (not $t.enabled) (has $s (list "verify-full" "verify-ca")) -}}
+{{- fail (printf "%s.sslmode=%s needs %s.tls.enabled=true: without it no CA is mounted for the client to verify against" $p $s $p) -}}
+{{- end -}}
+{{- if and (not $t.enabled) (eq $s "require") -}}
+{{- fail (printf "%s.sslmode=require needs %s.tls.enabled=true: the in-chart server has TLS off, so every client would fail to connect" $p $p) -}}
+{{- end -}}
+{{- if $t.enabled -}}
+{{- if not $t.serverSecret -}}
+{{- fail (printf "%s.tls.serverSecret: required when %s.tls.enabled is true" $p $p) -}}
+{{- end -}}
+{{- if eq (empty $t.ca.secret) (empty $t.ca.configMap) -}}
+{{- fail (printf "%s.tls.ca: set exactly one of %s.tls.ca.secret or %s.tls.ca.configMap" $p $p $p) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has $t.minProtocolVersion (list "TLSv1.2" "TLSv1.3")) -}}
+{{- fail (printf "%s.tls.minProtocolVersion=%q: must be TLSv1.2 or TLSv1.3" $p $t.minProtocolVersion) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Server-side pieces, rendered into a Postgres StatefulSet pod (the caller
+nindents them). Args: (dict "root" $root "store" "hq"|"tier"). Empty when off.
+*/}}
+{{- define "openddil.pgTlsArgs" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
+{{- if $t.enabled -}}
+, "-c", "ssl=on", "-c", "ssl_cert_file=/etc/openddil/pg-tls/tls.crt", "-c", "ssl_key_file=/etc/openddil/pg-tls/tls.key", "-c", "ssl_min_protocol_version={{ $t.minProtocolVersion }}"
+{{- if $t.require -}}
+, "-c", "hba_file=/etc/openddil/pg-hba/pg_hba.conf"
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.pgTlsInit" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
+{{- if $t.enabled -}}
+{{- $img := ternary .root.Values.postgresHq.image .root.Values.tierNode.postgres.image (eq .store "hq") -}}
+initContainers:
+  # Postgres refuses a key it cannot read or that is too open. Copy the Secret's
+  # files into a memory-backed emptyDir owned by postgres (no fsGroup: that would
+  # change the data volume's permissions).
+  - name: pg-tls-files
+    image: {{ include "openddil.thirdPartyImage" $img | quote }}
+    imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $img.pullPolicy "root" .root) }}
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        install -o postgres -g postgres -m 0644 /etc/openddil/pg-tls-src/tls.crt /etc/openddil/pg-tls/tls.crt
+        install -o postgres -g postgres -m 0600 /etc/openddil/pg-tls-src/tls.key /etc/openddil/pg-tls/tls.key
+    volumeMounts:
+      - name: pg-tls-src
+        mountPath: /etc/openddil/pg-tls-src
+        readOnly: true
+      - name: pg-tls
+        mountPath: /etc/openddil/pg-tls
+{{- end }}
+{{- end }}
+
+{{- define "openddil.pgTlsMounts" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
+{{- if $t.enabled -}}
+- name: pg-tls
+  mountPath: /etc/openddil/pg-tls
+  readOnly: true
+{{- if $t.require }}
+- name: pg-hba
+  mountPath: /etc/openddil/pg-hba
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "openddil.pgTlsVolumes" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
+{{- if $t.enabled -}}
+- name: pg-tls-src
+  secret:
+    secretName: {{ $t.serverSecret | quote }}
+- name: pg-tls
+  emptyDir:
+    medium: Memory
+{{- if $t.require }}
+- name: pg-hba
+  configMap:
+    name: {{ ternary (printf "%s-postgres-hq-hba" .root.Release.Name) (printf "%s-tier-pg-hba" .root.Release.Name) (eq .store "hq") | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -3332,11 +3482,18 @@ when idle is not above it. */ -}}
 {{- end }}
 {{- end }}
 
+{{/* Takes (dict "root" $root "store" "hq"|"tier"): the Electric data mount plus the store's CA mount. */}}
 {{- define "openddil.electricMount" -}}
-{{- if .Values.electric.persistence.enabled }}
+{{- $pg := include "openddil.pgCaMount" . }}
+{{- if or .root.Values.electric.persistence.enabled $pg }}
 volumeMounts:
+{{- if .root.Values.electric.persistence.enabled }}
   - name: electric-data
     mountPath: /app/persistent
+{{- end }}
+{{- with $pg }}
+{{ . | indent 2 }}
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -3385,10 +3542,13 @@ initContainers:
 {{- end }}
 {{- end }}
 
+{{/* Also takes "store": the store's CA volume follows the data volume. */}}
 {{- define "openddil.electricVolumes" -}}
 {{- $p := .root.Values.electric.persistence }}
-{{- if $p.enabled }}
+{{- $pg := include "openddil.pgCaVolume" . }}
+{{- if or $p.enabled $pg }}
 volumes:
+{{- if $p.enabled }}
   - name: electric-data
     {{- if $p.useEmptyDir }}
     emptyDir:
@@ -3397,6 +3557,10 @@ volumes:
     persistentVolumeClaim:
       claimName: {{ .name }}
     {{- end }}
+{{- end }}
+{{- with $pg }}
+{{ . | indent 2 }}
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -3780,3 +3944,15 @@ strategy:
     claimName: {{ printf "%s-handle-state" .name }}
 {{- end -}}
 {{- end -}}
+
+{{/* pg_hba.conf for a TLS-required in-chart Postgres: the image default with the remote line TLS-only. */}}
+{{- define "openddil.pgHba" -}}
+local   all          all                 trust
+host    all          all   127.0.0.1/32  trust
+host    all          all   ::1/128       trust
+local   replication  all                 trust
+host    replication  all   127.0.0.1/32  trust
+host    replication  all   ::1/128       trust
+hostssl all          all   all           scram-sha-256
+hostnossl all        all   all           reject
+{{- end }}

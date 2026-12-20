@@ -251,6 +251,11 @@ jobs:
       # releasability.pep.env: the default, an overlay, a null, and the refusals, piped (the render is never saved).
       - name: PEP env render test
         run: bash scripts/tests/test_pep_env_render.sh
+      # Postgres TLS (postgresHq.tls, tierNode.postgres.tls): default render untouched, verify-full on every
+      # consumer, server args, Electric require plus CA file, and the seven render guards. Piped, never saved.
+      # Exit 2 (no python with PyYAML) fails the step too.
+      - name: Postgres TLS render test
+        run: bash scripts/tests/test_postgres_tls.sh
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh

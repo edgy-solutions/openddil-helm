@@ -106,8 +106,9 @@ spec:
             # URL-only image: env expansion from the PG* parts above keeps the rendered
             # Job free of the password. A password with URL-reserved characters must be
             # percent-encoded in the Secret.
-            - "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE)"
+            - "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE){{ if .Values.postgresHq.tls.enabled }}&sslrootcert=/etc/openddil/pg-ca/hq/ca.crt{{ end }}"
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" . "store" "hq") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /schema
               subPath: schema
@@ -133,6 +134,7 @@ spec:
                 -f /electric/electrify.sql
               echo "Publication ready"
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" . "store" "hq") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /electric
               subPath: electric
@@ -148,5 +150,6 @@ spec:
             {{- toYaml .Values.jobs.resources | nindent 12 }}
           command: ["true"]
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" . "store" "hq") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}

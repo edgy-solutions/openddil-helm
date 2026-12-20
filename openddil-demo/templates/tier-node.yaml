@@ -155,6 +155,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "openddil.pgTlsInit" (dict "root" $root "store" "tier") }}{{ . | nindent 6 }}{{- end }}
       containers:
         - name: postgres
           image: {{ include "openddil.thirdPartyImage" $tn.postgres.image }}
@@ -165,7 +166,7 @@ spec:
           # It then exits, so the symptom is a CrashLoopBackOff on electric
           # while postgres itself looks perfectly healthy — the failing pod
           # is not the misconfigured one.
-          args: ["postgres", "-c", "wal_level=logical"]
+          args: ["postgres", "-c", "wal_level=logical"{{ include "openddil.pgTlsArgs" (dict "root" $root "store" "tier") }}]
           env:
             - name: POSTGRES_USER
               value: {{ $tn.postgres.auth.username | quote }}
@@ -190,10 +191,15 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
-      {{- if $tn.postgres.useEmptyDir }}
+            {{- with include "openddil.pgTlsMounts" (dict "root" $root "store" "tier") }}{{ . | nindent 12 }}{{- end }}
+      {{- $tlsVols := include "openddil.pgTlsVolumes" (dict "root" $root "store" "tier") }}
+      {{- if or $tn.postgres.useEmptyDir $tlsVols }}
       volumes:
+        {{- if $tn.postgres.useEmptyDir }}
         - name: data
           emptyDir: {}
+        {{- end }}
+        {{- with $tlsVols }}{{ . | nindent 8 }}{{- end }}
       {{- end }}
   {{- if not $tn.postgres.useEmptyDir }}
   volumeClaimTemplates:
@@ -380,11 +386,13 @@ spec:
             - --tx-mode
             - none
             - --url
-            - "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE)"
+            - "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE){{ if $root.Values.tierNode.postgres.tls.enabled }}&sslrootcert=/etc/openddil/pg-ca/tier/ca.crt{{ end }}"
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" $root "store" "tier") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /bundle
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" $root "store" "tier") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
 
@@ -800,6 +808,7 @@ spec:
           resources:
             {{- toYaml $root.Values.projector.resources | nindent 12 }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" $root "store" "tier") }}{{ . | nindent 12 }}{{- end }}
             - name: tier-projector-config
               mountPath: /tier-config
             - name: bundle-shared
@@ -811,6 +820,7 @@ spec:
             {{- include "openddil.edgeAssignmentBackendMount" $root | nindent 12 }}
             {{- end }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" $root "store" "tier") }}{{ . | nindent 8 }}{{- end }}
         - name: tier-projector-config
           configMap:
             name: {{ $root.Release.Name }}-tier-projector-config-{{ $tier.id }}
@@ -876,12 +886,21 @@ spec:
           image: {{ include "openddil.thirdPartyImage" $root.Values.electric.image }}
           env:
             {{- include "openddil.pgTierEnv" (dict "root" $root "tier" $tier.id) | nindent 12 }}
+            {{- if $root.Values.tierNode.postgres.tls.enabled }}
+            # Electric 1.8.1 takes only sslmode disable/allow/prefer/require, so it gets
+            # require plus a CA file: with the CA set it verifies the peer certificate and
+            # the hostname, and never falls back to plaintext (the other clients use verify-full).
+            - name: PGSSLMODE_ELECTRIC
+              value: "require"
+            - name: ELECTRIC_DATABASE_CA_CERTIFICATE_FILE
+              value: "/etc/openddil/pg-ca/tier/ca.crt"
+            {{- end }}
             # URL-only image: built by env expansion from the PG* parts above, so the
             # rendered template carries references, never the password. A password with
             # URL-reserved characters must be percent-encoded in the Secret (also for
             # the atlas image in this file).
             - name: DATABASE_URL
-              value: "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE)"
+              value: "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE{{ if $root.Values.tierNode.postgres.tls.enabled }}_ELECTRIC{{ end }})"
             {{- if include "openddil.electricSecure" $root }}
             {{- include "openddil.electricSecretRef" (dict "root" $root "name" "ELECTRIC_SECRET" "key" $tier.id) | nindent 12 }}
             {{- else }}
@@ -897,8 +916,8 @@ spec:
             - containerPort: 3000
           resources:
             {{- toYaml $root.Values.electric.resources | nindent 12 }}
-          {{- include "openddil.electricMount" $root | nindent 10 }}
-      {{- include "openddil.electricVolumes" (dict "root" $root "name" (printf "%s-tier-electric-%s-data" $root.Release.Name $tier.id)) | nindent 6 }}
+          {{- include "openddil.electricMount" (dict "root" $root "store" "tier") | nindent 10 }}
+      {{- include "openddil.electricVolumes" (dict "root" $root "store" "tier" "name" (printf "%s-tier-electric-%s-data" $root.Release.Name $tier.id)) | nindent 6 }}
 
 ---
 # ===========================================================================
@@ -1785,6 +1804,7 @@ spec:
           resources:
             {{- toYaml $root.Values.cmService.resources | nindent 12 }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" $root "store" "tier") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -1795,6 +1815,7 @@ spec:
             {{- . | nindent 12 }}
             {{- end }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" $root "store" "tier") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
         {{- with (include "openddil.baselinesLayerVolume" $root) }}
