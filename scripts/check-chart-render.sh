@@ -3271,6 +3271,45 @@ g20_bad "waterUrl with a different hash" "frontend.terrain.waterUrl must carry t
 g20_bad "no tag and no digest" "frontend.terrain.image.tag or frontend.terrain.image.digest" "$(g20_body "    elevationUrl: \"$g20_ok\"" "" "")"
 rm -f "$g20_vals"
 
+# --- guard 30: no relay passes --disable-telemetry ---------------------------
+# Bento 1.23.0 has no such flag. Given it, before or after `run`, Bento prints
+# its usage and exits 0, so the relay stops without reporting an error and a
+# Deployment would restart it forever. Redpanda Connect took the flag, so a
+# rebase onto a branch that adds it to Connect's args must drop it. Hub and
+# tier renders, the latter also with cmReports on, every container and init
+# container on the Bento image.
+echo
+echo "guard 30: no Bento relay container passes --disable-telemetry"
+g30_py='
+import sys, re, yaml
+IMG = re.compile(r"(^|/)warpstreamlabs/bento[:@]")
+seen = 0
+bad = []
+for d in yaml.safe_load_all(sys.stdin):
+    if not d: continue
+    spec = (((d.get("spec") or {}).get("template") or {}).get("spec")) or {}
+    if d.get("kind") == "CronJob":
+        spec = ((((d.get("spec") or {}).get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        if not IMG.search(str(c.get("image", ""))): continue
+        seen += 1
+        words = [str(w) for w in (c.get("command") or []) + (c.get("args") or [])]
+        if any("--disable-telemetry" in w for w in words):
+            bad.append("%s/%s container %s" % (d.get("kind"), d["metadata"]["name"], c.get("name")))
+if not seen:
+    print("  FAIL [%s]: the render has no Bento container -- this guard proved nothing" % sys.argv[1])
+    sys.exit(1)
+for b in bad:
+    print("  FAIL [%s]: %s passes --disable-telemetry, which Bento does not have" % (sys.argv[1], b))
+if bad:
+    sys.exit(1)
+print("  ok   [%s]: %d Bento container(s), none passes --disable-telemetry" % (sys.argv[1], seen))
+'
+render | "$PY" -c "$g30_py" default || fail=1
+render --set tierNode.enabled=true | "$PY" -c "$g30_py" tiernode || fail=1
+# cmReports adds the hub's cm-reports relay and each tier's; both are off by default.
+render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g30_py" cmreports || fail=1
+
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"
 exit "$fail"

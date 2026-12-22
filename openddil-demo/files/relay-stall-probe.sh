@@ -6,11 +6,11 @@
 #
 # WHY AN EXEC PROBE AND NOT A SIDECAR. The Python services hold their own
 # progress state in memory, so their detector lives in-process. A relay is a
-# third-party binary with no hook — but the Bento image HAS a shell, wget
-# and awk (checked, 2026-09-09), so the state can live in a file beside it in
-# the same container. A sidecar was the fallback for a distroless image and is
-# not needed: it would add a component that can itself be wrong, which is the
-# failure class this whole mechanism exists to reduce.
+# third-party binary with no hook — but the Bento image HAS a shell, wget, awk
+# and nc (checked in Bento 1.23.0, 2026-12-22), so the state can live in a
+# file beside it in the same container. A sidecar was the fallback for a
+# distroless image and is not needed: it would add a component that can itself
+# be wrong, which is the failure class this whole mechanism exists to reduce.
 #
 # THE DECISION, and every term is load-bearing:
 #
