@@ -261,9 +261,44 @@ jobs:
           context: .
           file: openddil-helm/bundle/Dockerfile
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          load: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.src.outputs.labels }}
           # No build-args — the bundle image has none.
+
+      # The pushed digest (this build's, or the existing build's when the
+      # build was skipped); otherwise the image the build step loaded into the
+      # local daemon.
+      - name: Pick SBOM image reference for runtime-bundle
+        id: sbomref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest || steps.exists.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%%,*}"
+          if [ -n "$DIGEST" ]; then
+            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+          elif docker image inspect "$first" > /dev/null 2>&1; then
+            echo "image=$first" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
+            exit 1
+          fi
+
+      - name: Generate CycloneDX SBOM for runtime-bundle
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ steps.sbomref.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-runtime-bundle.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for runtime-bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-runtime-bundle.cdx.json
+          path: sbom-runtime-bundle.cdx.json
 
       # The pin, and with `compare_to` the file diff, read back from the
       # pushed image itself rather than from the build context. Files are
@@ -449,3 +484,21 @@ jobs:
           docker push "$TAG"
           docker push ghcr.io/${{ github.repository_owner }}/openddil/dis-sim:latest
           echo "PIN dis-sim $TAG $(docker buildx imagetools inspect "$TAG" --format '{{json .Manifest}}' | jq -r .digest)"
+
+      # By the tag the push step just pushed, read back from the registry.
+      - name: Generate CycloneDX SBOM for dis-sim
+        if: steps.src.outputs.skip != 'true'
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: registry:${{ steps.src.outputs.tag }}
+          format: cyclonedx-json
+          output-file: sbom-dis-sim.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for dis-sim
+        if: steps.src.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-dis-sim.cdx.json
+          path: sbom-dis-sim.cdx.json

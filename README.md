@@ -214,3 +214,5 @@ Same destination + behavior, but local-build-and-push. Requires
   than fixed inline to avoid bumping the chart version mid-deploy-
   cycle; fold into the next natural chart change. Affects `helm test`
   only — install and the data path are unaffected.
+
+SBOMs: each CI run produces CycloneDX JSON SBOMs, attached as workflow artifacts on the run's summary page. Every published image has one named `sbom-<image>.cdx.json`, and the `sbom-source` job in `sbom.yml` produces `sbom-source.cdx.json` for the source tree.
