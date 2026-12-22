@@ -62,6 +62,29 @@ function Get-SbomFileSha256 {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
+# One index row for an SBOM file already in place, or $null when the file
+# cannot be hashed. Never throws, whatever $ErrorActionPreference is: the SBOM
+# step must not change the outcome of the image copy.
+function New-SbomIndexRow {
+    param(
+        [Parameter(Mandatory=$true)][string]$SbomDir,
+        [Parameter(Mandatory=$true)][string]$Src,
+        [Parameter(Mandatory=$true)][string]$FullDst,
+        [Parameter(Mandatory=$true)][string]$ImgDst,
+        [Parameter(Mandatory=$true)][string]$Digest
+    )
+    try {
+        $f = Get-SbomFileName -Dst $ImgDst -Digest $Digest
+        $sha = Get-SbomFileSha256 -Path (Join-Path (Resolve-SbomPath $SbomDir) $f)
+        return [pscustomobject]@{
+            Src = $Src; Dst = $FullDst; Digest = $Digest; File = $f; Sha256 = $sha
+        }
+    } catch {
+        Write-Host "    sbom hash failed for ${Src}: $_"
+        return $null
+    }
+}
+
 # Returns 'written', 'exists', 'dry-run' or 'failed'.
 function Write-ImageSbom {
     param(
@@ -122,13 +145,16 @@ function Write-ImageSbom {
 # ordinally, LF, UTF-8 without BOM. Bytes are written directly because
 # Windows PowerShell 5.1's Set-Content -Encoding utf8 adds a BOM.
 # Each row is an object (or hashtable) with Src, Dst, Digest, File, Sha256.
+# No rows gives an empty file (the format has no header), which replaces any
+# earlier index.
 function Write-SbomIndex {
     param(
         [Parameter(Mandatory=$true)][string]$SbomDir,
-        [Parameter(Mandatory=$true)]$Rows
+        [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()]$Rows
     )
     $lines = New-Object 'System.Collections.Generic.List[string]'
     foreach ($r in @($Rows)) {
+        if ($null -eq $r) { continue }
         $lines.Add(($r.Src, $r.Dst, $r.Digest, $r.File, $r.Sha256) -join "`t")
     }
     $arr = $lines.ToArray()

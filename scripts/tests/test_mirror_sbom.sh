@@ -97,5 +97,21 @@ got="$(ps "Test-SyftVersion -SyftPath '$TMP/syft'" | tail -n 1)"
 got="$(STUB_VERSION=1.57.2 ps "Test-SyftVersion -SyftPath '$TMP/syft'" | tail -n 1)"
 [ "$got" = "False" ] && ok "syft 1.57.2 refused" || bad "syft 1.57.2: got '$got'"
 
+# 7. a file that cannot be hashed gives $null and no throw, even under Stop
+got="$(ps "\$ErrorActionPreference = 'Stop'; \$r = New-SbomIndexRow -SbomDir '$TMP/no-such-dir' -Src 'postgres:15' -FullDst 'r/library/postgres:15' -ImgDst 'library/postgres:15' -Digest '$D2'; if (\$null -eq \$r) { 'null' } else { 'row' }" | tail -n 1)"
+[ "$got" = "null" ] && ok "hash failure: null row, no throw" || bad "hash failure: got '$got'"
+# and a file that exists gives a row with the file's sha256
+S5="$TMP/s5"; mkdir -p "$S5"
+ps "Write-ImageSbom -SyftPath '$TMP/syft' -Src 'postgres:15' -Digest '$D2' -Dst 'library/postgres:15' -SbomDir '$S5'" >/dev/null
+want="$(sha256sum "$S5/library_postgres_15@${D2#sha256:}.cdx.json" | cut -d' ' -f1)"
+got="$(ps "(New-SbomIndexRow -SbomDir '$S5' -Src 'postgres:15' -FullDst 'r/library/postgres:15' -ImgDst 'library/postgres:15' -Digest '$D2').Sha256" | tail -n 1)"
+[ "$got" = "$want" ] && ok "index row carries the file sha256" || bad "index row sha256: got '$got'"
+
+# 8. an empty row list writes an empty index over a stale one
+S6="$TMP/s6"; mkdir -p "$S6"
+printf 'stale\trow\n' > "$S6/index.tsv"
+ps "Write-SbomIndex -SbomDir '$S6' -Rows @()" >/dev/null
+[ -f "$S6/index.tsv" ] && [ ! -s "$S6/index.tsv" ] && ok "empty rows: empty index replaces stale one" || bad "empty index: size $(wc -c < "$S6/index.tsv" 2>/dev/null)"
+
 [ "$fail" = 0 ] && echo "PASS" || echo "FAILED"
 exit "$fail"

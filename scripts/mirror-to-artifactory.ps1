@@ -90,7 +90,8 @@
 .PARAMETER SbomDir
   Write a CycloneDX 1.7 SBOM for each image into this directory, named
   <dst path with / and : as _>@<sha256 hex>.cdx.json, plus an index.tsv
-  (source, destination, digest, file, file sha256; sorted). The SBOM is of
+  (source, destination, digest, file, file sha256; sorted). A real run
+  rewrites index.tsv from that run's rows, empty when every SBOM failed. The SBOM is of
   the platform digest the mirror resolves, UNCHANGED images included. A file
   that exists is not rewritten. A failed SBOM is counted and listed in the
   summary; it does not fail the copy. Empty (default) = no SBOMs, and syft
@@ -507,8 +508,24 @@ $sbomRows    = @()
 function Invoke-ImageSbom {
     param([string]$Src, [string]$Digest, [string]$ImgDst, [string]$FullDst)
     if (-not $SbomDir) { return }
-    $r = Write-ImageSbom -SyftPath $SyftPath -Src $Src -Digest $Digest `
-            -Dst $ImgDst -SbomDir $SbomDir -DryRun:$DryRun
+    # Nothing in this step may throw into the per-image catch: the copy result
+    # stands, and an SBOM problem is only counted as an SBOM failure.
+    try {
+        $r = Write-ImageSbom -SyftPath $SyftPath -Src $Src -Digest $Digest `
+                -Dst $ImgDst -SbomDir $SbomDir -DryRun:$DryRun
+        if ($r -eq 'written' -or $r -eq 'exists') {
+            $row = New-SbomIndexRow -SbomDir $SbomDir -Src $Src -FullDst $FullDst `
+                    -ImgDst $ImgDst -Digest $Digest
+            if ($null -eq $row) {
+                $r = 'failed'
+            } else {
+                $script:sbomRows += $row
+            }
+        }
+    } catch {
+        Write-Host "    sbom failed for ${Src}: $_"
+        $r = 'failed'
+    }
     switch ($r) {
         'written' { $script:sbomWritten++ }
         'exists'  { $script:sbomExists++ }
@@ -516,13 +533,6 @@ function Invoke-ImageSbom {
         default   { $script:sbomFailed += $Src }
     }
     Write-Host "    sbom: $r"
-    if ($r -eq 'written' -or $r -eq 'exists') {
-        $f = Get-SbomFileName -Dst $ImgDst -Digest $Digest
-        $script:sbomRows += [pscustomobject]@{
-            Src = $Src; Dst = $FullDst; Digest = $Digest; File = $f
-            Sha256 = (Get-SbomFileSha256 -Path (Join-Path (Resolve-SbomPath $SbomDir) $f))
-        }
-    }
 }
 
 foreach ($img in $Images) {
@@ -607,7 +617,7 @@ if ($sbomFailed.Count -gt 0) {
     Write-Host ""
 }
 
-if ($SbomDir -and -not $DryRun -and $sbomRows.Count -gt 0) {
+if ($SbomDir -and -not $DryRun) {
     Write-SbomIndex -SbomDir $SbomDir -Rows $sbomRows
     Write-Host "Wrote $(Join-Path $SbomDir 'index.tsv') ($($sbomRows.Count) row(s))." -ForegroundColor Green
     Write-Host ""
