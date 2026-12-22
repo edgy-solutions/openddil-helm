@@ -3842,7 +3842,7 @@ strategy:
 {{- define "openddil.labelPolicyPepEnv" -}}
 {{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
 {{- $items := list -}}
-{{- if $p.policySet -}}{{- $items = append $items (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" .root.Values.labelPolicy.policySet.index)) -}}{{- end -}}
+{{- if $p.policySet -}}{{- $items = append $items (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" (((.root.Values.labelPolicy | default dict).policySet | default dict).index | default ""))) -}}{{- end -}}
 {{- if $p.keyFilter -}}{{- $items = append $items (dict "name" "OPENDDIL_LABEL_KEY_FILTER" "value" "true") -}}{{- end -}}
 {{- if $p.arrivalsDims -}}{{- $items = append $items (dict "name" "OPENDDIL_ARRIVALS_DIMS" "value" "true") -}}{{- end -}}
 {{- if $items -}}{{- toYaml $items -}}{{- end -}}
@@ -3851,7 +3851,7 @@ strategy:
 {{- define "openddil.labelPolicyStampEnv" -}}
 {{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
 {{- if $p.policySet -}}
-{{- toYaml (list (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" .root.Values.labelPolicy.policySet.index))) -}}
+{{- toYaml (list (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" (((.root.Values.labelPolicy | default dict).policySet | default dict).index | default "")))) -}}
 {{- end -}}
 {{- end }}
 

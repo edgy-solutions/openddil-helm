@@ -17,6 +17,10 @@
 #   D. per-tier projector switches and the global PEP/projector switches.
 #   E. one tier opts out of the set: no env, no mount there; the rest keep both.
 #   F. refusals, each naming its problem.
+#   I. labelPolicy set to null: renders, and matches the off render (case A).
+#   J. labelPolicy.policySet set to null: renders, and matches the off render.
+#   K. a tier turns the set on while the top-level policySet is null: renders
+#      as "no set" (the same as a tier policySet: true with an empty index).
 # ===========================================================================
 set -u
 
@@ -105,7 +109,7 @@ def names(cs):
     return ", ".join(sorted(set(c["obj"] for c in cs))) or "none"
 def of(s, kind):
     return [c for c in s["ctrs"] if c["kind"] == kind]
-if case.startswith("A"):
+if case[0] in "AIJK":
     ok(case + " has pods", len(s1["ctrs"]) > 0, "no containers rendered")
     ok(case + " no variable name anywhere", not s1["bad"], names([{"obj": o} for o in s1["bad"]]))
     ok(case + " no /labels mount", not s1["mounts"], ", ".join(sorted(set(s1["mounts"]))))
@@ -218,6 +222,12 @@ VE="$SET_ON
   tiers:
     region-west: {policySet: false}"
 S1="$(render "$VE" "${BASE[@]}" | summ)" judge E
+
+# --- I, J, K: null values must not hit a nil pointer; all render as off ---
+# A null value cannot come through --set, so each goes in as a values document.
+S1="$(render 'labelPolicy: null' "${BASE[@]}" | summ)" judge I-null-labelPolicy
+S1="$(render 'labelPolicy: {policySet: null}' "${BASE[@]}" | summ)" judge J-null-policySet
+S1="$(render 'labelPolicy: {policySet: null, tiers: {edge-01: {policySet: true}, hq: {policySet: true}}}' "${BASE[@]}" | summ)" judge K-tier-on-set-null
 
 # --- F: each refusal must fail the render and name its problem ---
 refuse() { # $1 label, $2 values doc, $3 expected text
