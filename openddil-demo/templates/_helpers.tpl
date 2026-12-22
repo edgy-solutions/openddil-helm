@@ -968,6 +968,9 @@ parent broker's PLAINTEXT Service directly -- redpanda-hq on
 redpandaHq.kafkaPort, or a tier-managed parent's broker on
 redpandaEdge.internalPort.
 
+With brokerSecurity.uplinkTls on and link control off, the target is the
+parent's own Service on its uplink TLS port (openddil.uplinkTlsPort).
+
 Usage: include "openddil.bridgeTarget" (dict "tier" $tier "root" $root)
 */}}
 {{- define "openddil.bridgeTarget" -}}
@@ -980,12 +983,126 @@ Usage: include "openddil.bridgeTarget" (dict "tier" $tier "root" $root)
 {{- printf "%s-toxiproxy%s:%s" $root.Release.Name (include "openddil.svcDomain" $root) $port -}}
 {{- else -}}
 {{- $p := include "openddil.effectiveParent" (dict "tier" .tier "root" $root) | fromYaml -}}
-{{- if eq $p.host "hq" -}}
+{{- if include "openddil.uplinkTlsEnabled" $root -}}
+{{- /* Uplink TLS on, no proxy: the parent's own Service on its TLS listener. */ -}}
+{{- printf "%s%s:%d" $p.service (include "openddil.svcDomain" $root) (include "openddil.uplinkTlsPort" (dict "host" $p.host "root" $root) | int) -}}
+{{- else if eq $p.host "hq" -}}
 {{- printf "%s%s:%d" $p.service (include "openddil.svcDomain" $root) (int $root.Values.redpandaHq.kafkaPort) -}}
 {{- else -}}
 {{- printf "%s%s:%d" $p.service (include "openddil.svcDomain" $root) (int $root.Values.redpandaEdge.internalPort) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+openddil.uplinkTlsEnabled -- "true" when brokerSecurity.uplinkTls.enabled,
+else empty. Fails the render when cert-manager rendering is on with no
+issuer name, so a half-configured switch never renders quietly.
+*/}}
+{{- define "openddil.uplinkTlsEnabled" -}}
+{{- $c := .Values.brokerSecurity.uplinkTls -}}
+{{- if $c.enabled -}}
+{{- if and $c.certManager.enabled (empty $c.certManager.issuerRef.name) -}}
+{{- fail "brokerSecurity.uplinkTls.certManager.enabled requires brokerSecurity.uplinkTls.certManager.issuerRef.name" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.uplinkTlsLinks -- one entry per tier that uplinks to a parent broker,
+with NO link-control gate (openddil.uplinkLinks is empty while link control is
+off, but the TLS Secrets and the listener exist either way). Same set as
+openddil.uplinkLinks: every edge, plus every tier-managed tier.
+
+Each entry:
+    id               the tier's own id
+    kind             the tier's kind ("edge" or "region")
+    parentHost       the parent broker's bare id, or "hq"
+    parentService    the parent broker's Service name, no svcDomain suffix
+    relay            true when this tier runs an uplink relay (an edge bridge,
+                     or a tier uplink for a managed tier that has children)
+*/}}
+{{- define "openddil.uplinkTlsLinks" -}}
+{{- $root := . -}}
+{{- $out := list -}}
+{{- range (include "openddil.tierList" $root | fromYamlArray) }}
+{{- $managed := include "openddil.isTierManaged" (dict "id" .id "root" $root) -}}
+{{- if or (eq .kind "edge") $managed }}
+{{- $p := include "openddil.effectiveParent" (dict "tier" . "root" $root) | fromYaml -}}
+{{- $relay := false -}}
+{{- if or (eq .kind "edge") (and $managed .hasChildren) }}{{- $relay = true -}}{{- end }}
+{{- $out = append $out (dict
+      "id" (.id | toString)
+      "kind" (.kind | toString)
+      "parentHost" $p.host
+      "parentService" $p.service
+      "relay" $relay) -}}
+{{- end }}
+{{- end }}
+{{- toYaml $out -}}
+{{- end }}
+
+{{/*
+openddil.uplinkTlsPort -- the TLS uplink port a broker offers while link
+control is off. Called as (dict "host" <broker id or "hq"> "root" $root).
+*/}}
+{{- define "openddil.uplinkTlsPort" -}}
+{{- if eq (.host | toString) "hq" -}}
+{{- .root.Values.brokerSecurity.uplinkTls.hqPort | int -}}
+{{- else -}}
+{{- .root.Values.brokerSecurity.uplinkTls.edgePort | int -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.brokerUplinkTls -- the uplink-TLS pieces of ONE broker's `redpanda
+start` arguments. Called as (dict "host" <broker id or "hq"> "childLinks" <the
+broker's openddil.uplinkLinks entries> "root" $root). Returns YAML:
+    enabled        false unless uplink TLS is on and this broker has a child
+    kafkaAddr      extra `,uplink_tls://0.0.0.0:<port>` for --kafka-addr
+    advertiseAddr  the matching extra advertised address
+    setArg         the redpanda.kafka_api_tls=<flow sequence> argument
+    port           the extra listener's port, 0 when there is none
+With link control on, the per-child uplink_<n> listeners already exist and
+simply gain TLS; with it off, one uplink_tls listener is added.
+*/}}
+{{- define "openddil.brokerUplinkTls" -}}
+{{- $root := .root -}}
+{{- $host := .host | toString -}}
+{{- $enabled := false -}}
+{{- $kafkaAddr := "" -}}
+{{- $advertiseAddr := "" -}}
+{{- $setArg := "" -}}
+{{- $port := 0 -}}
+{{- if include "openddil.uplinkTlsEnabled" $root }}
+{{- $hasChild := false -}}
+{{- range (include "openddil.uplinkTlsLinks" $root | fromYamlArray) }}
+{{- if eq .parentHost $host }}{{- $hasChild = true -}}{{- end }}
+{{- end }}
+{{- if $hasChild }}
+{{- $enabled = true -}}
+{{- $names := list -}}
+{{- if include "openddil.linkControlEnabled" $root }}
+{{- range .childLinks }}{{- $names = append $names .listenerName -}}{{- end }}
+{{- else }}
+{{- $port = include "openddil.uplinkTlsPort" (dict "host" $host "root" $root) | int -}}
+{{- $names = append $names "uplink_tls" -}}
+{{- $kafkaAddr = printf ",uplink_tls://0.0.0.0:%d" $port -}}
+{{- $advertiseAddr = printf ",uplink_tls://%s-redpanda-%s%s:%d" $root.Release.Name $host (include "openddil.svcDomain" $root) $port -}}
+{{- end }}
+{{- $entries := list -}}
+{{- range $names }}
+{{- $entries = append $entries (printf "{name: %s, enabled: true, cert_file: /etc/redpanda/uplink-tls/tls.crt, key_file: /etc/redpanda/uplink-tls/tls.key, truststore_file: /etc/redpanda/uplink-tls/ca.crt, require_client_auth: true}" .) -}}
+{{- end }}
+{{- $setArg = printf "redpanda.kafka_api_tls=[%s]" (join ", " $entries) -}}
+{{- end }}
+{{- end }}
+enabled: {{ $enabled }}
+kafkaAddr: {{ $kafkaAddr | quote }}
+advertiseAddr: {{ $advertiseAddr | quote }}
+setArg: {{ $setArg | quote }}
+port: {{ $port }}
 {{- end }}
 
 {{/*
@@ -1487,6 +1604,14 @@ output:
     # fell. Nothing errored anywhere.
     key: "${! meta(\"kafka_key\") }"
     max_retries: 0
+    {{- if include "openddil.uplinkTlsEnabled" $root }}
+    tls:
+      enabled: true
+      root_cas_file: /etc/uplink-tls/ca.crt
+      client_certs:
+        - cert_file: /etc/uplink-tls/tls.crt
+          key_file: /etc/uplink-tls/tls.key
+    {{- end }}
 {{- end }}
 
 
@@ -1637,6 +1762,14 @@ output:
     # fell. Nothing errored anywhere.
     key: "${! meta(\"kafka_key\") }"
     max_retries: 0
+    {{- if include "openddil.uplinkTlsEnabled" $root }}
+    tls:
+      enabled: true
+      root_cas_file: /etc/uplink-tls/ca.crt
+      client_certs:
+        - cert_file: /etc/uplink-tls/tls.crt
+          key_file: /etc/uplink-tls/tls.key
+    {{- end }}
 {{- end }}
 
 {{/*

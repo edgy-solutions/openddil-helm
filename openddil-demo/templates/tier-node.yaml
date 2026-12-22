@@ -2559,7 +2559,18 @@ spec:
             - name: stall-probe
               mountPath: /probe
             {{- end }}
+            {{- if include "openddil.uplinkTlsEnabled" $root }}
+            - name: uplink-tls
+              mountPath: /etc/uplink-tls
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if include "openddil.uplinkTlsEnabled" $root }}
+        - name: uplink-tls
+          secret:
+            secretName: {{ $root.Release.Name }}-uplink-client-tls-{{ $tier.id }}
+            defaultMode: 0440
+        {{- end }}
         {{- if $root.Values.relayStallProbe.enabled }}
         - name: stall-probe
           configMap:
