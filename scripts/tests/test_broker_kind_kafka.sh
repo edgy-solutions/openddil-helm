@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# test_broker_kind_kafka.sh -- offline proof of the broker choice.
+#
+# broker.kind redpanda (the default) renders the broker StatefulSets. With
+# broker.kind kafka the chart renders Apache Kafka objects for the Strimzi
+# operator in their place, under the same Service names and ports.
+#
+# Cases (every render stays in a variable or a pipe, never in a file):
+#   A. default: no kafka.strimzi.io object; the StatefulSets, the topic-init
+#      Jobs and the auto-create hook render.
+#   B. kafka: no broker StatefulSet, topic-init Job, auto-create hook or rpk
+#      test pod; one Kafka and one KafkaNodePool per broker id; every broker
+#      Service of case A exists with the same port and a Strimzi selector;
+#      every topic-init spec of a broker is one KafkaTopic of that broker,
+#      with its partitions and configs; auto.create.topics.enable is false.
+#   C. kafka with link control: each parent has one uplink listener per
+#      child link, advertised as the uplink relay on the same port.
+#   D. broker.kind=nats: the render fails with the message.
+# ===========================================================================
+set -u
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHART="${CHART:-$HERE/../../openddil-demo}"
+command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
+python3 -c 'import yaml' 2>/dev/null || { echo "SKIP: no python yaml"; exit 2; }
+export KUBECONFIG=/dev/null
+
+# Tier-managed regions too, so every kind of broker id is present.
+BASE=(--set tierNode.enabled=true --set releasability.enabled=true)
+
+R_DEF="$(helm template t "$CHART" "${BASE[@]}" 2>/dev/null)" || { echo "FAIL: default render: $(helm template t "$CHART" "${BASE[@]}" 2>&1 >/dev/null | tail -1)"; exit 1; }
+R_KAF="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka 2>/dev/null)" || { echo "FAIL: kafka render: $(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka 2>&1 >/dev/null | tail -1)"; exit 1; }
+R_DEF_L="$(helm template t "$CHART" "${BASE[@]}" --set linkControl.enabled=true 2>/dev/null)" || { echo "FAIL: default link render: $(helm template t "$CHART" "${BASE[@]}" --set linkControl.enabled=true 2>&1 >/dev/null | tail -1)"; exit 1; }
+R_KAF_L="$(helm template t "$CHART" "${BASE[@]}" --set linkControl.enabled=true --set broker.kind=kafka 2>/dev/null)" || { echo "FAIL: kafka link render: $(helm template t "$CHART" "${BASE[@]}" --set linkControl.enabled=true --set broker.kind=kafka 2>&1 >/dev/null | tail -1)"; exit 1; }
+
+FAIL=0
+
+python3 -I - <(printf '%s' "$R_DEF") <(printf '%s' "$R_KAF") <(printf '%s' "$R_DEF_L") <(printf '%s' "$R_KAF_L") <<'PYEOF' || FAIL=1
+import re, sys, yaml
+
+def load(path):
+    return [d for d in yaml.safe_load_all(open(path, encoding="utf-8")) if d]
+
+dflt, kaf, dflt_l, kaf_l = (load(p) for p in sys.argv[1:5])
+bad = []
+
+def ok(label, cond, detail=""):
+    if cond:
+        print("PASS %s" % label)
+    else:
+        print("FAIL %s %s" % (label, detail))
+        bad.append(label)
+
+def kinds(docs, kind):
+    return [d for d in docs if d.get("kind") == kind]
+
+def name(d):
+    return d["metadata"]["name"]
+
+# ---- A. default ----------------------------------------------------------
+ok("A no kafka.strimzi.io object",
+   not [d for d in dflt if str(d.get("apiVersion", "")).startswith("kafka.strimzi.io")])
+sts = sorted(name(d) for d in kinds(dflt, "StatefulSet") if re.match(r"t-redpanda-", name(d)))
+ok("A redpanda StatefulSets render", len(sts) >= 3 and "t-redpanda-hq" in sts, str(sts))
+ids = [n[len("t-redpanda-"):] for n in sts]
+jobs_def = {name(d): d for d in kinds(dflt, "Job")}
+ok("A topic-init Jobs render", "t-topic-init" in jobs_def and all("t-topic-init-%s" % i in jobs_def for i in ids if i != "hq"))
+ok("A auto-create hook renders", any("auto-create-off" in n for n in jobs_def))
+
+# ---- B. kafka ------------------------------------------------------------
+ok("B no redpanda StatefulSet", not [d for d in kinds(kaf, "StatefulSet") if "-redpanda-" in name(d)])
+ok("B no topic-init Job", not [d for d in kinds(kaf, "Job") if "topic-init" in name(d)])
+ok("B no auto-create hook", not [d for d in kaf if "auto-create-off" in d.get("metadata", {}).get("name", "")])
+ok("B no rpk test pod", not [d for d in kinds(kaf, "Pod") if "test-redpanda" in name(d)])
+kafkas = {name(d): d for d in kinds(kaf, "Kafka")}
+pools = {name(d): d for d in kinds(kaf, "KafkaNodePool")}
+ok("B one Kafka per broker id", sorted(kafkas) == sorted("t-kafka-%s" % i for i in ids), str(sorted(kafkas)))
+ok("B one KafkaNodePool per broker id", sorted(pools) == sorted("t-kafka-%s-pool" % i for i in ids), str(sorted(pools)))
+ok("B kraft annotations", all(k["metadata"]["annotations"].get("strimzi.io/kraft") == "enabled"
+                              and k["metadata"]["annotations"].get("strimzi.io/node-pools") == "enabled" for k in kafkas.values()))
+ok("B auto.create.topics.enable is false",
+   bool(kafkas) and all(k["spec"]["kafka"]["config"].get("auto.create.topics.enable") is False for k in kafkas.values()))
+ok("B topic operator on, user operator off",
+   all("topicOperator" in k["spec"]["entityOperator"] and "userOperator" not in k["spec"]["entityOperator"] for k in kafkas.values()))
+ok("B pools: one node, controller and broker",
+   all(p["spec"]["replicas"] == 1 and sorted(p["spec"]["roles"]) == ["broker", "controller"] for p in pools.values()))
+
+# Every Service a client dials in the default render is in the kafka render
+# with the same kafka port, selecting the Strimzi broker pods.
+def svc_port(d):
+    for p in d["spec"]["ports"]:
+        if p["name"] == "kafka":
+            return p["port"]
+dsvc = {name(d): svc_port(d) for d in kinds(dflt, "Service") if re.match(r"(t-)?redpanda-", name(d))}
+ksvc = {name(d): d for d in kinds(kaf, "Service") if re.match(r"(t-)?redpanda-", name(d))}
+ok("B broker Services present (floor)", len(dsvc) >= len(ids) + 1, str(sorted(dsvc)))
+ok("B every broker Service has the same name and port",
+   sorted(dsvc) == sorted(ksvc) and all(svc_port(ksvc[n]) == dsvc[n] for n in dsvc if n in ksvc), str(sorted(set(dsvc) ^ set(ksvc))))
+def selects(d):
+    s = d["spec"]["selector"]
+    return s.get("strimzi.io/broker-role") == "true" and s.get("strimzi.io/cluster", "").startswith("t-kafka-")
+ok("B every broker Service selects Strimzi broker pods", all(selects(d) for d in ksvc.values()) and bool(ksvc))
+ok("B Service selector names its own Kafka",
+   all(ksvc["t-redpanda-%s" % i]["spec"]["selector"]["strimzi.io/cluster"] == "t-kafka-%s" % i for i in ids)
+   and ksvc["redpanda-hq"]["spec"]["selector"]["strimzi.io/cluster"] == "t-kafka-hq")
+ok("B no admin port on a kafka Service", all(p["name"] != "admin" for d in ksvc.values() for p in d["spec"]["ports"]))
+
+# Topics: the topic-init spec strings of each broker are the KafkaTopics.
+SPEC = re.compile(r'"([^"|\s]+)\|(-p \d+ -r \d+[^"]*)"')
+def init_specs(job):
+    text = "\n".join(job["spec"]["template"]["spec"]["containers"][0]["command"][2:])
+    return {m.group(1): m.group(2) for m in SPEC.finditer(text)}
+topics = {}
+for d in kinds(kaf, "KafkaTopic"):
+    topics.setdefault(d["metadata"]["labels"]["strimzi.io/cluster"], {})[d["spec"]["topicName"]] = d
+for i in ids:
+    job = jobs_def["t-topic-init" if i == "hq" else "t-topic-init-%s" % i]
+    want = init_specs(job)
+    got = topics.get("t-kafka-%s" % i, {})
+    ok("B %s: KafkaTopic count %d equals the topic-init spec count" % (i, len(want)), len(want) > 20 and len(got) == len(want),
+       "specs=%d topics=%d missing=%s" % (len(want), len(got), sorted(set(want) - set(got))[:3]))
+    wrong = []
+    for t, args in want.items():
+        d = got.get(t)
+        if d is None:
+            continue
+        p = int(re.search(r"-p (\d+)", args).group(1))
+        cfg = dict(c.split("=", 1) for c in re.findall(r"-c (\S+)", args))
+        if d["spec"]["partitions"] != p or d["spec"]["replicas"] != 1 or {k: str(v) for k, v in d["spec"].get("config", {}).items()} != cfg:
+            wrong.append(t)
+    ok("B %s: every topic's partitions, replicas and configs match its spec" % i, not wrong, str(wrong[:3]))
+hq_spec = init_specs(jobs_def["t-topic-init"])
+ok("B hq-only topics present on hq", "egress-c2-status" in topics.get("t-kafka-hq", {}) and "parts-availability" in topics.get("t-kafka-hq", {}))
+ok("B hq-only topic absent from an edge", all("egress-c2-status" not in topics.get("t-kafka-%s" % i, {}) for i in ids if i != "hq"))
+# One sampled topic, spelled out.
+s = topics["t-kafka-hq"]["telemetry-latest-state"]["spec"]
+ok("B sampled topic telemetry-latest-state",
+   s["partitions"] == 8 and s["replicas"] == 1 and s["config"] == {
+       "cleanup.policy": "compact", "min.cleanable.dirty.ratio": "0.1", "segment.ms": "60000"}, str(s))
+names = [name(d) for d in kinds(kaf, "KafkaTopic")]
+ok("B KafkaTopic object names are unique", len(names) == len(set(names)))
+ok("B KafkaTopic object names are valid", all(re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", n) for n in names))
+
+# ---- C. kafka with link control -----------------------------------------
+# Expected: each uplink_N listener of the default render's broker args.
+want_links = {}
+for d in kinds(dflt_l, "StatefulSet"):
+    n = name(d)
+    if not n.startswith("t-redpanda-"):
+        continue
+    args = d["spec"]["template"]["spec"]["containers"][0]["args"]
+    adv = args[args.index("--advertise-kafka-addr") + 1]
+    for m in re.finditer(r"uplink_(\d+)://([^:,]+):(\d+)", adv):
+        want_links.setdefault(n[len("t-redpanda-"):], set()).add(("uplink%s" % m.group(1), m.group(2), int(m.group(3))))
+ok("C some parent has uplink listeners (floor)", bool(want_links), str(want_links))
+got_links = {}
+for k in kinds(kaf_l, "Kafka"):
+    bid = name(k)[len("t-kafka-"):]
+    for l in k["spec"]["kafka"]["listeners"]:
+        if l["name"] == "plain":
+            continue
+        b = l["configuration"]["brokers"]
+        ok("C %s %s: one advertised broker, id 0" % (bid, l["name"]), len(b) == 1 and b[0]["broker"] == 0 and l["type"] == "internal" and not l["tls"])
+        got_links.setdefault(bid, set()).add((l["name"], b[0]["advertisedHost"], b[0]["advertisedPort"]))
+        ok("C %s %s: listens on the advertised port" % (bid, l["name"]), l["port"] == b[0]["advertisedPort"])
+ok("C uplink listeners match the redpanda render", got_links == want_links, "want=%s got=%s" % (want_links, got_links))
+ok("C advertised as the uplink relay", all(h.startswith("t-toxiproxy") for v in got_links.values() for _, h, _ in v) and bool(got_links))
+svc_l = {name(d): d for d in kinds(kaf_l, "Service")}
+ok("C parent Service carries the uplink ports",
+   all({p["port"] for p in svc_l["t-redpanda-%s" % b]["spec"]["ports"]} >= {x[2] for x in v} for b, v in got_links.items()))
+
+sys.exit(1 if bad else 0)
+PYEOF
+
+# ---- D. an unknown kind fails the render ---------------------------------
+OUT="$(helm template t "$CHART" --set broker.kind=nats 2>&1 >/dev/null)"; RC=$?
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'broker.kind must be "redpanda" or "kafka", got "nats"'; then
+  echo "PASS D broker.kind=nats fails with the message"
+else
+  echo "FAIL D broker.kind=nats: rc=$RC $(printf '%s' "$OUT" | tail -1)"; FAIL=1
+fi
+
+[ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "FAILED"
+exit "$FAIL"

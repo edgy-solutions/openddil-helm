@@ -12,6 +12,10 @@
    correct data end-to-end." For pipeline correctness, see the
    tests/hero_scenario_v3/ suite in openddil-demo.
 */}}
+{{- /* The two broker pods below speak rpk, so they render only with
+   broker.kind redpanda. A connectivity test for the Kafka broker is a later
+   step. */}}
+{{- if eq (include "openddil.brokerKind" .) "redpanda" }}
 
 # ---------------------------------------------------------------------------
 # test-redpanda-hq — verifies the HQ broker is reachable and healthy
@@ -87,6 +91,7 @@ spec:
           done
           echo "topics confirmed on $B"
 ---
+{{- end }}
 {{- end }}
 # ---------------------------------------------------------------------------
 # test-postgres-hq — verifies postgres + schema-init Job created tables

@@ -54,7 +54,9 @@ its cluster, and the start arg seeds false at that formation (measured
 2026-09-29: 5/5 false on the lab before this Job existed). On emptyDir the
 start arg is the path that holds; this Job is for clusters that persist.
 */ -}}
-{{- if .Values.redpandaAutoCreateTopics.enforceOff }}
+{{- /* With broker.kind kafka this hook does not render: that broker is created with
+   auto.create.topics.enable false in its own resource. */}}
+{{- if and .Values.redpandaAutoCreateTopics.enforceOff (eq (include "openddil.brokerKind" .) "redpanda") }}
 {{- $acAdminBrokers := list }}
 {{- $acTiers := include "openddil.tierList" . | fromYamlArray }}
 {{- range $tier := $acTiers }}

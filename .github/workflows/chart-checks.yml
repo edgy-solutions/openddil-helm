@@ -40,6 +40,7 @@ on:
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
+      - "scripts/tests/test_broker_kind_kafka.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -71,6 +72,7 @@ on:
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
+      - "scripts/tests/test_broker_kind_kafka.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -322,6 +324,11 @@ jobs:
           grep -qF -- "FAIL H tiers rendered with parents" /tmp/ltr-red.log \
             || { cat /tmp/ltr-red.log; echo "RED CHECK FAILED: failed, but without the tiers line"; exit 1; }
           echo "red-check green: FAIL H tiers rendered with parents"
+
+      # The broker choice: the default render keeps the Redpanda brokers, and broker.kind kafka renders the
+      # Strimzi objects under the same Service names. Exit 2 (no python with PyYAML) fails the step.
+      - name: Broker kind render test
+        run: bash scripts/tests/test_broker_kind_kafka.sh
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.

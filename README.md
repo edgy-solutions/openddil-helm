@@ -157,6 +157,7 @@ bitten by. Provenance for the change is in `openddil-stack` commit
 | BYO Postgres | `postgresHq.enabled: false` + `externalPostgresql.host: ...` (TODO) |
 | Different storage class | `persistence.storageClass: fast-ssd` |
 | Disable ingress | `ingress.enabled: false` (use port-forward) |
+| Apache Kafka (Strimzi) instead of Redpanda | `broker.kind: kafka`. Draft: needs the Strimzi operator and its CRDs in the cluster (not installed by the chart). Renders a Kafka, a KafkaNodePool and the KafkaTopics per broker under the same Service names; no topic-init Jobs. `scripts/` tools that run `rpk` in a broker pod do not apply to it. |
 
 ## Publishing the chart as an OCI artifact
 
