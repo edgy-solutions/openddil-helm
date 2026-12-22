@@ -5,7 +5,9 @@
    helper runs here and at the top of every wired template.
 */ -}}
 {{- include "openddil.labelPolicyValidate" . }}
-{{- if ne (toString (.Values.labelPolicy.policySet.index | default "")) "" }}
+{{- $lp := .Values.labelPolicy | default dict }}
+{{- $ps := $lp.policySet | default dict }}
+{{- if ne (toString ($ps.index | default "")) "" }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -14,5 +16,5 @@ metadata:
   labels:
     {{- include "openddil.labels" . | nindent 4 }}
 data:
-  {{- toYaml .Values.labelPolicy.policySet.files | nindent 2 }}
+  {{- toYaml $ps.files | nindent 2 }}
 {{- end }}
