@@ -310,15 +310,6 @@ spec:
             periodSeconds: 30
           resources:
             {{- toYaml $.Values.redpandaEdge.resources | nindent 12 }}
-      {{- if or $.Values.persistence.redpandaUseEmptyDir $upTls.enabled }}
-      volumes:
-      {{- end }}
-      {{- if $upTls.enabled }}
-        - name: uplink-tls
-          secret:
-            secretName: {{ $.Release.Name }}-broker-uplink-tls-{{ $edge.id }}
-            defaultMode: 0440
-      {{- end }}
       {{- if $.Values.persistence.redpandaUseEmptyDir }}
       # NFS-incompatible cluster mode: redpanda refuses to start on NFS
       # because rocksdb's fcntl-based locking returns ENOLCK over NFS
@@ -343,9 +334,19 @@ spec:
       #
       # Same principle as the probe rule: make the failure attributable to
       # its cause rather than to whoever happened to be nearby.
+      volumes:
         - name: data
           emptyDir:
             sizeLimit: {{ $.Values.persistence.redpandaSize }}
+      {{- end }}
+      {{- if $upTls.enabled }}
+      {{- if not $.Values.persistence.redpandaUseEmptyDir }}
+      volumes:
+      {{- end }}
+        - name: uplink-tls
+          secret:
+            secretName: {{ $.Release.Name }}-broker-uplink-tls-{{ $edge.id }}
+            defaultMode: 0440
       {{- end }}
   {{- if not $.Values.persistence.redpandaUseEmptyDir }}
   volumeClaimTemplates:
@@ -675,21 +676,22 @@ spec:
             periodSeconds: 30
           resources:
             {{- toYaml .Values.redpandaHq.resources | nindent 12 }}
-      {{- if or .Values.persistence.redpandaUseEmptyDir $hqUpTls.enabled }}
+      {{- if .Values.persistence.redpandaUseEmptyDir }}
+      # See redpanda-edge StatefulSet above for the NFS-incompatible-cluster
+      # rationale + trade-offs, and for why sizeLimit mirrors redpandaSize.
       volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.persistence.redpandaSize }}
       {{- end }}
       {{- if $hqUpTls.enabled }}
+      {{- if not .Values.persistence.redpandaUseEmptyDir }}
+      volumes:
+      {{- end }}
         - name: uplink-tls
           secret:
             secretName: {{ .Release.Name }}-broker-uplink-tls-hq
             defaultMode: 0440
-      {{- end }}
-      {{- if .Values.persistence.redpandaUseEmptyDir }}
-      # See redpanda-edge StatefulSet above for the NFS-incompatible-cluster
-      # rationale + trade-offs, and for why sizeLimit mirrors redpandaSize.
-        - name: data
-          emptyDir:
-            sizeLimit: {{ .Values.persistence.redpandaSize }}
       {{- end }}
   {{- if not .Values.persistence.redpandaUseEmptyDir }}
   volumeClaimTemplates:

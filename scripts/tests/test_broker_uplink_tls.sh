@@ -21,6 +21,8 @@
 #      common names, usages and durations as specified.
 #   E. certManager on with an empty issuer name: the render fails with the
 #      message.
+#   F. on with persistence.redpandaUseEmptyDir: one volumes list per parent
+#      broker holding data and uplink-tls; a broker with no children, data only.
 #
 # Renders are held in memory (a shell variable and a pipe), never written to a
 # file: a render may hold Secret documents. Exit 2 = skipped (no python with
@@ -214,6 +216,13 @@ if mode == "on-lc":
         d = relay_dep(t)
         need("uplink-tls" in dvols(d), t + ": client volume missing")
 
+if mode == "emptydir":
+    for n in PARENTS + LEAVES:
+        vl = sts[n]["spec"]["template"]["spec"].get("volumes")
+        names = sorted(v["name"] for v in vl) if isinstance(vl, list) else None
+        want = ["data", "uplink-tls"] if n in PARENTS else ["data"]
+        need(names == want, "%s: volumes %s, want %s" % (n, names, want))
+
 if mode == "certs":
     got = {c["metadata"]["name"]: c for c in certs}
     want_servers = {"t-broker-uplink-tls-region-a": ("t-redpanda-region-a", "2160h"), "t-broker-uplink-tls-hq": ("t-redpanda-hq", "2160h")}
@@ -260,6 +269,10 @@ render R_D "${ON[@]}" --set brokerSecurity.uplinkTls.certManager.enabled=true \
   --set brokerSecurity.uplinkTls.certManager.issuerRef.name=test-issuer \
   --set global.clusterDomain=.ns.svc || { echo "render D failed:"; echo "$ERR" | tail -5; exit 1; }
 check "D certManager on" certs "$R_D"
+
+# ---- F -------------------------------------------------------------------
+render R_F "${ON[@]}" --set persistence.redpandaUseEmptyDir=true || { echo "render F failed:"; echo "$ERR" | tail -5; exit 1; }
+check "F on with emptyDir data volumes" emptydir "$R_F"
 
 # ---- E -------------------------------------------------------------------
 if render R_E "${ON[@]}" --set brokerSecurity.uplinkTls.certManager.enabled=true; then
