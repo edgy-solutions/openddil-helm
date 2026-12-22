@@ -117,6 +117,13 @@ spec:
             secretKeyRef:
               name: {{ .Values.postgresHq.auth.existingSecret | default (printf "%s-postgres-hq" .Release.Name) | quote }}
               key: {{ .Values.postgresHq.auth.passwordKey | quote }}
+        {{- with include "openddil.pgTlsEnv" (dict "root" . "store" "hq") }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with include "openddil.pgCaMount" (dict "root" . "store" "hq") }}
+      volumeMounts:
+        {{- . | nindent 8 }}
+      {{- end }}
       command:
         - sh
         - -c
@@ -143,6 +150,10 @@ spec:
             | grep -q 1 \
             || { echo "electric_publication_default missing — electric-publish step likely failed" >&2; exit 1; }
           echo "electric publication present"
+  {{- with include "openddil.pgCaVolume" (dict "root" . "store" "hq") }}
+  volumes:
+    {{- . | nindent 4 }}
+  {{- end }}
 {{- if not (include "openddil.electricLockdown" .) }}
 ---
 # ---------------------------------------------------------------------------

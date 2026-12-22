@@ -73,6 +73,12 @@ spec:
           imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.postgresHq.image.pullPolicy "root" .) }}
           resources:
             {{- toYaml .Values.jobs.resources | nindent 12 }}
+          {{- with include "openddil.pgTlsEnv" (dict "root" . "store" "hq") }}
+          env:
+            {{- . | nindent 12 }}
+          volumeMounts:
+            {{- include "openddil.pgCaMount" (dict "root" $ "store" "hq") | nindent 12 }}
+          {{- end }}
           command:
             - sh
             - -c

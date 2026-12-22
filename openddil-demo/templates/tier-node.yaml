@@ -339,6 +339,12 @@ spec:
           image: {{ include "openddil.thirdPartyImage" $tn.postgres.image }}
           resources:
             {{- toYaml $root.Values.jobs.resources | nindent 12 }}
+          {{- with include "openddil.pgTlsEnv" (dict "root" $root "store" "tier") }}
+          env:
+            {{- . | nindent 12 }}
+          volumeMounts:
+            {{- include "openddil.pgCaMount" (dict "root" $root "store" "tier") | nindent 12 }}
+          {{- end }}
           command:
             - sh
             - -c

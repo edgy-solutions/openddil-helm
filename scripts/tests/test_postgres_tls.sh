@@ -20,6 +20,13 @@
 #   E. require false: no hba ConfigMap, no hba_file arg, ssl args present.
 #   F. guards 1-7 each fail the render naming their values path.
 #   G. HQ enabled, tiers off: tier consumers as default, HQ consumers enabled.
+#
+# Cases A, B and G also cover the three containers that run pg_isready or psql
+# without the full PG env: the helm test pod (container psql), the HQ
+# schema-init wait-postgres and each tier schema-init wait-postgres. Found by
+# kind, name and container name. Default: no PGSSLMODE, PGSSLROOTCERT or pg-ca-*
+# volume. TLS on for their store: PGSSLMODE verify-full and PGSSLROOTCERT under a
+# mount of that store's pg-ca-* volume of their own pod.
 # ===========================================================================
 set -u
 
@@ -81,6 +88,27 @@ elif mode.startswith("consumers"):
                 for nm, mp in mounts.items())
             plain = e.get("PGSSLMODE") == "disable" and not root and not any(nm.startswith("pg-ca-") for nm in mounts)
             print(st, "tls" if ok else ("plain" if plain else "BAD"), n, c["name"])
+elif mode == "clients":
+    # the psql test pod and every wait-postgres initContainer, one line each:
+    # store state kind/name container; state tls | none | BAD
+    for d in docs:
+        k = d.get("kind"); n = d["metadata"]["name"]
+        if k == "Pod" and n.endswith("-test-postgres-hq"): sp, st = d["spec"], "hq"
+        elif k == "Job" and n.endswith("-postgres-schema-init"): sp, st = d["spec"]["template"]["spec"], "hq"
+        elif k == "Job" and "-tier-schema-init-" in n: sp, st = d["spec"]["template"]["spec"], "tier"
+        else: continue
+        vols = {v["name"]: v for v in sp.get("volumes", []) or []}
+        for c in ctrs(sp):
+            if c["name"] not in ("psql", "wait-postgres"): continue
+            e = env(c)
+            mounts = {m["name"]: m for m in c.get("volumeMounts", []) or []}
+            root = e.get("PGSSLROOTCERT", "")
+            ok = e.get("PGSSLMODE") == "verify-full" and any(
+                nm == "pg-ca-" + st and nm in vols and m.get("readOnly") and root == m["mountPath"] + "/ca.crt"
+                for nm, m in mounts.items())
+            none = "PGSSLMODE" not in e and not root and not any(nm.startswith("pg-ca-") for nm in mounts) \
+                and not any(v["name"].startswith("pg-ca-") for v in vols.values())
+            print(st, "tls" if ok else ("none" if none else "BAD"), k + "/" + n, c["name"])
 elif mode == "postgres":
     for k, n, sp in pods():
         for c in sp.get("containers", []):
@@ -134,6 +162,13 @@ TIER_ON=(--set tierNode.postgres.sslmode=verify-full --set tierNode.postgres.tls
 got="$(render absent "$TMP/a.err")" || { echo "FAIL A: render failed"; cat "$TMP/a.err"; exit 1; }
 check "A default: nothing of the TLS path is rendered" "$got" "bad 0"
 
+# A, clients
+got="$(render clients "$TMP/a2.err")" || { echo "FAIL A: render failed"; cat "$TMP/a2.err"; exit 1; }
+n_a="$(printf '%s\n' "$got" | grep -c .)"
+[ "$n_a" -ge 3 ] || { echo "FAIL A: only $n_a psql/wait-postgres clients found"; FAIL=1; }
+check "A default: test pod and wait-postgres carry no TLS env or pg-ca-* volume ($n_a found)" "$(printf '%s\n' "$got" | awk '{print $2}' | sort -u)" "none"
+check "A default: test pod, HQ and tier waiters all present" "$(printf '%s\n' "$got" | awk '{print $1, $3}' | sed 's/-tier-schema-init-.*/-tier-schema-init-X/;s/^\(.*\)\/[^/]*-\(test-postgres-hq\|postgres-schema-init\)$/\1\/\2/' | sort -u | tr '\n' ' ')" "hq Job/postgres-schema-init hq Pod/test-postgres-hq tier Job/t-tier-schema-init-X "
+
 # B
 got="$(render consumers:all "$TMP/b.err" "${HQ_ON[@]}" "${TIER_ON[@]}")" || { echo "FAIL B: render failed"; cat "$TMP/b.err"; exit 1; }
 n_b="$(printf '%s\n' "$got" | grep -c .)"
@@ -143,6 +178,10 @@ check "B both stores have consumers" "$(printf '%s\n' "$got" | awk '{print $1}' 
 got="$(render postgres "$TMP/b2.err" "${HQ_ON[@]}" "${TIER_ON[@]}")"
 check "B both Postgres StatefulSets: ssl args, hba_file, initContainer, emptyDir, mount" "$(printf '%s\n' "$got" | awk '{$1=""; print}' | sort -u)" " ssl hba init emptydir mount"
 check "B two Postgres StatefulSet kinds seen" "$(printf '%s\n' "$got" | sed 's/-tier-pg-.*/-tier-pg-X/;s/^t-postgres-hq.*/hq/' | awk '{print $1}' | sort -u | tr '\n' ' ')" "hq t-tier-pg-X "
+got="$(render clients "$TMP/b4.err" "${HQ_ON[@]}" "${TIER_ON[@]}")"
+check "B test pod and every wait-postgres verify-full with its own pod's CA mount" "$(printf '%s\n' "$got" | awk '{print $1, $2}' | sort -u)" "hq tls
+tier tls"
+check "B test pod and HQ wait-postgres in the render" "$(printf '%s\n' "$got" | awk '$1=="hq"{print $3, $4}' | sed 's#/t-#/#' | sort | tr '\n' ' ')" "Job/postgres-schema-init wait-postgres Pod/test-postgres-hq psql "
 check "B hba ConfigMaps named" "$(render hba "$TMP/b3.err" "${HQ_ON[@]}" "${TIER_ON[@]}")" "['t-postgres-hq-hba', 't-tier-pg-hba']"
 
 # C
@@ -185,5 +224,8 @@ done
 got="$(render consumers:all "$TMP/g.err" "${HQ_ON[@]}")" || { echo "FAIL G: render failed"; cat "$TMP/g.err"; exit 1; }
 check "G HQ enabled, tiers off: HQ consumers tls, tier consumers plain" "$(printf '%s\n' "$got" | awk '{print $1, $2}' | sort -u)" "hq tls
 tier plain"
+got="$(render clients "$TMP/g2.err" "${HQ_ON[@]}")" || { echo "FAIL G: clients render failed"; cat "$TMP/g2.err"; exit 1; }
+check "G test pod and HQ wait-postgres verified, tier wait-postgres as default" "$(printf '%s\n' "$got" | awk '{print $1, $2}' | sort -u)" "hq tls
+tier none"
 
 exit "$FAIL"

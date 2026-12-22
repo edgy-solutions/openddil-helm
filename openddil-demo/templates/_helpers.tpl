@@ -2810,6 +2810,23 @@ render is unchanged. Takes (dict "root" $root "store" "hq"|"tier").
 {{- end }}
 {{- end }}
 
+{{/*
+Only the TLS part of the libpq environment for one store, for containers that
+set no other PG variables (readiness waits, test pods). Renders PGSSLMODE and
+PGSSLROOTCERT when the store's tls.enabled is true, else nothing. Takes
+(dict "root" $root "store" "hq"|"tier"). Pair with pgCaVolume and pgCaMount.
+*/}}
+{{- define "openddil.pgTlsEnv" -}}
+{{- $hq := eq .store "hq" -}}
+{{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls $hq -}}
+{{- if $t.enabled -}}
+- name: PGSSLMODE
+  value: {{ ternary .root.Values.postgresHq.sslmode .root.Values.tierNode.postgres.sslmode $hq | quote }}
+- name: PGSSLROOTCERT
+  value: {{ printf "/etc/openddil/pg-ca/%s/ca.crt" .store | quote }}
+{{- end }}
+{{- end }}
+
 {{- define "openddil.pgCaMount" -}}
 {{- $t := ternary .root.Values.postgresHq.tls .root.Values.tierNode.postgres.tls (eq .store "hq") -}}
 {{- if $t.enabled -}}
