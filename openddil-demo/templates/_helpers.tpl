@@ -1144,11 +1144,27 @@ home_tiers names an id outside this list.
 {{- toJson $ids -}}
 {{- end }}
 
+{{- /*
+openddil.isTierManaged -- "true" when the id is a configured tier (an entry
+of openddil.tierList) and tierNode.tiers is empty or names it.
+
+AN ID OUTSIDE THE TIER LIST IS NEVER MANAGED. With tierNode.tiers empty this
+used to answer "true" for ANY id, and a region's parent defaults to the root
+node id ("root"), which is no tier and has no broker. effectiveParent then
+took "root" for a managed parent, and every region's uplink dialled
+<release>-redpanda-root, a Service that never renders. Guard 31 in
+scripts/check-chart-render.sh holds every broker address to a rendered
+Service.
+*/ -}}
 {{- define "openddil.isTierManaged" -}}
-{{- if .root.Values.tierNode.enabled -}}
-{{- if empty .root.Values.tierNode.tiers -}}true
-{{- else if has .id .root.Values.tierNode.tiers -}}true
+{{- $id := .id | toString -}}
+{{- $root := .root -}}
+{{- if $root.Values.tierNode.enabled -}}
+{{- $known := false -}}
+{{- range (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- if eq (.id | toString) $id -}}{{- $known = true -}}{{- end -}}
 {{- end -}}
+{{- if and $known (or (empty $root.Values.tierNode.tiers) (has $id $root.Values.tierNode.tiers)) -}}true{{- end -}}
 {{- end -}}
 {{- end }}
 

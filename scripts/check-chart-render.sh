@@ -3271,6 +3271,55 @@ g20_bad "waterUrl with a different hash" "frontend.terrain.waterUrl must carry t
 g20_bad "no tag and no digest" "frontend.terrain.image.tag or frontend.terrain.image.digest" "$(g20_body "    elevationUrl: \"$g20_ok\"" "" "")"
 rm -f "$g20_vals"
 
+# --- guard 31: every broker address names a broker the render has ----------
+# A region's parent defaults to the root node id ("root"), which is no tier.
+# With tierNode.tiers empty, openddil.isTierManaged answered "true" for any
+# id, so effectiveParent took "root" for a managed parent and each region's
+# uplink, and with link control its proxy, dialled t-redpanda-root, a
+# Service that never renders. Nothing failed at render time; the relay would
+# have retried a name that does not resolve. Checked here: every
+# <host>:<port> whose host names a redpanda broker, and every env value that
+# is exactly such a host, must be a Service in the same render. Secrets are
+# skipped and never printed. Hosts carry the release prefix "t-" of render().
+echo
+echo "guard 31: every broker address names a rendered broker Service"
+g31_py='
+import sys, re, yaml
+ADDR = re.compile(r"(?<![\w/.-])(t-[a-z0-9-]*redpanda[a-z0-9-]*)(?:\.[a-z0-9.-]+)?:\d+")
+HOST = re.compile(r"t-[a-z0-9-]*redpanda[a-z0-9-]*")
+svcs, refs = set(), []
+def envs(spec):
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        for e in c.get("env") or []:
+            v = e.get("value")
+            if isinstance(v, str) and HOST.fullmatch(v):
+                yield c.get("name"), e.get("name"), v
+for d in yaml.safe_load_all(sys.stdin):
+    if not d: continue
+    kind, name = d.get("kind"), d["metadata"]["name"]
+    if kind == "Service": svcs.add(name)
+    if kind == "Secret": continue
+    for m in ADDR.finditer(yaml.safe_dump(d)):
+        refs.append((m.group(1), "%s/%s names %s" % (kind, name, m.group(0))))
+    spec = ((d.get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c, e, v in envs(spec):
+        refs.append((v, "%s/%s container %s env %s=%s" % (kind, name, c, e, v)))
+if not refs:
+    print("  FAIL [%s]: the render names no broker address -- this guard proved nothing" % sys.argv[1])
+    sys.exit(1)
+bad = sorted({w for h, w in refs if h not in svcs})
+for w in bad:
+    print("  FAIL [%s]: %s, and the render has no such Service" % (sys.argv[1], w))
+if bad:
+    sys.exit(1)
+print("  ok   [%s]: %d broker address(es), each a rendered Service" % (sys.argv[1], len(refs)))
+'
+render | "$PY" -c "$g31_py" default || fail=1
+render --set tierNode.enabled=true | "$PY" -c "$g31_py" tiernode || fail=1
+render --set tierNode.enabled=true --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-linkcontrol || fail=1
+render --set tierNode.enabled=true --set 'tierNode.tiers={region-east}' | "$PY" -c "$g31_py" tiernode-one-region || fail=1
+render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g31_py" tiernode-cmreports || fail=1
+
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"
 exit "$fail"
