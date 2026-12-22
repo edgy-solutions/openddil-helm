@@ -266,40 +266,6 @@ jobs:
           labels: ${{ steps.src.outputs.labels }}
           # No build-args — the bundle image has none.
 
-      # The pushed digest (this build's, or the existing build's when the
-      # build was skipped); otherwise the image the build step loaded into the
-      # local daemon.
-      - name: Pick SBOM image reference for runtime-bundle
-        id: sbomref
-        env:
-          DIGEST: ${{ steps.build.outputs.digest || steps.exists.outputs.digest }}
-          TAGS: ${{ steps.tags.outputs.tags }}
-        run: |
-          first="${TAGS%%,*}"
-          if [ -n "$DIGEST" ]; then
-            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
-          elif docker image inspect "$first" > /dev/null 2>&1; then
-            echo "image=$first" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
-            exit 1
-          fi
-
-      - name: Generate CycloneDX SBOM for runtime-bundle
-        uses: anchore/sbom-action@v0.24.4
-        with:
-          image: ${{ steps.sbomref.outputs.image }}
-          format: cyclonedx-json
-          output-file: sbom-runtime-bundle.cdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Upload SBOM for runtime-bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: sbom-runtime-bundle.cdx.json
-          path: sbom-runtime-bundle.cdx.json
-
       # The pin, and with `compare_to` the file diff, read back from the
       # pushed image itself rather than from the build context. Files are
       # named by git blob hash, so any one can be held against a repo tree.
@@ -354,6 +320,43 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # After the pin, so a failed scan cannot stop the pin and the file
+      # diff from being printed. A failed scan fails the job; the image is
+      # pushed and pinned by then.
+      # The pushed digest (this build's, or the existing build's when the
+      # build was skipped); otherwise the image the build step loaded into the
+      # local daemon.
+      - name: Pick SBOM image reference for runtime-bundle
+        id: sbomref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest || steps.exists.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%%,*}"
+          if [ -n "$DIGEST" ]; then
+            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+          elif docker image inspect "$first" > /dev/null 2>&1; then
+            echo "image=$first" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
+            exit 1
+          fi
+
+      - name: Generate CycloneDX SBOM for runtime-bundle
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ steps.sbomref.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-runtime-bundle.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for runtime-bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-runtime-bundle.cdx.json
+          path: sbom-runtime-bundle.cdx.json
 
   # ---------------------------------------------------------------------------
   # dis-sim — the DIS PDU generator's image
