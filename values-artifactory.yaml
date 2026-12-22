@@ -101,7 +101,7 @@ global:
 # full new path.
 #
 # Tag pins (chart 0.1.4+): every third-party image is pinned by semver
-# tag in values.yaml (redpanda v26.1.7, redpanda-connect 4.91.0, electric
+# tag in values.yaml (redpanda v26.1.7, relay (Bento) 1.23.0, electric
 # 1.6.2, atlas 0.32.0, etc). The repository overrides below inherit those
 # tags. Optionally opt into digest pinning per service by setting
 # `digest:` to a sha256 string here — the openddil.thirdPartyImage helper
@@ -115,7 +115,7 @@ redpandaHq:
   image:
     repository: <ARTIFACTORY>/redpandadata/redpanda
 
-redpandaConnect:
+relay:
   image:
     repository: <ARTIFACTORY>/warpstreamlabs/bento
 

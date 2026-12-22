@@ -148,7 +148,7 @@ Usage: include "openddil.resetRunnerImage" $   (the root context)
 {{/*
 Bundle-image initContainer. Copies subtrees out of the runtime-bundle
 image into a shared emptyDir, with explicit src→dst path mapping so
-hardcoded paths in connect yaml (/proto, /ontology) can be honored via
+hardcoded paths in the relay yaml (/proto, /ontology) can be honored via
 subPath mounts in the main container.
 
 Usage:
@@ -573,7 +573,7 @@ Usage: {{- if include "openddil.linkControlEnabled" . }}
 openddil.toxiproxyConfigJson -- toxiproxy.json's content, as content.
 
 EXTRACTED SO THE CHECKSUM CAN HASH THE THING ITSELF, same reasoning as
-openddil.edgeBridgeConnectYaml: toxiproxy reads -config only at process
+openddil.edgeBridgeRelayYaml: toxiproxy reads -config only at process
 start (see infrastructure.yaml's own comment on the container args), so a
 link-set change with no pod roll leaves new config on disk and the OLD set
 of proxies in the running process. Both the ConfigMap and the Deployment's
@@ -1243,7 +1243,7 @@ Usage: {{ include "openddil.validateEdgeAttachment" . }}
 openddil.edgeBridgeTopics / openddil.tierUplinkTopics — the relay's topic
 list, as a comma-separated string, from ONE definition.
 
-WHY THESE EXIST. The bridge's topics were written out in the connect YAML,
+WHY THESE EXIST. The bridge's topics were written out in the relay YAML,
 and the buffer monitor's BRIDGE_TOPICS was a separate hand-list that the
 chart never even set — so it kept the code default
 "raw-sensor-stream,tactical-events" while the bridge had moved on.
@@ -1367,12 +1367,12 @@ unconditionally from hub.yaml.
 {{- end }}
 
 {{/*
-openddil.edgeBridgeConnectYaml — the edge->parent bridge config, as content.
+openddil.edgeBridgeRelayYaml — the edge->parent bridge config, as content.
 
 EXTRACTED SO THE CHECKSUM CAN HASH THE THING ITSELF.
 
 The bridge Deployment carries a checksum annotation whose stated purpose is
-"a config change that does not reach the process is not a change" -- Connect
+"a config change that does not reach the process is not a change" -- Bento
 reads its file once at startup and never re-reads it, so a ConfigMap edit
 with no pod roll leaves NEW CONFIG ON DISK AND OLD CONFIG IN THE PROCESS.
 
@@ -1389,7 +1389,7 @@ document is the input. This template exists so both the ConfigMap and the
 checksum consume the same rendered text, which makes the next field anyone
 adds covered automatically rather than covered if they remember.
 
-Usage: include "openddil.edgeBridgeConnectYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker)
+Usage: include "openddil.edgeBridgeRelayYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker)
 */}}
 {{/*
 =============================================================================
@@ -1433,7 +1433,7 @@ topics on each tier broker and reports any null key on a keyed topic as a
 finding — so the next relay added to this chart cannot quietly lack what
 these four now have.
 */}}
-{{- define "openddil.edgeBridgeConnectYaml" -}}
+{{- define "openddil.edgeBridgeRelayYaml" -}}
 {{- $edge := .edge -}}
 {{- $root := .root -}}
 {{- $edgeBroker := .edgeBroker -}}
@@ -1494,7 +1494,7 @@ output:
 openddil.hubRestateConfigToml -- the ROOT Restate server's Kafka cluster set, as content.
 
 HASHED BY THE DEPLOYMENT THAT MOUNTS IT. Extracted for the reason recorded
-on openddil.edgeBridgeConnectYaml: a checksum annotation that hashes a
+on openddil.edgeBridgeRelayYaml: a checksum annotation that hashes a
 HAND-LISTED TUPLE of the values feeding a generated document will miss the
 first change to anything outside the tuple. The bridge annotation hashed
 edge id + broker + tier-managed flag while the retarget changed the OUTPUT
@@ -1542,7 +1542,7 @@ brokers = ["{{ printf "%s-redpanda-hq%s:%d" .Release.Name (include "openddil.svc
 openddil.tierRestateToml -- a tier Restate server's own-broker-only cluster set, as content.
 
 HASHED BY THE DEPLOYMENT THAT MOUNTS IT. Extracted for the reason recorded
-on openddil.edgeBridgeConnectYaml: a checksum annotation that hashes a
+on openddil.edgeBridgeRelayYaml: a checksum annotation that hashes a
 HAND-LISTED TUPLE of the values feeding a generated document will miss the
 first change to anything outside the tuple. The bridge annotation hashed
 edge id + broker + tier-managed flag while the retarget changed the OUTPUT
@@ -1577,10 +1577,10 @@ brokers = ["{{ $broker }}"]
 
 
 {{/*
-openddil.tierUplinkConnectYaml -- the intermediate tier -> parent uplink config, as content.
+openddil.tierUplinkRelayYaml -- the intermediate tier -> parent uplink config, as content.
 
 HASHED BY THE DEPLOYMENT THAT MOUNTS IT. Extracted for the reason recorded
-on openddil.edgeBridgeConnectYaml: a checksum annotation that hashes a
+on openddil.edgeBridgeRelayYaml: a checksum annotation that hashes a
 HAND-LISTED TUPLE of the values feeding a generated document will miss the
 first change to anything outside the tuple. The bridge annotation hashed
 edge id + broker + tier-managed flag while the retarget changed the OUTPUT
@@ -1597,7 +1597,7 @@ The document is the input. Both the ConfigMap and the checksum consume this
 template, so the next field anyone adds is covered automatically rather than
 covered if they remember.
 */}}
-{{- define "openddil.tierUplinkConnectYaml" -}}
+{{- define "openddil.tierUplinkRelayYaml" -}}
 {{- $tier := .tier -}}
 {{- $root := .root -}}
 {{- $broker := .broker -}}
@@ -1811,7 +1811,7 @@ Usage: include "openddil.tierProjectorGroupIds" (dict "tier" $tier "root" $root)
 openddil.tierProjectorConfig -- a tier projector's mapping set, as content.
 
 HASHED BY THE DEPLOYMENT THAT MOUNTS IT, for the reason recorded on
-openddil.edgeBridgeConnectYaml and openddil.tierRestateToml: a checksum over a
+openddil.edgeBridgeRelayYaml and openddil.tierRestateToml: a checksum over a
 hand-listed tuple of values misses the first change to anything outside the
 tuple, and a config with NO checksum at all misses every change.
 
@@ -2853,7 +2853,7 @@ hook probes are not the same set.
 {{- $o = append $o (include "openddil.thirdPartyImage" $v.edgeHqBridge.image) -}}
 {{- end -}}
 {{- if or $v.edges $v.cmReports.enabled -}}
-{{- $o = append $o (include "openddil.thirdPartyImage" $v.redpandaConnect.image) -}}
+{{- $o = append $o (include "openddil.thirdPartyImage" $v.relay.image) -}}
 {{- end -}}
 {{- if $v.regions -}}
 {{- $o = append $o (include "openddil.image" (dict "name" $v.faustRegional.image.name "tag" $v.faustRegional.image.tag "digest" $v.faustRegional.image.digest "root" $root)) -}}
@@ -3056,7 +3056,7 @@ routes. Takes (dict "root" $root "url" <intake URL or ""> "edges" <csv>
 {{- end }}
 
 {{/*
-openddil.declarationIntake -- one declaration-intake (ADR-0050 s2): a connect
+openddil.declarationIntake -- one declaration-intake (ADR-0050 s2): a relay
 Deployment taking the PEP's POST on 4198 and producing to asset-declarations
 on its tier's broker, its Service, and a NetworkPolicy admitting only that
 tier's PEP. A transport, not a gate. Takes (dict "root" $root "name" <suffix
@@ -3085,7 +3085,7 @@ spec:
         {{- include "openddil.podLabels" $root | nindent 8 }}
         {{- include "openddil.selectorLabels" (dict "component" .component "root" $root) | nindent 8 }}
 {{- $bundlePaths := (list
-            (dict "src" "demo/declaration-intake.yaml" "dst" "connect.yaml")
+            (dict "src" "demo/declaration-intake.yaml" "dst" "relay.yaml")
           ) }}
       annotations:
         # declaration-intake.yaml ships as a static bundle file the init
@@ -3100,10 +3100,10 @@ spec:
       initContainers:
         {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" $root) | nindent 8 }}
       containers:
-        - name: connect
-          image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
-          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.redpandaConnect.image.pullPolicy "root" $root) }}
-          args: ["--chilled", "run", "/connect.yaml"]
+        - name: relay
+          image: "{{ include "openddil.thirdPartyImage" $root.Values.relay.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.relay.image.pullPolicy "root" $root) }}
+          args: ["--chilled", "run", "/relay.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ .broker | quote }}
@@ -3112,10 +3112,10 @@ spec:
               containerPort: 4198
           volumeMounts:
             - name: bundle-shared
-              mountPath: /connect.yaml
-              subPath: connect.yaml
+              mountPath: /relay.yaml
+              subPath: relay.yaml
           resources:
-            {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
+            {{- toYaml $root.Values.relay.resources | nindent 12 }}
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -3501,7 +3501,7 @@ and the maps draw nothing without a word.
 Relay destination gate: the shell that wraps the two CROSS-TIER relays (the
 edge-hq-bridge `bridge` container and the tier-uplink `uplink` container).
 
-THE FAULT. Connect's legacy `kafka` output dials its brokers at init and EXITS
+THE FAULT. Bento's legacy `kafka` output dials its brokers at init and EXITS
 if it cannot ("failed to init output ... client has run out of available
 brokers to talk to: connection refused"). Under a sever the relay therefore
 exits, the kubelet restarts it on a 10, 20, 40, 80, 160, then 300 s back-off,

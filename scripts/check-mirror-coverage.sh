@@ -52,7 +52,7 @@
 # the right image at the right registry still has to be allowed through.
 #
 # Pass 4 reads k8s manifests only. `docker-compose.customer.yml` in that repo
-# names two more images (a connect and a rabbitmq) and they are deliberately
+# names two more images (a Bento relay and a rabbitmq) and they are deliberately
 # out of scope: this inventory is what a site copies to run the CHART, and
 # that compose file is a different deployment whose registry story is the
 # customer's. Stated so the gap is a decision rather than an oversight.

@@ -12,7 +12,7 @@
 #   F6 stub adapter enabled with no simSourceConfigMap
 # Positive renders:
 #   P0 default render carries none of it
-#   P1 loop.json, env, per-edge Connect metrics Service, NetworkPolicy rule,
+#   P1 loop.json, env, per-edge Bento metrics Service, NetworkPolicy rule,
 #      Role rule scoped by resourceNames
 #   P2 the record ConfigMap has metadata only -- no `data` field
 #   P3 the stub adapter: Deployment + Service, env, no role label, and the
@@ -105,15 +105,15 @@ env = {e["name"]: e.get("value") for e in dep["spec"]["template"]["spec"]["conta
 check(env.get("EXERCISE_LOOP_FILE") == "/etc/exercise/loop.json", "P1 EXERCISE_LOOP_FILE")
 check(env.get("EXERCISE_LOOP_RECORD_CM") == "t-exercise-loop-record", "P1 EXERCISE_LOOP_RECORD_CM")
 srcs = [s for s in (env.get("EXERCISE_INFLIGHT_SOURCES") or "").split(",") if s]
-check(len(srcs) >= 1 and all(s.endswith(":4196/metrics") and "-redpanda-connect-" in s and "-metrics" in s for s in srcs),
-      "P1 EXERCISE_INFLIGHT_SOURCES names the Connect metrics Services on :4196 (%d)" % len(srcs))
+check(len(srcs) >= 1 and all(s.endswith(":4196/metrics") and "-relay-" in s and "-metrics" in s for s in srcs),
+      "P1 EXERCISE_INFLIGHT_SOURCES names the Bento metrics Services on :4196 (%d)" % len(srcs))
 svcs = [d for d in docs if d.get("kind") == "Service"
-        and "-redpanda-connect-" in d["metadata"]["name"] and d["metadata"]["name"].endswith("-metrics")]
+        and "-relay-" in d["metadata"]["name"] and d["metadata"]["name"].endswith("-metrics")]
 check(len(svcs) >= 1 and len(svcs) == len(srcs) and all(s["spec"].get("clusterIP") == "None" and s["spec"]["ports"][0]["port"] == 4196 for s in svcs),
-      "P1 one headless metrics Service per edge Connect on 4196")
+      "P1 one headless metrics Service per edge Bento on 4196")
 np = get("NetworkPolicy", "t-exercise-control-only")
 ports = [p.get("port") for r in np["spec"]["egress"] for p in r.get("ports", [])]
-check(4196 in ports, "P1 NetworkPolicy egress allows the Connect metrics port")
+check(4196 in ports, "P1 NetworkPolicy egress allows the Bento metrics port")
 role = get("Role", "t-exercise-control")
 rule = [r for r in role["rules"] if r.get("resources") == ["configmaps"]]
 check(len(rule) == 1 and rule[0].get("resourceNames") == ["t-exercise-loop-record"]

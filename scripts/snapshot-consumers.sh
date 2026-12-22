@@ -40,7 +40,7 @@ mkdir -p "$DIR"
 brokers() {
   kubectl -n "$NS" get pods -o name 2>/dev/null \
     | sed -n 's|^pod/\(.*redpanda[^/]*\)$|\1|p' \
-    | grep -vE 'connect|topic-init' | sort -u
+    | grep -vE 'relay|topic-init' | sort -u
 }
 
 snapshot() {

@@ -93,7 +93,7 @@ COPY openddil-demo/policy                        /bundle/demo/policy/
 COPY openddil-demo/gateway                       /bundle/demo/gateway/
 COPY openddil-demo/exercise                      /bundle/demo/exercise/
 
-# REMOVED (GD-09): redpanda-connect-edge-01/02/03.yaml and restate-config.toml.
+# REMOVED (GD-09): the per-edge relay config files and restate-config.toml.
 #
 # The chart now GENERATES the per-edge bridge configs and the root Restate
 # cluster list from .Values.edges (0.1.40), so these copies were shipped and
@@ -108,7 +108,7 @@ COPY openddil-demo/exercise                      /bundle/demo/exercise/
 # true of the bundle path and false of the repo path.
 #
 # STILL SHIPPED BUT ALSO UNREAD by the chart, found while verifying and left
-# alone pending a decision: redpanda-connect.yaml and toxiproxy.json. The
+# alone pending a decision: the standalone relay config and toxiproxy.json. The
 # chart renders its own toxiproxy ConfigMap (infrastructure.yaml), so
 # toxiproxy.json looks like the same class of leftover — but both are
 # compose-era inputs and removing them was not in tonight's box.

@@ -591,7 +591,7 @@ $SrcShortNameToValuesPaths = @{
     'simulator'                = @()
     # Third-party (use openddil.thirdPartyImage helper, accepts .digest)
     'redpanda'                 = @('redpandaEdge.image.digest', 'redpandaHq.image.digest')
-    'bento'                    = @('redpandaConnect.image.digest', 'edgeHqBridge.image.digest')
+    'bento'                    = @('relay.image.digest', 'edgeHqBridge.image.digest')
     'electric'                 = @('electric.image.digest')
     'postgres'                 = @('postgresHq.image.digest', 'tierNode.postgres.image.digest')
     'restate'                  = @('restate.image.digest')

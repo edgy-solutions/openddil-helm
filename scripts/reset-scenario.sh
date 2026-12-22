@@ -435,7 +435,7 @@ skip_warning() {
 
 # ---------------------------------------------------------------------------
 # Discovery — every target is FOUND, never hardcoded, exactly as
-# check-advancing.sh discovers its Connect pods by name-pattern rather than
+# check-advancing.sh discovers its Bento pods by name-pattern rather than
 # by listing edges. A hardcoded instance list goes stale the day a tier is
 # added (or, per the PREDICTION doc, is asymmetric on purpose: edge-03 has a
 # broker and a projector but NO tier Postgres/Restate/Electric stack — a
@@ -482,7 +482,7 @@ discover_restate_runtimes() {
 
 mapfile -t POSTGRES_PODS < <(discover pods "^${RELEASE}-(postgres-hq|tier-pg-)")
 mapfile -t RESTATE_PODS  < <(discover_restate_runtimes)
-mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-" | grep -v -- '-connect-' || true)
+mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-" | grep -v -- '-relay-' || true)
 # F-1020-6d: only a Running pod that is not terminating is an Electric pod for
 # this reset. A Completed, Evicted or Terminating pod never serves a shape and
 # would fail the handle verify on its own.
@@ -925,7 +925,7 @@ restate_subscriptions() {
 # nothing directly, so quiescing them was never correct; see the removed
 # STATE_CONSUMER_DEPLOYS comment above discover_restate_runtimes() for the
 # full accounting of what changed and why.
-FLOOR_FAMILY_REGEX="^${RELEASE}-(projector-|tier-projector-|faust-|edge-hq-bridge-|tier-uplink-|asset-registry-service|redpanda-connect-|faust-regional-)"
+FLOOR_FAMILY_REGEX="^${RELEASE}-(projector-|tier-projector-|faust-|edge-hq-bridge-|tier-uplink-|asset-registry-service|relay-|faust-regional-)"
 
 # derive_quiesce_set "pod|topic" ... -> sorted, unique Kind/Name lines on
 # stdout; a provenance line (source, then the workload) per entry on
@@ -4341,7 +4341,7 @@ phase10_subscription_liveness() {
 #
 #   verify_stores (incl. audit_log UNCHANGED)
 #       VALID. Every store table's only writer is a Kafka/Restate consumer
-#       (the projector family — projector-/tier-projector-/redpanda-connect-
+#       (the projector family — projector-/tier-projector-/relay-
 #       /etc., restored at the end of phase 4 and running throughout phases
 #       5-7), and none of those consumers has anything left to consume:
 #       input topics were trimmed empty in phase 4, Restate state

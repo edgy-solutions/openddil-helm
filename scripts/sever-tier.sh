@@ -147,7 +147,7 @@ RESTART_RELAY="${RESTART_RELAY:-0}"
 # `on` already restarts the site so open flows re-establish under the policy.
 # `off` had no counterpart, and the asymmetry has a measurable cost.
 #
-# The relay cannot buffer: redpanda-connect EXITS at startup when it cannot
+# The relay cannot buffer: the relay EXITS at startup when it cannot
 # initialise its Kafka output, so a severed relay crash-loops rather than
 # waiting. Kubernetes backs that off 10 -> 20 -> 40 -> 80 -> 160 -> 300s and
 # CAPS AT 300s, and a container in backoff does not retry when the network
@@ -174,7 +174,7 @@ RESTART_RELAY="${RESTART_RELAY:-0}"
 # UPDATE (relayGate). With relayGate.enabled (the chart default) the relay no
 # longer exits at startup under a cut: its container waits in a destination
 # gate (nc -z against the parent, templates/_helpers.tpl
-# openddil.relayGateScript) and execs Connect within pollSeconds of the heal,
+# openddil.relayGateScript) and execs Bento within pollSeconds of the heal,
 # so no back-off accrues and the figure above stops being a property of the
 # clock. This flag is then redundant, and is kept for relayGate.enabled=false,
 # where the history above still describes the behaviour. The 2026-09-19
@@ -340,7 +340,7 @@ done < <(
         # two modes would have rendered differently -- a leaf pretending to
         # have dependants.
         [ "$child" = "$TIER" ] && continue
-        if kubectl get cm -n "$NS" "openddil-edge-hq-bridge-config-$child"              -o "jsonpath={.data.connect\.yaml}" 2>/dev/null              | grep -q -- "-redpanda-${TIER}:"; then
+        if kubectl get cm -n "$NS" "openddil-edge-hq-bridge-config-$child"              -o "jsonpath={.data.relay\.yaml}" 2>/dev/null              | grep -q -- "-redpanda-${TIER}:"; then
           echo "edge-hq-bridge-$child"
         fi
       done

@@ -163,8 +163,8 @@ kubectl() {
         container="$(_compose_container_for "$b")"
         [ -z "$container" ] && continue
         src="${_COMPOSE_BRIDGE_SRC[$b]}"
-        # The bridge containers are Redpanda Connect, configured from a
-        # mounted YAML (redpanda-connect-edge-0N.yaml), not DEST_HOST/
+        # The bridge containers are Bento relays, configured from a
+        # mounted YAML (one per-edge file), not DEST_HOST/
         # DEST_PORT env vars -- those are the chart's own env names for its
         # own bridge Deployment, which compose does not run. We already
         # know which broker each compose bridge reads from (the table
@@ -309,7 +309,7 @@ kubectl() {
 #    SYNTHESIZED from a fixed 3-row table (the three compose
 #    edge-hq-bridge-0N services, each hardcoded to source from its
 #    matching edge broker and land on hq), not read from any compose
-#    data -- the real edge-hq-bridge containers are Redpanda Connect
+#    data -- the real edge-hq-bridge containers are Bento relays
 #    processes configured from a mounted YAML file, not DEST_HOST/
 #    DEST_PORT env vars, and carry no consumer-groups annotation to read a
 #    source broker-id from either. If openddil-demo's bridge topology ever

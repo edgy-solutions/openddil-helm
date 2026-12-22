@@ -507,7 +507,7 @@ spec:
 # cm-intake — the one CM event log, at the hub
 # ===========================================================================
 # Structural twin of tier-cm-intake-{{ "{{ $tier.id }}" }} (tier-node.yaml):
-# same connect image, same bundleInit-for-/proto pattern, broker resolved via
+# same Bento image, same bundleInit-for-/proto pattern, broker resolved via
 # $hqBroker instead of a tier's $broker since this one lives beside the hub's
 # own cm-service rather than inside a managed tier's block. Named plainly
 # "cm-intake" (no tier suffix), matching how hub's own pep/cm-service are
@@ -536,7 +536,7 @@ spec:
         {{- include "openddil.selectorLabels" (dict "component" "cm-intake" "root" .) | nindent 8 }}
 {{- $bundlePaths := (list
             (dict "src" "contracts/proto"          "dst" "proto")
-            (dict "src" "demo/cm-intake.yaml"       "dst" "connect.yaml")
+            (dict "src" "demo/cm-intake.yaml"       "dst" "relay.yaml")
           ) }}
       annotations:
         # Same staleness hazard, same fix, as tier-cm-intake-{{ "{{ $tier.id }}" }}'s
@@ -551,10 +551,10 @@ spec:
       initContainers:
         {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" .) | nindent 8 }}
       containers:
-        - name: connect
-          image: "{{ include "openddil.thirdPartyImage" .Values.redpandaConnect.image }}"
-          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.redpandaConnect.image.pullPolicy "root" .) }}
-          args: ["--chilled", "run", "/connect.yaml"]
+        - name: relay
+          image: "{{ include "openddil.thirdPartyImage" .Values.relay.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.relay.image.pullPolicy "root" .) }}
+          args: ["--chilled", "run", "/relay.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ $hqBroker | quote }}
@@ -566,10 +566,10 @@ spec:
               mountPath: /proto
               subPath: proto
             - name: bundle-shared
-              mountPath: /connect.yaml
-              subPath: connect.yaml
+              mountPath: /relay.yaml
+              subPath: relay.yaml
           resources:
-            {{- toYaml .Values.redpandaConnect.resources | nindent 12 }}
+            {{- toYaml .Values.relay.resources | nindent 12 }}
       volumes:
         - name: bundle-shared
           emptyDir: {}

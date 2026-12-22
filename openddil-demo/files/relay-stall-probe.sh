@@ -6,7 +6,7 @@
 #
 # WHY AN EXEC PROBE AND NOT A SIDECAR. The Python services hold their own
 # progress state in memory, so their detector lives in-process. A relay is a
-# third-party binary with no hook — but the Connect image HAS a shell, wget
+# third-party binary with no hook — but the Bento image HAS a shell, wget
 # and awk (checked, 2026-09-09), so the state can live in a file beside it in
 # the same container. A sidecar was the fallback for a distroless image and is
 # not needed: it would add a component that can itself be wrong, which is the
@@ -59,7 +59,7 @@ DEST_PORT="${DEST_PORT:-9092}"
 
 now="$(date +%s)"
 
-# Connect emits one series per component path. A relay with a broker input or a
+# Bento emits one series per component path. A relay with a broker input or a
 # switch output therefore has several input_received / output_sent lines, one
 # per child. Summing is the meaning this probe needs: "any input advanced" and
 # "any confirmed output advanced". Keeping one line would silently read one

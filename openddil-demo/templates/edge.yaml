@@ -3,7 +3,7 @@
    of each below per edge:
      * sensor-ingest (DIS UDP ingestion, NodePort UDP service for external
        simulator access)
-     * redpanda-connect (DIS Bronze → Silver mapper, ontology+proto-aware)
+     * relay (Bento) (DIS Bronze → Silver mapper, ontology+proto-aware)
      * faust-edge (per-asset processing, prognostics)
      * edge-hq-bridge (Kafka MirrorMaker analogue: edge cluster → its parent
        cluster, through its own severable proxy when linkControl.enabled)
@@ -197,19 +197,19 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- /* redpandaConnect.entityKinds (values.yaml) -- the asset and track kind
+{{- /* relay.entityKinds (values.yaml) -- the asset and track kind
    sets must each be integer 0-255 tokens and must not intersect, or one kind
    would be both a fleet asset and an in-flight track. */ -}}
-{{- $assetKinds := splitList "," (toString $root.Values.redpandaConnect.entityKinds.asset | replace " " "") }}
-{{- $trackKinds := splitList "," (toString $root.Values.redpandaConnect.entityKinds.track | replace " " "") }}
+{{- $assetKinds := splitList "," (toString $root.Values.relay.entityKinds.asset | replace " " "") }}
+{{- $trackKinds := splitList "," (toString $root.Values.relay.entityKinds.track | replace " " "") }}
 {{- range (concat $assetKinds $trackKinds) }}
 {{- if or (not (regexMatch "^[0-9]{1,3}$" .)) (gt (int .) 255) }}
-{{- fail (printf "redpandaConnect.entityKinds: token %q is not an integer 0-255" .) }}
+{{- fail (printf "relay.entityKinds: token %q is not an integer 0-255" .) }}
 {{- end }}
 {{- end }}
 {{- range $assetKinds }}
 {{- if has . $trackKinds }}
-{{- fail (printf "redpandaConnect.entityKinds: kind %s is in both asset and track -- the two sets must not intersect" .) }}
+{{- fail (printf "relay.entityKinds: kind %s is in both asset and track -- the two sets must not intersect" .) }}
 {{- end }}
 {{- end }}
 {{- range .Values.edges }}
@@ -219,7 +219,7 @@
 {{- /* This edge's DIS Event Report path is on only when cmReports.eventReport
    is configured AND this edge is also a tierNode tier -- tier-cm-intake-
    {{ $edge.id }} (tier-node.yaml) is the only cm-intake this chart ever
-   renders that this edge's redpanda-connect could reach. See cmReports
+   renders that this edge's relay could reach. See cmReports
    .eventReport's values.yaml comment. */ -}}
 {{- $eventReportOn := and $root.Values.cmReports.enabled $root.Values.cmReports.eventReport.eventType $root.Values.tierNode.enabled (or (not $root.Values.tierNode.tiers) (has $edge.id $root.Values.tierNode.tiers)) }}
 {{- /* sensor-ingest's own output topic -- one variable, read by both the
@@ -466,15 +466,15 @@ spec:
       targetPort: http
 ---
 # ===========================================================================
-# redpanda-connect-{{ $edge.id }} — DIS Bronze → Silver mapper
+# relay-{{ $edge.id }} — DIS Bronze → Silver mapper
 # ===========================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $root.Release.Name }}-redpanda-connect-{{ $edge.id }}
+  name: {{ $root.Release.Name }}-relay-{{ $edge.id }}
   labels:
     {{- include "openddil.labels" $root | nindent 4 }}
-    {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-connect-%s" $edge.id) "root" $root) | nindent 4 }}
+    {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" $edge.id) "root" $root) | nindent 4 }}
   annotations:
     # openddil.io/consumer-groups (SPEC-consumer-declarations.md Part A) --
     # declares (broker-id/group-id) pairs this WORKLOAD owns, on the
@@ -485,7 +485,7 @@ metadata:
     # silently skipped by a reset.
     #
     # "connect-dis-mapper" is a CODE DEFAULT baked into the DIS Bronze->Silver
-    # mapper's connect.yaml (demo/openddil-base-connect.yaml in the runtime
+    # mapper's relay.yaml (demo/openddil-base-connect.yaml in the runtime
     # bundle), not a value this chart sets -- identical across edges since
     # only the broker differs per pod.
     openddil.io/consumer-groups: {{ printf "%s/connect-dis-mapper" $edge.id | quote }}
@@ -493,8 +493,8 @@ metadata:
     # mapper reads ingress-dis-raw (sensor-ingest's own output, above) on
     # this edge's broker and writes the mapped record back to the SAME
     # broker. "raw-sensor-stream" is, like connect-dis-mapper above, a CODE
-    # DEFAULT baked into the same connect.yaml, not a value this chart sets.
-    # The same connect.yaml also routes effector PDUs to effector-events,
+    # DEFAULT baked into the same relay.yaml, not a value this chart sets.
+    # The same relay.yaml also routes effector PDUs to effector-events,
     # in-flight munition entities to munition-tracks, and unparseable records
     # to ingress-dlq on this broker.
     openddil.io/produces-topics: {{ printf "%s/raw-sensor-stream %s/effector-events %s/munition-tracks %s/ingress-dlq" $edge.id $edge.id $edge.id $edge.id | quote }}
@@ -502,7 +502,7 @@ spec:
   replicas: 1
   selector:
     matchLabels:
-      {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-connect-%s" $edge.id) "root" $root) | nindent 6 }}
+      {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" $edge.id) "root" $root) | nindent 6 }}
   template:
     metadata:
       {{- with (include "openddil.ontologyDeploymentAnnotation" $root) }}
@@ -511,40 +511,40 @@ spec:
       {{- end }}
       labels:
         {{- include "openddil.podLabels" $root | nindent 8 }}
-        {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-connect-%s" $edge.id) "root" $root) | nindent 8 }}
+        {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" $edge.id) "root" $root) | nindent 8 }}
     spec:
       {{- with $root.Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
-        # Connect yaml hardcodes /proto and /ontology. /proto must hold the
-        # .proto SOURCE files — the connect `protobuf` processor parses them
+        # Bento yaml hardcodes /proto and /ontology. /proto must hold the
+        # .proto SOURCE files — the Bento `protobuf` processor parses them
         # at runtime to resolve message types like
         # openddil.telemetry.v1.EntityTelemetryEvent. It is NOT the generated
         # gen/python bindings (those are for the Python services). /ontology
         # is the sim-dis-mapping.yaml ontology file. Init container also
-        # delivers the base connect.yaml and the dynamic mappings.
+        # delivers the base relay.yaml and the dynamic mappings.
         {{- include "openddil.bundleInit" (dict "pin" true "paths" (list
             (dict "src" "contracts/proto"      "dst" "proto")
             (dict "src" "contracts/ontology"   "dst" "ontology")
             (dict "src" "demo/ontology"       "dst" "ontology" "overlay" true)
-            (dict "src" "demo/openddil-base-connect.yaml" "dst" "connect.yaml")
+            (dict "src" "demo/openddil-base-connect.yaml" "dst" "relay.yaml")
             (dict "src" "demo/dynamic-mappings" "dst" "mappings")
           ) "root" $root) | nindent 8 }}
       containers:
-        - name: connect
-          image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
-          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.redpandaConnect.image.pullPolicy "root" $root) }}
-          args: ["--chilled", "run", "-r", "/mappings/*.yaml", "/connect.yaml"]
+        - name: relay
+          image: "{{ include "openddil.thirdPartyImage" $root.Values.relay.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.relay.image.pullPolicy "root" $root) }}
+          args: ["--chilled", "run", "-r", "/mappings/*.yaml", "/relay.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ $edgeBroker | quote }}
-            # DIS entity kinds per ingress path (redpandaConnect.entityKinds).
+            # DIS entity kinds per ingress path (relay.entityKinds).
             - name: DIS_ADMITTED_ENTITY_KINDS
-              value: {{ $root.Values.redpandaConnect.entityKinds.asset | quote }}
+              value: {{ $root.Values.relay.entityKinds.asset | quote }}
             - name: DIS_TRACK_ENTITY_KINDS
-              value: {{ $root.Values.redpandaConnect.entityKinds.track | quote }}
+              value: {{ $root.Values.relay.entityKinds.track | quote }}
             # --- declared-label lookup (ADR-0050 s3; dynamic-mappings/
             # declared-label.yaml). The mapper reads the store its edge's
             # declarations land in: the edge's own tier store when the edge is
@@ -584,10 +584,10 @@ spec:
             {{- end }}
             {{- if $root.Values.relayStallProbe.enabled }}
             # Two-term stall probe: no DEST_HOST, because the destination is
-            # this edge's own broker. The mapper's Connect HTTP server is not
+            # this edge's own broker. The mapper's Bento HTTP server is not
             # on the probe's default port, so name it here.
             - name: METRICS_URL
-              value: {{ printf "http://localhost:%v/metrics" $root.Values.redpandaConnect.httpPort | quote }}
+              value: {{ printf "http://localhost:%v/metrics" $root.Values.relay.httpPort | quote }}
             {{- end }}
           {{- if $root.Values.relayStallProbe.enabled }}
           # STALL -> LIVENESS, two-term (see files/relay-stall-probe.sh).
@@ -605,7 +605,7 @@ spec:
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ $root.Values.redpandaConnect.httpPort }}
+              containerPort: {{ $root.Values.relay.httpPort }}
           volumeMounts:
             - name: bundle-shared
               mountPath: /proto
@@ -614,8 +614,8 @@ spec:
               mountPath: /ontology
               subPath: ontology
             - name: bundle-shared
-              mountPath: /connect.yaml
-              subPath: connect.yaml
+              mountPath: /relay.yaml
+              subPath: relay.yaml
             - name: bundle-shared
               mountPath: /mappings
               subPath: mappings
@@ -624,7 +624,7 @@ spec:
               mountPath: /probe
             {{- end }}
           resources:
-            {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
+            {{- toYaml $root.Values.relay.resources | nindent 12 }}
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -774,11 +774,11 @@ spec:
 # ROOT-TIER CONVERGENCE ON TIER-NODE MECHANICS (GD-09, ADR-0033).
 #
 # This config used to be a baked per-edge file in the runtime-bundle image
-# (demo/redpanda-connect-edge-NN.yaml), which made edge identity a property of
+# (one demo/ file per edge), which made edge identity a property of
 # a SHIPPED ARTIFACT rather than of declared topology — the direct opposite of
 # ADR-0033's "tier names are deployment configuration". An overlay naming its
 # edges anything but edge-01/02/03 got:
-#   cp: can't stat '/bundle/demo/redpanda-connect-<edge>.yaml'
+#   cp: can't stat '/bundle/demo/<per-edge file>.yaml'
 #
 # The tier node already proved the conformant mechanism: its restate.toml is
 # chart-generated from values because Restate 1.6.x has no runtime /clusters
@@ -818,8 +818,8 @@ metadata:
   labels:
     {{- include "openddil.labels" $root | nindent 4 }}
 data:
-  connect.yaml: |
-{{- include "openddil.edgeBridgeConnectYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | nindent 4 }}
+  relay.yaml: |
+{{- include "openddil.edgeBridgeRelayYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | nindent 4 }}
 ---
 # ===========================================================================
 # edge-hq-bridge-{{ $edge.id }} — edge cluster → its parent cluster
@@ -833,10 +833,10 @@ metadata:
     {{- include "openddil.labels" $root | nindent 4 }}
     {{- include "openddil.selectorLabels" (dict "component" (printf "edge-hq-bridge-%s" $edge.id) "root" $root) | nindent 4 }}
   annotations:
-    # Group PARSED from the generated connect.yaml (openddil.edgeBridgeConnectYaml
+    # Group PARSED from the generated relay.yaml (openddil.edgeBridgeRelayYaml
     # in _helpers.tpl), not re-typed -- so this can never disagree with what
     # the bridge actually commits under.
-    openddil.io/consumer-groups: {{ printf "%s/%s" $edge.id (include "openddil.edgeBridgeConnectYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | fromYaml).input.kafka.consumer_group | quote }}
+    openddil.io/consumer-groups: {{ printf "%s/%s" $edge.id (include "openddil.edgeBridgeRelayYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | fromYaml).input.kafka.consumer_group | quote }}
     # No openddil.io/produces-topics here:
     # a bridge forwards records between two clusters, it does not originate
     # them, so it has no local "writer" identity for the census to quiesce.
@@ -865,9 +865,9 @@ spec:
         # only the OUTPUT address, produced an identical hash. The pod template
         # was unchanged, nothing rolled, and the bridges published to the old
         # target for two days while the ConfigMap on disk said otherwise.
-        # Connect reads its file once at startup, so that is not a stale
+        # Bento reads its file once at startup, so that is not a stale
         # annotation, it is a stale PROCESS.
-        checksum/connect-config: {{ include "openddil.edgeBridgeConnectYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | sha256sum }}
+        checksum/relay-config: {{ include "openddil.edgeBridgeRelayYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | sha256sum }}
       labels:
         {{- include "openddil.podLabels" $root | nindent 8 }}
         {{- include "openddil.selectorLabels" (dict "component" (printf "edge-hq-bridge-%s" $edge.id) "root" $root) | nindent 8 }}
@@ -888,7 +888,7 @@ spec:
               {{- include "openddil.relayGateScript" $root | nindent 14 }}
             - relay-gate
           {{- end }}
-          args: ["--chilled", "run", "/connect.yaml"]
+          args: ["--chilled", "run", "/relay.yaml"]
           # NO bundle-loader initContainer and NO broker env vars.
           #
           # Both were vestigial. The generated ConfigMap carries fully
@@ -904,7 +904,7 @@ spec:
           # severance-injection seam, not an accident.
           # DEST_HOST/DEST_PORT are unconditional: the relay gate (relayGate in
           # values.yaml) reads the same env as the stall probe below, and the
-          # gate must work when the probe is off. While gated, Connect's
+          # gate must work when the probe is off. While gated, Bento's
           # metrics endpoint is not up, so the probe reads "metrics unreadable
           # or zero" and exits 0; the gate never trips liveness. A gated
           # relay reads Running with its restart count unchanged for the whole
@@ -916,7 +916,7 @@ spec:
             - name: DEST_PORT
               value: {{ include "openddil.bridgeTarget" (dict "tier" $edge "root" $root) | splitList ":" | last | quote }}
           {{- if $root.Values.relayStallProbe.enabled }}
-          # STALL -> LIVENESS. Readiness stays Connect's own notion of
+          # STALL -> LIVENESS. Readiness stays Bento's own notion of
           # connected; the remedy for a wedge is a restart, and restart is
           # what liveness does. See files/relay-stall-probe.sh for why each
           # term is required -- in particular why an UNREACHABLE DESTINATION
@@ -932,9 +932,9 @@ spec:
             timeoutSeconds: 10
           {{- end }}
           volumeMounts:
-            - name: connect-config
-              mountPath: /connect.yaml
-              subPath: connect.yaml
+            - name: relay-config
+              mountPath: /relay.yaml
+              subPath: relay.yaml
             {{- if $root.Values.relayStallProbe.enabled }}
             - name: stall-probe
               mountPath: /probe
@@ -948,7 +948,7 @@ spec:
             name: {{ $root.Release.Name }}-relay-stall-probe
             defaultMode: 0755
         {{- end }}
-        - name: connect-config
+        - name: relay-config
           configMap:
             name: {{ $root.Release.Name }}-edge-hq-bridge-config-{{ $edge.id }}
 ---

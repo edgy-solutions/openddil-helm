@@ -51,7 +51,7 @@ PATTERNS = [
     (r"egress-assembler",           "openddil-demo",            "egress-assembler"),
     (r"egress-intake",              "openddil-demo",            "egress-intake"),
     (r"egress-pane-api",            "openddil-demo",            "egress-pane-api"),
-    (r"redpanda-connect-.+",        "openddil-demo",            "connect-edge"),
+    (r"relay-.+",                   "openddil-demo",            "connect-edge"),
 ]
 
 
@@ -195,7 +195,7 @@ def check_render(label, text, manifests, release):
         problems = []
         okmsg = None
         m = map_workload(name, release)
-        # A Connect workload is identified by the pipeline file it copies from the bundle (demo/<file>).
+        # A relay workload is identified by the pipeline file it copies from the bundle (demo/<file>).
         podtext = json.dumps(pod)
         copied = sorted(f for f in by_config if re.search(r"demo/" + re.escape(f) + r"(?![\w.\-])", podtext))
         if len(copied) > 1:
