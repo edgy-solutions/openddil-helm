@@ -21,6 +21,9 @@
 #      tier nodes on: every projector carries both and no other container does.
 #   H. the same with tier nodes off: the hub's and each edge's own projector
 #      carry both and no other container does.
+#   L. the inventory switch and projectorAppend on at the hub alone, through
+#      labelPolicy.tiers.hq, with tier nodes on and off: the hub's projector(s)
+#      carry both, no other container carries either, and the render passes.
 #   I. labelPolicy set to null: renders, and matches the off render (case A).
 #   J. labelPolicy.policySet set to null: renders, and matches the off render.
 #   K. a tier turns the set on while the top-level policySet is null: renders
@@ -179,6 +182,18 @@ elif case in ("G", "H"):
     rest = [c for c in s1["ctrs"] if c["kind"] != "projector" and (V in c["env"] or "PROJECTOR_LABEL_APPEND" in c["env"])]
     ok("%s no other container carries either" % case, not rest, names(rest))
     ok("%s no other label variable" % case, not any(k not in (V, "PROJECTOR_LABEL_APPEND") and (k.startswith("PROJECTOR_LABEL_") or k.startswith("OPENDDIL_LABEL_") or k in ("PROJECTOR_DECLARATION_DIMS", "OPENDDIL_ARRIVALS_DIMS")) for c in s1["ctrs"] for k in c["env"]), "present")
+elif case in ("L-on", "L-off"):
+    V = "PROJECTOR_INVENTORY_LABEL_FROM_RECORD"
+    projs = of(s1, "projector")
+    hub = [c for c in projs if owner(c) == "hq"]
+    ok("%s hub projector found" % case, len(hub) >= 1, "none")
+    ok("%s other projectors found" % case, len([c for c in projs if owner(c) != "hq"]) >= 1, "none, the check would be empty")
+    for c in hub:
+        ok("%s %s inventory from record" % (case, c["obj"]), c["env"].get(V) == "1", "got %s" % c["env"].get(V))
+        ok("%s %s append" % (case, c["obj"]), c["env"].get("PROJECTOR_LABEL_APPEND") == "1", "missing")
+    rest = [c for c in s1["ctrs"] if owner(c) != "hq" or c["kind"] != "projector"]
+    rest = [c for c in rest if V in c["env"] or "PROJECTOR_LABEL_APPEND" in c["env"]]
+    ok("%s no other container carries either" % case, not rest, names(rest))
 print("\n".join(res))
 '
 
@@ -254,7 +269,13 @@ S1="$(render 'labelPolicy: null' "${BASE[@]}" | summ)" judge I-null-labelPolicy
 S1="$(render 'labelPolicy: {policySet: null}' "${BASE[@]}" | summ)" judge J-null-policySet
 S1="$(render 'labelPolicy: {policySet: null, tiers: {edge-01: {policySet: true}, hq: {policySet: true}}}' "${BASE[@]}" | summ)" judge K-tier-on-set-null
 
-# --- F: each refusal must fail the render and name its problem ---
+# --- L: the switch at the hub alone ---
+VL='labelPolicy:
+  tiers:
+    hq: {projectorAppend: true, projectorInventoryFromRecord: true}'
+S1="$(render "$VL" "${BASE[@]}" | summ)" judge L-on
+S1="$(render "$VL" | summ)" judge L-off
+ refusal must fail the render and name its problem ---
 refuse() { # $1 label, $2 values doc, $3 expected text
   local err rc
   err="$(helm template t "$CHART" "${BASE[@]}" -f - <<<"$2" 2>&1 >/dev/null)"; rc=$?
