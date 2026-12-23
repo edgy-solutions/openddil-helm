@@ -61,6 +61,11 @@
 # This is the seam the tampered-render tests use to prove disagreement is
 # actually caught, without needing a template defect to produce one.
 #
+# NO RENDER ON DISK. The render, or the file handed in, is held in a
+# variable and given to the reader on stdin; nothing is written to a file.
+# A render carries every Secret the values give it, and a temp file made
+# here lands in whatever folder TMPDIR names, a test's own included.
+#
 # EXIT
 #   0  the render agrees with the map
 #   1  it does not; each disagreement is listed
@@ -100,25 +105,26 @@ while [ $i -lt $# ]; do
   esac
 done
 
-render="$(mktemp)"; errs="$(mktemp)"
-trap 'rm -f "$render" "$errs"' EXIT
+errs="$(mktemp)"
+trap 'rm -f "$errs"' EXIT
 
 if [ -n "${CHECK_ENTITY_ASSIGNMENT_RENDER_FILE:-}" ]; then
-  cp "$CHECK_ENTITY_ASSIGNMENT_RENDER_FILE" "$render"
-elif ! helm template entity-assignment-check "$chart" "$@" >"$render" 2>"$errs"; then
+  render=$(cat -- "$CHECK_ENTITY_ASSIGNMENT_RENDER_FILE") \
+    || { echo "NOT RUN: cannot read $CHECK_ENTITY_ASSIGNMENT_RENDER_FILE" >&2; exit 3; }
+elif ! render=$(helm template entity-assignment-check "$chart" "$@" 2>"$errs"); then
   echo "NOT RUN: helm template failed:" >&2
   tail -5 "$errs" >&2
   exit 3
 fi
 
-"$PY" - "$render" "$chart/values.yaml" "${valuefiles[@]}" <<'PYEOF'
+IFS= read -r -d '' EA_PY <<'PYEOF' || true
 import collections
 import re
 import sys
 
 import yaml
 
-render_path = sys.argv[1]
+render_path = sys.argv[1]  # "-": the render comes on stdin
 chart_values_path = sys.argv[2]
 value_file_paths = sys.argv[3:]
 
@@ -197,8 +203,11 @@ fallback_suffix = f"-sensor-ingest-{unassigned_edge}" if unassigned_edge else No
 # ids owned by a listed (non-fallback) edge
 expected_ids = {e["id"] for e in entity_map if e["edge"] != unassigned_edge}
 
-with open(render_path, "r", encoding="utf-8") as f:
-    docs = [d for d in yaml.safe_load_all(f) if d]
+if render_path == "-":
+    docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+else:
+    with open(render_path, "r", encoding="utf-8") as f:
+        docs = [d for d in yaml.safe_load_all(f) if d]
 
 sensor_deploys = []
 for d in docs:
@@ -379,3 +388,5 @@ if fail:
 print(f"OK: {len(sensor_deploys)} sensor-ingest Deployment(s), "
       f"{len(rendered_union)} id(s), agree with sensorIngest.entityAssignment.")
 PYEOF
+printf '%s\n' "$render" | "$PY" -c "$EA_PY" - "$chart/values.yaml" "${valuefiles[@]}"
+exit "${PIPESTATUS[1]}"
