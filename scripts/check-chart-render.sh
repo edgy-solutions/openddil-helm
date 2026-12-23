@@ -1691,7 +1691,7 @@ fi
 #      relay consumes -- the hub-attached edge's monitor once took the code
 #      default while its bridge carried the helper list, and the retired-topic
 #      offset read as phantom buffer. Checked for EVERY projector that runs a
-#      buffer monitor, against the generated connect config of its relay.
+#      buffer monitor, against the generated config of its relay.
 #  (b) link-heartbeat missing from a relay's list or from any topic-init Job:
 #      the heartbeat would be produced, never reach HQ, and every link would
 #      read down with nothing else wrong.
@@ -1731,7 +1731,7 @@ def relay_topics(cmname):
     cm = cms.get(cmname)
     if cm is None:
         return None
-    return yaml.safe_load(cm["data"]["connect.yaml"])["input"]["kafka"]["topics"]
+    return yaml.safe_load(cm["data"]["relay.yaml"])["input"]["kafka"]["topics"]
 fail = False
 def bad(m):
     global fail
@@ -2228,7 +2228,7 @@ rm -rf "$G20_DIR"
 # egress gate), releasability.keycloak.enabled (keycloak),
 # egress.tak.enabled (TAK server + adapter), egress.tak.tls.enabled (TLS
 # proxy), tierNode.enabled (tier store), tierNode.topaz.enabled (tier topaz),
-# cmReports.enabled (connect on the hub). exerciseControl.enabled (+ adapter
+# cmReports.enabled (the relay on the hub). exerciseControl.enabled (+ adapter
 # endpoint) and resetJob.enabled are also on (reset runner).
 echo "guard 21: images-pullable hook probes exactly the rendered image set"
 G21_DIR="$(mktemp -d)"
@@ -2533,14 +2533,16 @@ sys.exit(1 if errs else 0)
 G25PY
 "$PY" "$G25_DIR/live.py" "$G25_DIR/d.yaml" "$G25_DIR/t.yaml" "$G25_DIR/off.yaml" || fail=1
 rm -rf "$G25_DIR"
-echo "guard 26: every Connect relay and the DIS mapper carry the relay-stall liveness probe, reading their own metrics port"
+echo "guard 26: every Bento relay and the DIS mapper carry the relay-stall liveness probe, reading their own metrics port"
 G26_DIR="$(mktemp -d)"
 render > "$G26_DIR/d.yaml"
 render --set tierNode.enabled=true > "$G26_DIR/t.yaml"
 render --set relayStallProbe.enabled=false --set tierNode.enabled=true > "$G26_DIR/off.yaml"
 cat > "$G26_DIR/stall.py" <<'G26PY'
 import sys, re, yaml
-IMG = re.compile(r"(^|/)redpandadata/connect[:@]")
+IMG = re.compile(r"(^|/)warpstreamlabs/bento[:@]")
+# The mapper is the Deployment labelled openddil.io/relay-role=mapper, never a name substring.
+MAPPER_LABEL = ("openddil.io/relay-role", "mapper")
 def load(p): return [d for d in yaml.safe_load_all(open(p, encoding="utf-8")) if d]
 def hook(d): return "helm.sh/hook" in ((d.get("metadata") or {}).get("annotations") or {})
 def selected(docs):
@@ -2551,7 +2553,7 @@ def selected(docs):
             if IMG.search(str(c.get("image", ""))): yield d, spec, c, docs
 def env(c): return {e["name"]: e.get("value", "") for e in c.get("env") or []}
 def declared_http(cm_name, docs):
-    # True when a mounted connect.yaml sets http.address (so 4195 would NOT be the port).
+    # True when a mounted relay.yaml sets http.address (so 4195 would NOT be the port).
     for d in docs:
         if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == cm_name:
             for v in (d.get("data") or {}).values():
@@ -2577,13 +2579,13 @@ def check(l, d, spec, c, docs):
         how = "metrics port %d, declared %s" % (port, declared)
         if port not in declared: e.append("%s: %s: METRICS_URL port %d is not a declared containerPort %s (the probe would read nothing and never fire)" % (l, n, port, declared))
     else:
-        # No containerPort: provable only if the port is Connect's default 4195 and no mounted config moves it.
+        # No containerPort: provable only if the port is Bento's default 4195 and no mounted config moves it.
         cfgs = [v["configMap"]["name"] for v in vols.values() if v.get("configMap") and "relay-stall" not in v["configMap"]["name"]]
         if port == 4195 and cfgs and not any(declared_http(x, docs) for x in cfgs):
-            how = "metrics port 4195 (Connect default; no http.address in %s; no containerPort declared)" % ",".join(cfgs)
+            how = "metrics port 4195 (Bento default; no http.address in %s; no containerPort declared)" % ",".join(cfgs)
         else: e.append("%s: %s: metrics port unproven (port %s, no containerPort declared)" % (l, n, port))
     dh = ev.get("DEST_HOST", "")
-    if "-redpanda-connect-" in d["metadata"]["name"]:
+    if MAPPER_LABEL in ((d["metadata"].get("labels")) or {}).items():
         if dh: e.append("%s: %s: the mapper must run two-term, but DEST_HOST=%r" % (l, n, dh))
         how += "; two-term"
     elif not dh: e.append("%s: %s: relay has an empty DEST_HOST" % (l, n))
@@ -2593,11 +2595,11 @@ errs = []
 for p, l in zip(sys.argv[1:3], ("default", "tierNode")):
     docs = load(p); items = list(selected(docs)); e = []
     for d, spec, c, _ in items: e += check(l, d, spec, c, docs)
-    maps = [d for d, _, _, _ in items if "-redpanda-connect-" in d["metadata"]["name"]]
-    if not items: e.append("%s: 0 Connect containers found (vacuous)" % l)
+    maps = [d for d, _, _, _ in items if MAPPER_LABEL in ((d["metadata"].get("labels")) or {}).items()]
+    if not items: e.append("%s: 0 Bento containers found (vacuous)" % l)
     if l == "default" and len(maps) != 3: e.append("default: expected 3 mappers, found %d" % len(maps))
     if l == "tierNode" and not any("uplink" in d["metadata"]["name"] for d, _, _, _ in items): e.append("tierNode: no tier-uplink found")
-    print("  %s %-9s %d Connect container(s), %d mapper(s)" % ("FAIL" if e else "ok  ", l, len(items), len(maps))); errs += e
+    print("  %s %-9s %d Bento container(s), %d mapper(s)" % ("FAIL" if e else "ok  ", l, len(items), len(maps))); errs += e
 items = list(selected(load(sys.argv[3])))
 e = ["control: Deployment/%s container %s still has a livenessProbe" % (d["metadata"]["name"], c.get("name")) for d, _, c, _ in items if c.get("livenessProbe")]
 if not items: e.append("control: 0 containers found (vacuous)")
@@ -2608,7 +2610,7 @@ G26PY
 "$PY" "$G26_DIR/stall.py" "$G26_DIR/d.yaml" "$G26_DIR/t.yaml" "$G26_DIR/off.yaml" || fail=1
 rm -rf "$G26_DIR"
 echo
-echo "guard 27: relay-stall-probe.sh judges correctly on single- and multi-series Connect metrics"
+echo "guard 27: relay-stall-probe.sh judges correctly on single- and multi-series Bento metrics"
 G27_DIR="$(mktemp -d)"
 PROBE="$(cd "$(dirname "$0")/.." && pwd)/openddil-demo/files/relay-stall-probe.sh"
 g27_fail=0
@@ -2830,26 +2832,38 @@ if fail:
 print(f"  ok   : {len(decl)} region fan-in topic(s), each in its own broker Job and no other")
 ' || fail=1
 rm -f "$G29_VALUES"
-# 15: redpandaConnect.entityKinds (ADR-0049). The defaults reach every edge
-# Connect container as the env pair; a kind in both sets, or a non-0-255
+# 15: relay.entityKinds (ADR-0049). The defaults reach every edge
+# Bento container as the env pair; a kind in both sets, or a non-0-255
 # token, fails the render naming the key.
 echo "[15] entity kind split env + validation"
-render | "$PY" -c '
+# Run under the usual release name and under one that holds "-relay-": with
+# that name every Deployment's name holds the substring, so a check that
+# found the mapper by name would take them all. Both must see the same count.
+g15_env_py='
 import sys, yaml
 n = 0
 for d in yaml.safe_load_all(sys.stdin):
-    if not d or d.get("kind") != "Deployment" or "-redpanda-connect-" not in d["metadata"]["name"]:
+    # The mapper is found by its role label, never by a substring of its name.
+    if not d or d.get("kind") != "Deployment" or (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") != "mapper":
         continue
-    c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "connect"][0]
+    c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "relay"][0]
     e = {x["name"]: x.get("value") for x in c.get("env", [])}
     if e.get("DIS_ADMITTED_ENTITY_KINDS") != "1" or e.get("DIS_TRACK_ENTITY_KINDS") != "2":
-        print("  FAIL [15]: " + d["metadata"]["name"] + " connect env is " + repr((e.get("DIS_ADMITTED_ENTITY_KINDS"), e.get("DIS_TRACK_ENTITY_KINDS"))))
+        print("  FAIL [15]: " + d["metadata"]["name"] + " relay env is " + repr((e.get("DIS_ADMITTED_ENTITY_KINDS"), e.get("DIS_TRACK_ENTITY_KINDS"))))
         sys.exit(1)
     n += 1
 if n == 0:
-    print("  FAIL [15]: no redpanda-connect Deployment seen"); sys.exit(1)
-print(f"  ok   [15]: {n} edge connect container(s) carry DIS_ADMITTED_ENTITY_KINDS=1, DIS_TRACK_ENTITY_KINDS=2")
-' || fail=1
+    print("  FAIL [15]: no relay Deployment seen"); sys.exit(1)
+if len(sys.argv) > 2 and sys.argv[2] != str(n):
+    print(f"  FAIL [15]: release {sys.argv[1]} has {n} mapper(s), the usual release name has {sys.argv[2]}"); sys.exit(1)
+print(f"  ok   [15]: {n} edge relay container(s) carry DIS_ADMITTED_ENTITY_KINDS=1, DIS_TRACK_ENTITY_KINDS=2 (release {sys.argv[1]})")
+'
+render | "$PY" -c "$g15_env_py" t || fail=1
+g15_n=$(render | "$PY" -c '
+import sys, yaml
+print(sum(1 for d in yaml.safe_load_all(sys.stdin) if d and d.get("kind") == "Deployment"
+          and (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") == "mapper"))')
+helm template x-relay-y "$CHART" 2>/dev/null | "$PY" -c "$g15_env_py" x-relay-y "$g15_n" || fail=1
 g15_fail_check() {
   local desc="$1" needle="$2"; shift 2
   local err
@@ -2861,8 +2875,8 @@ g15_fail_check() {
     echo "  ok   [15]: $desc fails the render, naming the reason"
   fi
 }
-g15_fail_check "entityKinds.track overlapping asset" "must not intersect" --set-string redpandaConnect.entityKinds.track=1
-g15_fail_check "entityKinds token out of range" "not an integer 0-255" --set-string redpandaConnect.entityKinds.track=256
+g15_fail_check "entityKinds.track overlapping asset" "must not intersect" --set-string relay.entityKinds.track=1
+g15_fail_check "entityKinds token out of range" "not an integer 0-255" --set-string relay.entityKinds.track=256
 
 # 16: restate.rocksdbTotalMemory (tierNode.enabled, or no tier server renders). Empty = half of each server's own limit;
 # explicit = that value on EVERY server, and the render fails if it exceeds
@@ -3270,6 +3284,70 @@ g20_bad "elevationUrl without a 16-hex hash" "frontend.terrain.elevationUrl must
 g20_bad "waterUrl with a different hash" "frontend.terrain.waterUrl must carry the same bundle hash" "$(g20_body "    elevationUrl: \"$g20_ok\"" '    waterUrl: "/deployment-overlay/terrain/fedcba9876543210/water.json"' ", tag: t")"
 g20_bad "no tag and no digest" "frontend.terrain.image.tag or frontend.terrain.image.digest" "$(g20_body "    elevationUrl: \"$g20_ok\"" "" "")"
 rm -f "$g20_vals"
+
+# --- guard 30: no relay passes --disable-telemetry ---------------------------
+# Bento 1.23.0 has no such flag. Given it, before or after `run`, Bento prints
+# its usage and exits 0, so the relay stops without reporting an error and a
+# Deployment would restart it forever. Redpanda Connect took the flag, so a
+# rebase onto a branch that adds it to Connect's args must drop it. Hub and
+# tier renders, the latter also with cmReports on, every container and init
+# container on the Bento image.
+echo
+echo "guard 30: no Bento relay container passes --disable-telemetry"
+g30_py='
+import sys, re, yaml
+IMG = re.compile(r"(^|/)warpstreamlabs/bento[:@]")
+seen = 0
+bad = []
+for d in yaml.safe_load_all(sys.stdin):
+    if not d: continue
+    spec = (((d.get("spec") or {}).get("template") or {}).get("spec")) or {}
+    if d.get("kind") == "CronJob":
+        spec = ((((d.get("spec") or {}).get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        if not IMG.search(str(c.get("image", ""))): continue
+        seen += 1
+        words = [str(w) for w in (c.get("command") or []) + (c.get("args") or [])]
+        if any("--disable-telemetry" in w for w in words):
+            bad.append("%s/%s container %s" % (d.get("kind"), d["metadata"]["name"], c.get("name")))
+if not seen:
+    print("  FAIL [%s]: the render has no Bento container -- this guard proved nothing" % sys.argv[1])
+    sys.exit(1)
+for b in bad:
+    print("  FAIL [%s]: %s passes --disable-telemetry, which Bento does not have" % (sys.argv[1], b))
+if bad:
+    sys.exit(1)
+print("  ok   [%s]: %d Bento container(s), none passes --disable-telemetry" % (sys.argv[1], seen))
+'
+render | "$PY" -c "$g30_py" default || fail=1
+render --set tierNode.enabled=true | "$PY" -c "$g30_py" tiernode || fail=1
+# cmReports adds the hub's cm-reports relay and each tier's; both are off by default.
+render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g30_py" cmreports || fail=1
+
+echo "guard 31: the per-edge mappers, and only they, carry openddil.io/relay-role=mapper (release name x-relay-y)"
+helm template x-relay-y "$CHART" 2>/dev/null | "$PY" -c '
+import sys, yaml
+mapped, other, errs = [], [], []
+for d in yaml.safe_load_all(sys.stdin):
+    if not d or d.get("kind") != "Deployment": continue
+    n = d["metadata"]["name"]
+    lab = (d["metadata"].get("labels") or {}).get("openddil.io/relay-role")
+    pod = ((((d.get("spec") or {}).get("template") or {}).get("metadata") or {}).get("labels") or {}).get("openddil.io/relay-role")
+    sel = ((d.get("spec") or {}).get("selector") or {}).get("matchLabels") or {}
+    if lab == "mapper":
+        mapped.append(n)
+        if pod != "mapper": errs.append("%s: label on the Deployment but not on its pod template" % n)
+        if "openddil.io/relay-role" in sel: errs.append("%s: the label is in the selector" % n)
+    elif lab is not None or pod is not None:
+        errs.append("%s: carries relay-role %r/%r but is not a mapper" % (n, lab, pod))
+    else:
+        other.append(n)
+if len(mapped) != 3: errs.append("expected exactly 3 labelled mapper Deployments, found %d: %s" % (len(mapped), mapped))
+if not other: errs.append("no unlabelled Deployment seen (vacuous)")
+for e in errs: print("  FAIL: " + e)
+if errs: sys.exit(1)
+print("  ok   %d mapper Deployments labelled, %d other Deployments unlabelled" % (len(mapped), len(other)))
+' || fail=1
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"

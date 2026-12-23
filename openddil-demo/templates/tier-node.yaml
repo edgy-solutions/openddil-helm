@@ -1818,8 +1818,8 @@ spec:
 # ===========================================================================
 # tier-cm-intake-{{ $tier.id }} — the one CM event log, at this tier
 # ===========================================================================
-# Structural twin of redpanda-connect-{{ "{{ $edge.id }}" }} (edge.yaml): same
-# connect image, same bundleInit-for-/proto pattern, broker resolved the same
+# Structural twin of relay-{{ "{{ $edge.id }}" }} (edge.yaml): same
+# Bento image, same bundleInit-for-/proto pattern, broker resolved the same
 # way every other tier-local consumer resolves it ($broker, set once above).
 # Unlike that sibling, this one's input is `http_server`, not a Kafka
 # consumer — so it needs a Service, and the NetworkPolicy below is what
@@ -1848,7 +1848,7 @@ spec:
         {{- include "openddil.selectorLabels" (dict "component" (printf "tier-cm-intake-%s" $tier.id) "root" $root) | nindent 8 }}
 {{- $bundlePaths := (list
             (dict "src" "contracts/proto"          "dst" "proto")
-            (dict "src" "demo/cm-intake.yaml"       "dst" "connect.yaml")
+            (dict "src" "demo/cm-intake.yaml"       "dst" "relay.yaml")
           ) }}
       annotations:
         # HASHES THE CONTENT OF THE BUNDLE FILES THIS POD COPIES (or the bundle reference + Release.Revision when
@@ -1857,7 +1857,7 @@ spec:
         # because cm-intake.yaml ships as a static bundle file this
         # initContainer only copies once at pod start: a bundle update with
         # no other pod-spec change would otherwise leave a running cm-intake
-        # on stale config exactly the way edge-hq-bridge's connect-config
+        # on stale config exactly the way edge-hq-bridge's relay-config
         # comment describes for a chart-generated file. This is the same
         # staleness hazard for a bundle-shipped one.
         checksum/bundle: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (list "tier-cm-intake" $tier.id)) | sha256sum | quote }}
@@ -1869,10 +1869,10 @@ spec:
       initContainers:
         {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" $root) | nindent 8 }}
       containers:
-        - name: connect
-          image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
-          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.redpandaConnect.image.pullPolicy "root" $root) }}
-          args: ["--chilled", "run", "/connect.yaml"]
+        - name: relay
+          image: "{{ include "openddil.thirdPartyImage" $root.Values.relay.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.relay.image.pullPolicy "root" $root) }}
+          args: ["--chilled", "run", "/relay.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ $broker | quote }}
@@ -1884,10 +1884,10 @@ spec:
               mountPath: /proto
               subPath: proto
             - name: bundle-shared
-              mountPath: /connect.yaml
-              subPath: connect.yaml
+              mountPath: /relay.yaml
+              subPath: relay.yaml
           resources:
-            {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
+            {{- toYaml $root.Values.relay.resources | nindent 12 }}
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -1935,11 +1935,11 @@ spec:
       ports:
         - protocol: TCP
           port: 4197
-    {{- /* The second writer: this tier's own redpanda-connect (edge.yaml),
+    {{- /* The second writer: this tier's own relay (edge.yaml),
        forwarding DIS Event Report CmEvents, when that path is configured.
        Same $eventReportOn condition as edge.yaml -- recomputed here since
        this file has no access to edge.yaml's range-local variable. Gated
-       additionally on `kind == "edge"`: edge.yaml's redpanda-connect-
+       additionally on `kind == "edge"`: edge.yaml's relay-
        {{ $edge.id }} only ever exists for `.Values.edges` entries, never
        for a region -- without this, a region tier would get a podSelector
        clause that can never match any pod this chart renders. */}}
@@ -1947,7 +1947,7 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-connect-%s" $tier.id) "root" $root) | nindent 14 }}
+              {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" $tier.id) "root" $root) | nindent 14 }}
       ports:
         - protocol: TCP
           port: 4197
@@ -2466,10 +2466,10 @@ metadata:
   labels:
     {{- include "openddil.labels" $root | nindent 4 }}
 data:
-  connect.yaml: |
-{{- include "openddil.tierUplinkConnectYaml" (dict "tier" $tier "root" $root "broker" $broker) | nindent 4 }}
+  relay.yaml: |
+{{- include "openddil.tierUplinkRelayYaml" (dict "tier" $tier "root" $root "broker" $broker) | nindent 4 }}
 ---
-{{- $tierUplinkGroup := (include "openddil.tierUplinkConnectYaml" (dict "tier" $tier "root" $root "broker" $broker) | fromYaml).input.kafka.consumer_group }}
+{{- $tierUplinkGroup := (include "openddil.tierUplinkRelayYaml" (dict "tier" $tier "root" $root "broker" $broker) | fromYaml).input.kafka.consumer_group }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -2478,8 +2478,8 @@ metadata:
     {{- include "openddil.labels" $root | nindent 4 }}
     {{- include "openddil.selectorLabels" (dict "component" (printf "tier-uplink-%s" $tier.id) "root" $root) | nindent 4 }}
   annotations:
-    # Group PARSED from the generated connect.yaml
-    # (openddil.tierUplinkConnectYaml in _helpers.tpl), not re-typed.
+    # Group PARSED from the generated relay.yaml
+    # (openddil.tierUplinkRelayYaml in _helpers.tpl), not re-typed.
     openddil.io/consumer-groups: {{ printf "%s/%s" $tier.id $tierUplinkGroup | quote }}
     # No openddil.io/produces-topics here:
     # a bridge forwards records between two clusters, it does not originate
@@ -2498,7 +2498,7 @@ spec:
         # that feed it. See the template for the failure that produced this
         # rule: a tuple-hash misses the first change outside the tuple, and
         # presents as green everywhere with nothing moved.
-        checksum/uplink-config: {{ include "openddil.tierUplinkConnectYaml" (dict "tier" $tier "root" $root "broker" $broker) | sha256sum }}
+        checksum/uplink-config: {{ include "openddil.tierUplinkRelayYaml" (dict "tier" $tier "root" $root "broker" $broker) | sha256sum }}
       labels:
         {{- include "openddil.podLabels" $root | nindent 8 }}
         {{- include "openddil.selectorLabels" (dict "component" (printf "tier-uplink-%s" $tier.id) "root" $root) | nindent 8 }}
@@ -2519,12 +2519,12 @@ spec:
               {{- include "openddil.relayGateScript" $root | nindent 14 }}
             - relay-gate
           {{- end }}
-          args: ["-c", "/connect/connect.yaml"]
+          args: ["-c", "/relay/relay.yaml"]
           resources:
             {{- toYaml $root.Values.edgeHqBridge.resources | nindent 12 }}
           # DEST_HOST/DEST_PORT are unconditional: the relay gate (relayGate in
           # values.yaml) reads the same env as the stall probe below. While
-          # gated, Connect's metrics endpoint is not up, so the probe exits 0
+          # gated, Bento's metrics endpoint is not up, so the probe exits 0
           # ("not judging") and the gate never trips liveness. A gated uplink
           # reads Running with its restart count unchanged for the whole cut;
           # read the pod log ("relay gate:") to see it wait.
@@ -2553,8 +2553,8 @@ spec:
             timeoutSeconds: 10
           {{- end }}
           volumeMounts:
-            - name: connect-config
-              mountPath: /connect
+            - name: relay-config
+              mountPath: /relay
             {{- if $root.Values.relayStallProbe.enabled }}
             - name: stall-probe
               mountPath: /probe
@@ -2566,7 +2566,7 @@ spec:
             name: {{ $root.Release.Name }}-relay-stall-probe
             defaultMode: 0755
         {{- end }}
-        - name: connect-config
+        - name: relay-config
           configMap:
             name: {{ $root.Release.Name }}-tier-uplink-config-{{ $tier.id }}
 {{- end }}

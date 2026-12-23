@@ -294,7 +294,7 @@ service closing due to: failed to init output ... kafka: client has run out of
 available brokers to talk to: dial tcp ...:9092: connect: connection refused
 ```
 
-redpanda-connect exits at **startup** because it cannot initialise its output.
+The relay exits at **startup** because it cannot initialise its output.
 It never runs long enough to be probed, so the stall probe's
 destination-reachable clause is **not** falsified — it simply never ran. What
 is falsified is the assumption that this relay buffers in place. It cannot;
@@ -378,7 +378,7 @@ connect: connection refused" path=root.output
 
 So the 2026-09-19 finding — *"this relay cannot buffer; it exits at startup
 unable to init its Kafka output"* — is **true of one of two modes, and was
-recorded as if it were the only one.** redpanda-connect initialises its Kafka
+recorded as if it were the only one.** The relay initialises its Kafka
 output **lazily**, so which mode you get is a **race** at cut time:
 
 | | when | behaviour | heal-to-fresh |

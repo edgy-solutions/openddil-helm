@@ -190,7 +190,7 @@ Same destination + behavior, but local-build-and-push. Requires
   widen `--service-node-port-range` if your defaults are 30000-32767 only).
 
 - **Customer overlay (sim-a feed) not yet ported** — first-cut OSS only.
-  Pattern is identical (a second connect deployment + amqp producer);
+  Pattern is identical (a second relay deployment + amqp producer);
   follow-up to layer in.
 
 - **No GHA workflow for the runtime-bundle image yet**. Building it

@@ -2,7 +2,7 @@
 # OpenDDIL Demo — Helm values
 # =============================================================================
 # Mirrors the docker-compose topology: 3 edge clusters (each with its own
-# redpanda broker, DIS sensor-ingest, redpanda-connect, faust-edge,
+# redpanda broker, DIS sensor-ingest, relay, faust-edge,
 # projector, edge-hq-bridge), 2 regional faust aggregators, and an HQ
 # tier (postgres-hq, electric-sync, restate-server, restate-hub,
 # projector-hq, cm-service, logistics-fusion, frontend).
@@ -85,7 +85,7 @@ jobs:
 
 # --- Topology ---------------------------------------------------------------
 # Each edge gets its own redpanda broker StatefulSet + sensor-ingest +
-# redpanda-connect + faust-edge + projector + edge-hq-bridge. The id is
+# relay + faust-edge + projector + edge-hq-bridge. The id is
 # embedded in service names, hostnames advertised to Kafka, and FAUST_APP_ID.
 # Region binding controls which faust-regional aggregator the edge feeds.
 #
@@ -534,7 +534,7 @@ restateHub:
 
 # --- Per-edge services ------------------------------------------------------
 # ---------------------------------------------------------------------------
-# relayStallProbe — liveness for the Benthos relays (bridge, uplink, mapper)
+# relayStallProbe — liveness for the Bento relays (bridge, uplink, mapper)
 # ---------------------------------------------------------------------------
 # Fires only when input advanced AND confirmed output did not AND (for a relay
 # with a remote destination) that destination is reachable. The third term is
@@ -554,13 +554,13 @@ relayStallProbe:
 # ---------------------------------------------------------------------------
 # relayGate -- hold the cross-tier relays until their destination answers
 # ---------------------------------------------------------------------------
-# Connect's legacy kafka output dials its brokers at init and EXITS if it
+# Bento's legacy kafka output dials its brokers at init and EXITS if it
 # cannot, so under a sever the bridge/uplink exited, and the kubelet restarted
 # it on a 10 -> 300 s back-off that does not react to the network returning.
 # Heal-to-resume was 0-300 s, a property of the clock rather than the system.
 #
 # With the gate, the container waits in a shell loop (nc -z against the same
-# DEST_HOST/DEST_PORT the stall probe reads), then execs Connect, so it starts
+# DEST_HOST/DEST_PORT the stall probe reads), then execs Bento, so it starts
 # within pollSeconds of the heal. Applies to edge-hq-bridge and tier-uplink
 # only; the in-site mappers do not cross a tier.
 #
@@ -570,7 +570,7 @@ relayStallProbe:
 # resume a function of when the heal landed, and a crash loop on camera was
 # the symptom of that, not information. To see it, read the pod log
 # (`kubectl logs <bridge-or-uplink pod>` and look for "relay gate:").
-# While gated Connect's metrics endpoint is not up, so the stall probe reads
+# While gated Bento's metrics endpoint is not up, so the stall probe reads
 # "metrics unreadable or zero" and exits 0: the gate never trips liveness.
 # enabled: false restores the previous behaviour exactly.
 relayGate:
@@ -750,7 +750,7 @@ sensorIngest:
     overrides: {}
     rules: []
 
-redpandaConnect:
+relay:
   # DIS entity kinds per ingress path (ADR-0049). `asset`: kinds that may
   # become fleet assets (kind gate). `track`: kinds routed to the
   # in-flight munition track path instead. The two sets must not
@@ -759,9 +759,9 @@ redpandaConnect:
     asset: "1"
     track: "2"
   image:
-    repository: docker.redpanda.com/redpandadata/connect
-    tag: "4.91.0"
-    digest: ""
+    repository: ghcr.io/warpstreamlabs/bento
+    tag: "1.23.0"
+    digest: "sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1"
     pullPolicy: IfNotPresent
   resources:
     requests: { cpu: 100m, memory: 256Mi }
@@ -913,9 +913,9 @@ movement:
 
 edgeHqBridge:
   image:
-    repository: docker.redpanda.com/redpandadata/connect
-    tag: "4.91.0"
-    digest: ""
+    repository: ghcr.io/warpstreamlabs/bento
+    tag: "1.23.0"
+    digest: "sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1"
     pullPolicy: IfNotPresent
   resources:
     requests: { cpu: 100m, memory: 256Mi }
@@ -1018,14 +1018,14 @@ cmReports:
   # default): no DIS wire format fact fixes what a given event type or
   # datum id means, so every one of these is a deployment choice, not a
   # protocol constant. Empty eventType renders no new env on any
-  # redpanda-connect pod and leaves the cm-intake NetworkPolicy
+  # relay pod and leaves the cm-intake NetworkPolicy
   # unchanged -- same "default install is unchanged" stance as the rest
   # of this block.
   #
   # Only takes effect on an edge that is ALSO a tierNode tier (tierNode
   # .enabled, and tierNode.tiers empty or containing that edge's id) --
   # that is the only place this chart renders a cm-intake an edge's own
-  # redpanda-connect can reach. An edge outside the active tierNode set
+  # the relay can reach. An edge outside the active tierNode set
   # has nowhere for this path to post to, so it renders nothing, same as
   # eventType empty.
   eventReport:
@@ -2138,7 +2138,7 @@ releasability:
   #                      shipped file. `default_originator_nation` lives
   #                      INSIDE this file, so setting it means supplying the
   #                      file. Applies whether or not releasability.enabled
-  #                      is true (Connect labels by it either way).
+  #                      is true (Bento labels by it either way).
   #   usersYaml          the full entitlements corpus topaz loads. It applies
   #                      ONLY when policyVariant is "users"; a different
   #                      variant (for example users-promoted, see below) keeps its own

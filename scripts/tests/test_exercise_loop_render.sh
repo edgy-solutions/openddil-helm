@@ -12,8 +12,10 @@
 #   F6 stub adapter enabled with no simSourceConfigMap
 # Positive renders:
 #   P0 default render carries none of it
-#   P1 loop.json, env, per-edge Connect metrics Service, NetworkPolicy rule,
+#   P1 loop.json, env, per-edge Bento metrics Service, NetworkPolicy rule,
 #      Role rule scoped by resourceNames
+#   P1r the P1 and P2 checks again, the same code, under a release name
+#       that holds "-relay-"
 #   P2 the record ConfigMap has metadata only -- no `data` field
 #   P3 the stub adapter: Deployment + Service, env, no role label, and the
 #      simulator script ConfigMap mounted at /src
@@ -83,47 +85,78 @@ else echo "PASS P0 default render carries no loop/stub objects"; fi
 # P1/P2: loop enabled.
 helm template t "$CHART" "${BASE[@]}" "${LOOP[@]}" "${RESET[@]}" > "$TMP/p1.yaml" 2>"$TMP/p1.err" \
   || { echo "FAIL P1 render: $(tail -1 "$TMP/p1.err")"; FAIL=1; }
-"$PY" - "$TMP/p1.yaml" <<'PYEOF' || FAIL=1
+# The P1/P2 checks are one block, run under two release names (below). It
+# takes the release name and a tag for its lines, and reads the render on stdin.
+p1_checks='
 import json, sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+rel, tag = sys.argv[1], sys.argv[2]
+tag2 = tag.replace("P1", "P2")
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 def get(kind, name):
     for d in docs:
         if d.get("kind") == kind and d["metadata"]["name"] == name:
             return d
 bad = []
 def check(ok, msg):
+    msg = msg.replace("P1 ", tag + " ", 1).replace("P2 ", tag2 + " ", 1)
     print(("PASS " if ok else "FAIL ") + msg)
     if not ok:
         bad.append(msg)
-cm = get("ConfigMap", "t-exercise-control-adapter")
+cm = get("ConfigMap", rel + "-exercise-control-adapter")
 loop = json.loads(cm["data"].get("loop.json", "null")) if cm else None
 check(bool(loop) and loop.get("steps") == [{"await": "scenarioEnd"}, {"op": "stop"}, {"reset": "quick"}, {"op": "run"}]
       and loop.get("quietSeconds") == 120 and loop.get("fallbackSeconds") == 720 and loop.get("recordMax") == 50,
       "P1 loop.json carries steps, quietSeconds, fallbackSeconds, recordMax")
-dep = get("Deployment", "t-exercise-control")
+dep = get("Deployment", rel + "-exercise-control")
 env = {e["name"]: e.get("value") for e in dep["spec"]["template"]["spec"]["containers"][0]["env"]}
 check(env.get("EXERCISE_LOOP_FILE") == "/etc/exercise/loop.json", "P1 EXERCISE_LOOP_FILE")
-check(env.get("EXERCISE_LOOP_RECORD_CM") == "t-exercise-loop-record", "P1 EXERCISE_LOOP_RECORD_CM")
+check(env.get("EXERCISE_LOOP_RECORD_CM") == rel + "-exercise-loop-record", "P1 EXERCISE_LOOP_RECORD_CM")
 srcs = [s for s in (env.get("EXERCISE_INFLIGHT_SOURCES") or "").split(",") if s]
-check(len(srcs) >= 1 and all(s.endswith(":4196/metrics") and "-redpanda-connect-" in s and "-metrics" in s for s in srcs),
-      "P1 EXERCISE_INFLIGHT_SOURCES names the Connect metrics Services on :4196 (%d)" % len(srcs))
-svcs = [d for d in docs if d.get("kind") == "Service"
-        and "-redpanda-connect-" in d["metadata"]["name"] and d["metadata"]["name"].endswith("-metrics")]
-check(len(svcs) >= 1 and len(svcs) == len(srcs) and all(s["spec"].get("clusterIP") == "None" and s["spec"]["ports"][0]["port"] == 4196 for s in svcs),
-      "P1 one headless metrics Service per edge Connect on 4196")
-np = get("NetworkPolicy", "t-exercise-control-only")
+# The per-edge mappers are found by their role label, and their metrics
+# Services by what they select, never by a substring of a name.
+mappers = [d for d in docs if d.get("kind") == "Deployment"
+           and (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") == "mapper"]
+def selects_a_mapper(svc):
+    sel = svc["spec"].get("selector") or {}
+    pods = [m["spec"]["template"]["metadata"].get("labels") or {} for m in mappers]
+    return bool(sel) and any(all(p.get(k) == v for k, v in sel.items()) for p in pods)
+svcs = [d for d in docs if d.get("kind") == "Service" and selects_a_mapper(d)]
+svc_names = {s["metadata"]["name"] for s in svcs}
+def host(url):
+    return url.split("//", 1)[-1].split(":", 1)[0].split(".", 1)[0]
+check(len(srcs) >= 1 and all(s.endswith(":4196/metrics") and host(s) in svc_names for s in srcs),
+      "P1 EXERCISE_INFLIGHT_SOURCES names the Bento metrics Services on :4196 (%d)" % len(srcs))
+check(len(mappers) >= 1 and len(svcs) == len(srcs) == len(mappers)
+      and all(s["spec"].get("clusterIP") == "None" and s["spec"]["ports"][0]["port"] == 4196 for s in svcs),
+      "P1 one headless metrics Service per edge Bento on 4196 (%d mappers)" % len(mappers))
+# Under a release name that holds "-relay-" every Deployment name holds the
+# substring, so the run only means something if most of them are not mappers.
+deps = [d for d in docs if d.get("kind") == "Deployment"]
+if "-relay-" in rel:
+    check(len(deps) > len(mappers) >= 1 and all("-relay-" in d["metadata"]["name"] for d in deps),
+          "P1 every Deployment name holds -relay- and only %d of %d are mappers" % (len(mappers), len(deps)))
+np = get("NetworkPolicy", rel + "-exercise-control-only")
 ports = [p.get("port") for r in np["spec"]["egress"] for p in r.get("ports", [])]
-check(4196 in ports, "P1 NetworkPolicy egress allows the Connect metrics port")
-role = get("Role", "t-exercise-control")
+check(4196 in ports, "P1 NetworkPolicy egress allows the Bento metrics port")
+role = get("Role", rel + "-exercise-control")
 rule = [r for r in role["rules"] if r.get("resources") == ["configmaps"]]
-check(len(rule) == 1 and rule[0].get("resourceNames") == ["t-exercise-loop-record"]
+check(len(rule) == 1 and rule[0].get("resourceNames") == [rel + "-exercise-loop-record"]
       and sorted(rule[0]["verbs"]) == ["get", "patch"], "P1 Role: configmaps get+patch on the record only")
-rec = get("ConfigMap", "t-exercise-loop-record")
+rec = get("ConfigMap", rel + "-exercise-loop-record")
 check(rec is not None, "P2 record ConfigMap renders")
 check(rec is not None and "data" not in rec and "binaryData" not in rec,
       "P2 record ConfigMap has no data field (helm upgrades never overwrite records)")
 sys.exit(1 if bad else 0)
-PYEOF
+'
+"$PY" -c "$p1_checks" t P1 < "$TMP/p1.yaml" || FAIL=1
+
+# P1r: the same block again under a release name that holds "-relay-". With
+# that name every object's name holds the substring, so a check that found the
+# mappers or their Services by name would take objects that are neither. It is
+# the same code as P1, so P1 going back to a name match fails here. The render
+# is piped, not saved.
+helm template x-relay-y "$CHART" "${BASE[@]}" "${LOOP[@]}" "${RESET[@]}" 2>/dev/null \
+  | "$PY" -c "$p1_checks" x-relay-y P1r || FAIL=1
 
 # P3: stub adapter.
 helm template t "$CHART" "${BASE[@]}" --set exerciseControl.stubAdapter.enabled=true \

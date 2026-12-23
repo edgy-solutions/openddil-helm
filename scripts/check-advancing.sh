@@ -73,7 +73,7 @@ hw() {
 # ---------------------------------------------------------------------------
 # The ingress kind gate (openddil-demo/dynamic-mappings/dis-kind-gate.yaml)
 # refuses DIS entity kinds outside the admitted set and counts what it refuses,
-# per kind, as `dis_ingress_kind_dropped`. Redpanda Connect exposes it on
+# per kind, as `dis_ingress_kind_dropped`. Bento exposes it on
 # :4196 in Prometheus form — and NOTHING SCRAPES :4196. No ServiceMonitor, no
 # prometheus.io/scrape annotation anywhere in the chart. A counter that exists
 # only at an endpoint nobody reads is the same shape as a test that asserts
@@ -95,7 +95,7 @@ hw() {
 # careless about it:
 #   * endpoint unreachable   -> the counter is UNMEASURED. It says nothing, and
 #                               must not be read as a zero.
-#   * endpoint up, no series -> Connect creates a series on its first
+#   * endpoint up, no series -> Bento creates a series on its first
 #                               increment, so this is EITHER "nothing refused
 #                               yet" OR "the gate is not loaded at all".
 #                               Resolved by looking for the mapping file.
@@ -115,14 +115,14 @@ kind_drops() {
   # argument gets rewritten by MSYS when this is run from Git Bash on Windows,
   # and the failure surfaces as `ls: C:/Program Files/Git/mappings` — which
   # would read here as an unreachable endpoint rather than as a quoting bug.
-  body="$(kubectl exec -n "$NS" "$1" -c connect -- \
+  body="$(kubectl exec -n "$NS" "$1" -c relay -- \
             sh -c "wget -qO- http://localhost:$CONNECT_METRICS_PORT/metrics" \
           2>/dev/null)"
   if [ -z "$body" ]; then
     echo "UNREACHABLE"
     return
   fi
-  # Connect appends its own `label` and `path` labels to every series a metric
+  # Bento appends its own `label` and `path` labels to every series a metric
   # processor emits, so `kind` is matched wherever it sits in the block rather
   # than by position.
   printf '%s\n' "$body" | awk '
@@ -138,11 +138,11 @@ kind_drops() {
 # Is the gate mapping actually loaded in this pod? This is what separates
 # "nothing has been refused" from "nothing can be refused".
 gate_present() {
-  kubectl exec -n "$NS" "$1" -c connect -- sh -c 'ls -1 /mappings' 2>/dev/null \
+  kubectl exec -n "$NS" "$1" -c relay -- sh -c 'ls -1 /mappings' 2>/dev/null \
     | grep -q "$GATE_MAPPING"
 }
 
-# Sample every Connect pod's per-kind counters into the two named assoc arrays.
+# Sample every Bento pod's per-kind counters into the two named assoc arrays.
 # Namerefs rather than eval: the pod name and the kind both end up inside an
 # array subscript, and an eval there is one unexpected character away from
 # executing it.
@@ -166,14 +166,16 @@ sample_drops() {
   done
 }
 
-# Deployment-name matching, not a label selector: the component label is
-# `redpanda-connect-<edge id>`, which differs per edge and so cannot be matched
-# by equality. Nothing else in the namespace carries this substring.
+# The mapper pods are found by the label openddil.io/relay-role=mapper, and the
+# short name shown per pod comes from its component label, not its pod name.
+. "$(dirname "$0")/lib/mapper-pods.sh"
 CONNECT_PODS=()
-while read -r pod; do
-  [ -n "$pod" ] && CONNECT_PODS+=("$pod")
-done < <(kubectl get pods -n "$NS" -o name 2>/dev/null \
-           | sed -n 's|^pod/||p' | grep -- '-redpanda-connect-')
+declare -A CONNECT_SHORT
+while IFS=$'\t' read -r pod short; do
+  [ -n "$pod" ] || continue
+  CONNECT_PODS+=("$pod")
+  CONNECT_SHORT[$pod]="$short"
+done < <(list_mapper_pods "$NS")
 
 declare -A DROP_FIRST DROP_SECOND REACH_FIRST REACH_SECOND KINDS_SEEN
 
@@ -222,11 +224,11 @@ sample_drops REACH_SECOND DROP_SECOND
 echo
 echo "kind gate — DIS entity kinds refused at admission"
 if [ "${#CONNECT_PODS[@]}" -eq 0 ]; then
-  printf '  %-16s no redpanda-connect pods found in %s — counter unmeasured\n' \
+  printf '  %-16s no relay pods found in %s — counter unmeasured\n' \
     "(none)" "$NS"
 else
   for pod in "${CONNECT_PODS[@]}"; do
-    short="$(printf '%s' "$pod" | sed 's/.*redpanda-connect-//; s/-[^-]*-[^-]*$//')"
+    short="${CONNECT_SHORT[$pod]}"
     if [ "${REACH_SECOND[$pod]:-0}" = "0" ] && [ "${REACH_FIRST[$pod]:-0}" = "0" ]; then
       printf '  %-16s UNMEASURED — :%s unreachable, this is not a zero\n' \
         "$short" "$CONNECT_METRICS_PORT"

@@ -191,7 +191,7 @@ $Images = @(
 
     # Third-party services (semver-pinned, security-review-friendly)
     @{ src='docker.redpanda.com/redpandadata/redpanda:v26.1.7';               dst='redpandadata/redpanda:v26.1.7' },
-    @{ src='docker.redpanda.com/redpandadata/connect:4.91.0';                 dst='redpandadata/connect:4.91.0' },
+    @{ src='ghcr.io/warpstreamlabs/bento:1.23.0';                             dst='warpstreamlabs/bento:1.23.0' },
     @{ src='electricsql/electric:1.6.2';                                      dst='electricsql/electric:1.6.2' },
     @{ src='postgres:15';                                                     dst='library/postgres:15' },
     @{ src='restatedev/restate:1.6.2';                                        dst='restatedev/restate:1.6.2' },
@@ -591,7 +591,7 @@ $SrcShortNameToValuesPaths = @{
     'simulator'                = @()
     # Third-party (use openddil.thirdPartyImage helper, accepts .digest)
     'redpanda'                 = @('redpandaEdge.image.digest', 'redpandaHq.image.digest')
-    'connect'                  = @('redpandaConnect.image.digest', 'edgeHqBridge.image.digest')
+    'bento'                    = @('relay.image.digest', 'edgeHqBridge.image.digest')
     'electric'                 = @('electric.image.digest')
     'postgres'                 = @('postgresHq.image.digest', 'tierNode.postgres.image.digest')
     'restate'                  = @('restate.image.digest')

@@ -22,6 +22,12 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_relay_old_values_key.sh"
+      - "scripts/tests/test_relay_image_run.sh"
+      - "scripts/tests/test_relay_image_run_skips.sh"
+      - "scripts/tests/test_advancing_mapper_selection.sh"
+      - "scripts/check-advancing.sh"
+      - "scripts/lib/mapper-pods.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -53,6 +59,12 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_relay_old_values_key.sh"
+      - "scripts/tests/test_relay_image_run.sh"
+      - "scripts/tests/test_relay_image_run_skips.sh"
+      - "scripts/tests/test_advancing_mapper_selection.sh"
+      - "scripts/check-advancing.sh"
+      - "scripts/lib/mapper-pods.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -273,6 +285,14 @@ jobs:
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
 
+      # The old values key redpandaConnect fails the render. Output goes to /dev/null, never saved.
+      - name: Relay old values key test
+        run: bash scripts/tests/test_relay_old_values_key.sh
+
+      # check-advancing.sh finds the mappers by label, against a stub kubectl.
+      - name: Advancing mapper selection test
+        run: bash scripts/tests/test_advancing_mapper_selection.sh
+
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
       # swapped (overlay merged into, realm read as the overlay).
@@ -491,3 +511,33 @@ jobs:
 
       - name: Build workflow tag test
         run: bash scripts/tests/test_build_bundle_tags.sh
+
+  # The relay image that values.yaml pins, run: the flag guard 30 refuses is
+  # not a flag of the image, and the two metric names the stall probe reads
+  # are served. The job pulls the image by digest and starts it with no
+  # network. A skip fails here, so a green job means the image ran.
+  #
+  # Where this job's two action commits came from: each was read from the
+  # action's own repository by listing its tags with `git ls-remote`, checkout
+  # on 22 and 23 December 2026 and setup-python on 23 December 2026. Each has
+  # that one source; neither was compared with a second one. The version
+  # beside each commit is the tag that pointed at it on that day.
+  relay-image-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - run: pip install pyyaml==6.0.2
+      # Without the `timeout` program the image test skips, or fails where the
+      # image is required, before docker is asked to run anything. A stub
+      # docker; no container.
+      - name: Relay image test, no timeout program
+        run: bash scripts/tests/test_relay_image_run_skips.sh
+      - name: Relay image run test
+        env:
+          RELAY_IMAGE_REQUIRED: "1"
+        run: bash scripts/tests/test_relay_image_run.sh

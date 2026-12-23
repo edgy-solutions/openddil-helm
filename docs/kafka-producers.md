@@ -23,19 +23,19 @@ All paths below are relative to the repository root that contains the sibling re
 
 ## Reading the table
 
-- **Library**: confluent-kafka, aiokafka, kafka-python, Confluent.Kafka, or connect (Redpanda Connect / Benthos).
+- **Library**: confluent-kafka, aiokafka, kafka-python, Confluent.Kafka, or Bento.
 - **Idempotence**: quoted from the config. "explicit" means the conf sets it; "defaulted" means it is absent and the
   library default applies. Library defaults: confluent-kafka (librdkafka) `enable.idempotence=false`; aiokafka
-  `enable_idempotence=False`; Confluent.Kafka `EnableIdempotence=false`; the connect `kafka_franz` output
-  `idempotent_write` defaults to true per the component docs (not exercised here); the legacy connect `kafka` output
+  `enable_idempotence=False`; Confluent.Kafka `EnableIdempotence=false`; the Bento `kafka_franz` output
+  `idempotent_write` defaults to true per the component docs (not exercised here); the legacy Bento `kafka` output
   has no idempotence setting (non-idempotent).
 - **Chart**: matched by image name and command/args against `openddil-helm/openddil-demo/templates/*.yaml`. The
   image name comes from `values.yaml` (`sensorIngest`, `cmService`, `logisticsFusion`, `assetRegistry`,
-  `logisticsSim`, `projector`, `egress`, `faustRegional`, `redpandaConnect`); connect configs are matched by the
+  `logisticsSim`, `projector`, `egress`, `faustRegional`, `relay`); relay configs are matched by the
   bundle path in `openddil.bundleInit` (`src`) or by the helper that renders them.
 - **Liveness**: `livenessProbe` on that workload in the template (path or mechanism). Uncommitted chart changes that
   add `/healthz/live` probes to cm-service and logistics-fusion are counted as present.
-- Sites that only *consume* (connect `input:` blocks) are not producers and are excluded; only `output:` blocks count.
+- Sites that only *consume* (Bento `input:` blocks) are not producers and are excluded; only `output:` blocks count.
   The `kafka:` key in `openddil-regional-stack/docker-compose.yml:96` is a console config, not a producer.
 
 ## The table
@@ -60,25 +60,25 @@ All paths below are relative to the repository root that contains the sibling re
 | 16 | openddil-demo:simulator/ltamds_simulator.py:24 | confluent-kafka | defaulted (false); conf is `bootstrap.servers`, `client.id` | No: not referenced by any template or compose file | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). Non-idempotent. |
 | 17 | openddil-edge-python:src/openddil_edge/relay_agent.py:70 | aiokafka | explicit `enable_idempotence=True` (L73) | No: a library embedded by edge applications; no template names it | No: `KafkaError` per message is caught, the batch breaks and retries on the SAME producer (L108-114); only a non-`KafkaError` exception rebuilds the producer | n/a | WHY NOT: not deployed by the chart (library). See "Library producers" below: an embedding service inherits this behaviour. |
 | 18 | openddil-edge-dotnet:src/OutboxRelayService.cs:85 | Confluent.Kafka | explicit `EnableIdempotence = true` (L65) | No: a library embedded by edge applications; no template names it | No: `ProduceException` per message is caught, the batch breaks and retries on the SAME producer; no `SetErrorHandler`, no `IsFatal` check | n/a | WHY NOT: not deployed by the chart (library). See "Library producers" below. |
-| 19 | openddil-helm:openddil-demo/templates/_helpers.tpl:1126 (`openddil.edgeBridgeConnectYaml`) | connect (`kafka` output, sarama) | defaulted: no idempotence field; `max_retries: 0` | Yes: edge.yaml:515 Deployment `edge-hq-bridge-<edge>`; matched by the include at edge.yaml:508 | No in-process mechanism; the pod is restarted by the probe | Yes: edge.yaml:596, exec `/probe/relay-stall-probe.sh` (input advanced, confirmed output did not, destination reachable) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
-| 20 | openddil-helm:openddil-demo/templates/_helpers.tpl:1273 (`openddil.tierUplinkConnectYaml`) | connect (`kafka` output, sarama) | defaulted: no idempotence field; `max_retries: 0` | Yes: tier-node.yaml:2244 Deployment `tier-uplink-<tier>`; matched by the include at tier-node.yaml:2240 | No in-process mechanism; the pod is restarted by the probe | Yes: tier-node.yaml:2303, exec `/probe/relay-stall-probe.sh` | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
-| 21 | openddil-demo:openddil-base-connect.yaml:110 (`ingress-dlq`) | connect (`kafka_franz`) | defaulted (`idempotent_write` not set; component default true) | Yes: edge.yaml:250 Deployment `redpanda-connect-<edge>`; matched by `openddil.bundleInit` `src: demo/openddil-base-connect.yaml` → `connect.yaml` (edge.yaml:309) | No: the output retries; on persistent failure input backpressures; the process stays up | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
-| 22 | openddil-demo:openddil-base-connect.yaml:120 (`effector-events`) | connect (`kafka_franz`) | defaulted (as row 21), `max_in_flight: 64` | Yes: same Deployment as row 21 | No (as row 21) | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
-| 22a | openddil-demo:openddil-base-connect.yaml:120 (`munition-tracks`) | connect (`kafka_franz`) | defaulted (as row 21), `max_in_flight: 64` | Yes: same Deployment as row 21 | No (as row 21) | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
-| 23 | openddil-demo:openddil-base-connect.yaml:126 (`raw-sensor-stream`) | connect (`kafka_franz`) | defaulted (as row 21), `max_in_flight: 64` | Yes: same Deployment as row 21 | No (as row 21) | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
-| 24 | openddil-demo:cm-intake.yaml:94 | connect (`kafka` output, sarama) | defaulted: no idempotence field; `ack_replicas: true`, `max_in_flight: 1` | Yes: hub.yaml:492 Deployment `cm-intake`; tier-node.yaml:1612 Deployment `tier-cm-intake-<tier>`; matched by `bundleInit` `src: demo/cm-intake.yaml` (hub.yaml:526, tier-node.yaml:1650) | No process exit, but the produce is synchronous to an HTTP caller: per the in-file comment (L87-93) a broker that never acks surfaces as a failed HTTP response, not a 2xx | No | WHY NOT: non-idempotent client: no fatal state; a failed produce is returned to the HTTP caller as an error. Based on the in-file comment and the component's documented behaviour; not exercised. |
-| 25 | openddil-demo:benthos-ingest.yaml:24 | connect (`kafka`) | defaulted (no idempotence field); `max_retries: 3` | No: no template or compose file references this file | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
-| 26 | openddil-demo:redpanda-connect.yaml:12 | connect (`kafka`) | defaulted; `max_retries: 0` | No: no template or compose file references this file | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
-| 27 | openddil-demo:redpanda-connect-edge-01.yaml:15 | connect (`kafka`) | defaulted; `max_retries: 0` | No: mounted by `docker-compose.yml:560` only | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
-| 28 | openddil-demo:redpanda-connect-edge-02.yaml:13 | connect (`kafka`) | defaulted; `max_retries: 0` | No: mounted by `docker-compose.yml:577` only | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
-| 29 | openddil-demo:redpanda-connect-edge-03.yaml:13 | connect (`kafka`) | defaulted; `max_retries: 0` | No: mounted by `docker-compose.yml:594` only | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
-| 30 | openddil-regional-stack:connect/redpanda-connect.yaml:56 | connect (`kafka_franz`) | explicit `idempotent_write: true` (L68) | No: standalone compose stack (`docker-compose.yml:150`); not a chart template | No | n/a | WHY NOT: not deployed by the chart (compose only). If it is run as a long-lived bridge, it needs the same relay-stall liveness as the chart's bridge. |
-| 31 | openddil-customer-bundle-example:connect/connect-sim-a-amqp.yaml:49 | connect (`kafka_franz`) | defaulted (component default true); `max_in_flight: 64` | No: `docker-compose.customer.yml:75` only; the chart takes connect configs from the runtime bundle, not from this example | No | n/a | WHY NOT: not deployed by the chart (compose only, example bundle). |
-| 32 | openddil-customer-bundle-example:connect/openddil-customer-connect.yaml:61 (`ingress-dlq`) | connect (`kafka_franz`) | defaulted | No: `docker-compose.customer.yml:97` only | No | n/a | WHY NOT: not deployed by the chart (compose only, example bundle). |
-| 33 | openddil-customer-bundle-example:connect/openddil-customer-connect.yaml:65 (`raw-sensor-stream`) | connect (`kafka_franz`) | defaulted; `max_in_flight: 64` | No: `docker-compose.customer.yml:97` only | No | n/a | WHY NOT: not deployed by the chart (compose only, example bundle). |
+| 19 | openddil-helm:openddil-demo/templates/_helpers.tpl:1126 (`openddil.edgeBridgeRelayYaml`) | bento (`kafka` output, sarama) | defaulted: no idempotence field; `max_retries: 0` | Yes: edge.yaml:515 Deployment `edge-hq-bridge-<edge>`; matched by the include at edge.yaml:508 | No in-process mechanism; the pod is restarted by the probe | Yes: edge.yaml:596, exec `/probe/relay-stall-probe.sh` (input advanced, confirmed output did not, destination reachable) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
+| 20 | openddil-helm:openddil-demo/templates/_helpers.tpl:1273 (`openddil.tierUplinkRelayYaml`) | bento (`kafka` output, sarama) | defaulted: no idempotence field; `max_retries: 0` | Yes: tier-node.yaml:2244 Deployment `tier-uplink-<tier>`; matched by the include at tier-node.yaml:2240 | No in-process mechanism; the pod is restarted by the probe | Yes: tier-node.yaml:2303, exec `/probe/relay-stall-probe.sh` | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
+| 21 | openddil-demo:openddil-base-connect.yaml:110 (`ingress-dlq`) | bento (`kafka_franz`) | defaulted (`idempotent_write` not set; component default true) | Yes: edge.yaml:250 Deployment `relay-<edge>`; matched by `openddil.bundleInit` `src: demo/openddil-base-connect.yaml` → `relay.yaml` (edge.yaml:309) | No: the output retries; on persistent failure input backpressures; the process stays up | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
+| 22 | openddil-demo:openddil-base-connect.yaml:120 (`effector-events`) | bento (`kafka_franz`) | defaulted (as row 21), `max_in_flight: 64` | Yes: same Deployment as row 21 | No (as row 21) | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
+| 22a | openddil-demo:openddil-base-connect.yaml:120 (`munition-tracks`) | bento (`kafka_franz`) | defaulted (as row 21), `max_in_flight: 64` | Yes: same Deployment as row 21 | No (as row 21) | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
+| 23 | openddil-demo:openddil-base-connect.yaml:126 (`raw-sensor-stream`) | bento (`kafka_franz`) | defaulted (as row 21), `max_in_flight: 64` | Yes: same Deployment as row 21 | No (as row 21) | Yes: exec `/probe/relay-stall-probe.sh` (two-term, METRICS_URL on the mapper's own port; sums every input and output series: the mapper has a broker input and a switch output) | WHY NOT: connect: the output retries and the relay-stall liveness restarts it |
+| 24 | openddil-demo:cm-intake.yaml:94 | bento (`kafka` output, sarama) | defaulted: no idempotence field; `ack_replicas: true`, `max_in_flight: 1` | Yes: hub.yaml:492 Deployment `cm-intake`; tier-node.yaml:1612 Deployment `tier-cm-intake-<tier>`; matched by `bundleInit` `src: demo/cm-intake.yaml` (hub.yaml:526, tier-node.yaml:1650) | No process exit, but the produce is synchronous to an HTTP caller: per the in-file comment (L87-93) a broker that never acks surfaces as a failed HTTP response, not a 2xx | No | WHY NOT: non-idempotent client: no fatal state; a failed produce is returned to the HTTP caller as an error. Based on the in-file comment and the component's documented behaviour; not exercised. |
+| 25 | openddil-demo:benthos-ingest.yaml:24 | bento (`kafka`) | defaulted (no idempotence field); `max_retries: 3` | No: no template or compose file references this file | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
+| 26 | openddil-demo:relay.yaml:12 | bento (`kafka`) | defaulted; `max_retries: 0` | No: no template or compose file references this file | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
+| 27 | openddil-demo:relay-edge-01.yaml:15 | bento (`kafka`) | defaulted; `max_retries: 0` | No: mounted by `docker-compose.yml:566` only | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
+| 28 | openddil-demo:relay-edge-02.yaml:13 | bento (`kafka`) | defaulted; `max_retries: 0` | No: mounted by `docker-compose.yml:583` only | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
+| 29 | openddil-demo:relay-edge-03.yaml:13 | bento (`kafka`) | defaulted; `max_retries: 0` | No: mounted by `docker-compose.yml:600` only | No | n/a | WHY NOT: not deployed by the chart (dev/compose only). |
+| 30 | openddil-regional-stack:connect/redpanda-connect.yaml:56 | bento (`kafka_franz`) | explicit `idempotent_write: true` (L68) | No: standalone compose stack (`docker-compose.yml:150`); not a chart template | No | n/a | WHY NOT: not deployed by the chart (compose only). If it is run as a long-lived bridge, it needs the same relay-stall liveness as the chart's bridge. |
+| 31 | openddil-customer-bundle-example:relay/relay-sim-a-amqp.yaml:51 | bento (`kafka_franz`) | defaulted (component default true); `max_in_flight: 64` | No: `docker-compose.customer.yml:75` only; the chart takes connect configs from the runtime bundle, not from this example | No | n/a | WHY NOT: not deployed by the chart (compose only, example bundle). |
+| 32 | openddil-customer-bundle-example:relay/openddil-customer-relay.yaml:63 (`ingress-dlq`) | bento (`kafka_franz`) | defaulted | No: `docker-compose.customer.yml:97` only | No | n/a | WHY NOT: not deployed by the chart (compose only, example bundle). |
+| 33 | openddil-customer-bundle-example:relay/openddil-customer-relay.yaml:67 (`raw-sensor-stream`) | bento (`kafka_franz`) | defaulted; `max_in_flight: 64` | No: `docker-compose.customer.yml:97` only | No | n/a | WHY NOT: not deployed by the chart (compose only, example bundle). |
 
 Counts per repo (rows): sensor-ingest 3, cm-service 2, logistics-fusion-service 1, tactical-agents 2, stack 1,
-logistics-sim 1, projector 1, demo 5 python (rows 12-16) + 9 connect (rows 21-29), edge-python 1, edge-dotnet 1,
+logistics-sim 1, projector 1, demo 5 python (rows 12-16) + 9 Bento (rows 21-29), edge-python 1, edge-dotnet 1,
 helm 2, regional-stack 1, customer-bundle-example 3.
 
 Verdict totals: FAILS FAST 6 (rows 1, 4, 6, 7, 12, 13); WHY NOT 27; GAP 0.
@@ -109,7 +109,7 @@ Run from the directory that contains the `openddil-*` repos. Excluded: `wt/`, `_
 and tests.
 
 ```sh
-# 1. Python producers and connect outputs (all producer constructions, Python + .NET + connect keys)
+# 1. Python producers and Bento outputs (all producer constructions, Python + .NET + Bento keys)
 grep -rnE --include=*.py --include=*.cs --include=*.yaml --include=*.yml --include=*.tpl --include=*.toml \
   -e 'Producer\(|ProducerBuilder|^\s*(kafka|kafka_franz):' . \
   | grep -vE '/(wt|_scratch|node_modules|\.venv|venv)/|/tests?/|test_|_test\.|conftest'
@@ -117,7 +117,7 @@ grep -rnE --include=*.py --include=*.cs --include=*.yaml --include=*.yml --inclu
 # 2. Other producer class names (expect no hits beyond the above)
 grep -rnE --include=*.py 'KafkaProducer\(|AIOKafkaProducer\(' . | grep -vE '/(wt|_scratch|node_modules|\.venv)/|/tests?/|test_'
 
-# 3. Connect blocks are inputs or outputs: classify by the enclosing key
+# 3. Bento blocks are inputs or outputs: classify by the enclosing key
 grep -nE '^(input|output):|^\s+(kafka|kafka_franz):' <file>
 
 # 4. Chart deployment matching
@@ -129,8 +129,8 @@ grep -rn 'asterix_ingestor\|dds_ingestor\|fleet_simulator\|ltamds_simulator\|rel
 ```
 
 The first grep returns 48 lines. 34 are producer construction sites: the 33 table rows, with row 10 appearing twice
-(`HqProducer(` at its call site and `AIOKafkaProducer(` at the construction). The other 14 are not producers: 9 connect
-`input:` blocks (`connect-egress.yaml:23`, `openddil-customer-connect.yaml:23`, `redpanda-connect-edge-01/02/03.yaml`,
-`redpanda-connect.yaml`, regional-stack `redpanda-connect.yaml:26`, helm `_helpers.tpl:1109` and `:1262`), 4
+(`HqProducer(` at its call site and `AIOKafkaProducer(` at the construction). The other 14 are not producers: 9 Bento
+`input:` blocks (`relay-egress.yaml:23`, `openddil-customer-relay.yaml:23`, `relay-edge-01/02/03.yaml`,
+`relay.yaml`, regional-stack `redpanda-connect.yaml:26`, helm `_helpers.tpl:1109` and `:1262`), 4
 config-schema `kafka:` keys (`config.py`, `config.yaml` in sensor-ingest and tactical-agents), and the console config at
 `openddil-regional-stack/docker-compose.yml:96`.

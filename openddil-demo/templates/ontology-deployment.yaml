@@ -2,7 +2,7 @@
 Deployment-side ontology layer (releasability.deploymentLayer). One ConfigMap
 carrying whole-file replacements, rendered only when at least one is set. It
 renders whether or not releasability.enabled is true: the ontology readers
-(Connect, fusion, the logistics sim) use the ontology either way.
+(Bento, fusion, the logistics sim) use the ontology either way.
 */ -}}
 {{- $layer := .Values.releasability.deploymentLayer }}
 {{- if or $layer.releasabilityYaml $layer.usersYaml $layer.usersPromotedYaml $layer.disConditionBaselinesYaml }}

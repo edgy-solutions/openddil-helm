@@ -52,7 +52,7 @@
 # the right image at the right registry still has to be allowed through.
 #
 # Pass 4 reads k8s manifests only. `docker-compose.customer.yml` in that repo
-# names two more images (a connect and a rabbitmq) and they are deliberately
+# names two more images (a Bento relay and a rabbitmq) and they are deliberately
 # out of scope: this inventory is what a site copies to run the CHART, and
 # that compose file is a different deployment whose registry story is the
 # customer's. Stated so the gap is a decision rather than an oversight.
@@ -121,7 +121,7 @@ trap 'rm -rf "$TMP"' EXIT
 # tierNode.tiers stays empty, which means every configured edge takes the
 # kit. That renders the per-tier store, atlas job, restate, electric, topaz,
 # PEP and frontend. The one tier path it does not reach is the uplink relay
-# (needs hasChildren), whose image is redpandadata/connect via
+# (needs hasChildren), whose image is warpstreamlabs/bento via
 # edgeHqBridge.image — already rendered by the edge bridge in every pass.
 # -----------------------------------------------------------------------------
 cat > "$TMP/ci-enable.yaml" <<'YAML'

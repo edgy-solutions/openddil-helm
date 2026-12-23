@@ -277,7 +277,7 @@ one that serves /metrics.
 {{- $inflightSources := list }}
 {{- if $loopOn }}
 {{- range $root.Values.edges }}
-{{- $inflightSources = append $inflightSources (printf "http://%s-redpanda-connect-%s-metrics%s:%v/metrics" $root.Release.Name .id (include "openddil.svcDomain" $root) $root.Values.redpandaConnect.httpPort) }}
+{{- $inflightSources = append $inflightSources (printf "http://%s-relay-%s-metrics%s:%v/metrics" $root.Release.Name .id (include "openddil.svcDomain" $root) $root.Values.relay.httpPort) }}
 {{- end }}
 {{- end }}
 ---
@@ -306,21 +306,21 @@ metadata:
     {{- include "openddil.labels" $root | nindent 4 }}
 {{- range $root.Values.edges }}
 ---
-# Headless Service over this edge's Connect pods, so exercise-control can read
-# the metrics endpoint (the Connect Deployment has no Service of its own).
+# Headless Service over this edge's Bento pods, so exercise-control can read
+# the metrics endpoint (the Bento Deployment has no Service of its own).
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $root.Release.Name }}-redpanda-connect-{{ .id }}-metrics
+  name: {{ $root.Release.Name }}-relay-{{ .id }}-metrics
   labels:
     {{- include "openddil.labels" $root | nindent 4 }}
 spec:
   clusterIP: None
   ports:
-    - port: {{ $root.Values.redpandaConnect.httpPort }}
+    - port: {{ $root.Values.relay.httpPort }}
       name: metrics
   selector:
-    {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-connect-%s" .id) "root" $root) | nindent 4 }}
+    {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" .id) "root" $root) | nindent 4 }}
 {{- end }}
 {{- end }}
 ---
@@ -530,15 +530,15 @@ spec:
       ports:
         - port: {{ $root.Values.sensorIngest.httpPort }}
     {{- if $loopOn }}
-    # The loop's in-flight count: each edge's Connect metrics, read-only.
+    # The loop's in-flight count: each edge's Bento metrics, read-only.
     - to:
         {{- range $root.Values.edges }}
         - podSelector:
             matchLabels:
-              {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-connect-%s" .id) "root" $root) | nindent 14 }}
+              {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" .id) "root" $root) | nindent 14 }}
         {{- end }}
       ports:
-        - port: {{ $root.Values.redpandaConnect.httpPort }}
+        - port: {{ $root.Values.relay.httpPort }}
     {{- end }}
     {{- if $stubOn }}
     # The lab/test stub adapter.

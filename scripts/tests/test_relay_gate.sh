@@ -3,11 +3,11 @@
 # test_relay_gate.sh -- offline proof that the two cross-tier relays wait for
 # their destination instead of exiting, and that the wait actually behaves.
 #
-# The relays (edge-hq-bridge `bridge`, tier-uplink `uplink`) use Connect's
+# The relays (edge-hq-bridge `bridge`, tier-uplink `uplink`) use Bento's
 # legacy kafka output, which dials its brokers at init and EXITS if it cannot.
 # Under a sever that put them in a kubelet back-off (10 .. 300 s) that does not
 # react to the network returning. relayGate wraps them in a shell that polls
-# the destination, then execs Connect.
+# the destination, then execs Bento.
 #
 # A render can carry Secrets, so NO full render is written to disk: helm's
 # output is piped through a python filter that keeps only the relay
@@ -18,12 +18,12 @@
 #
 # Cases:
 #   A. default render: every bridge and uplink has command /bin/sh -c, a script
-#      with `nc -z` and `exec /redpanda-connect "$@"`, the original args, and
+#      with `nc -z` and `exec /bento "$@"`, the original args, and
 #      DEST_HOST/DEST_PORT. At least one of each kind.
 #   B. relayGate.enabled=false: no command, original args.
 #   C. relayStallProbe.enabled=false: DEST_* still present, gate still
 #      rendered, no livenessProbe.
-#   D. behaviour: nc fails 3 times then succeeds -> 4 nc calls, Connect stub
+#   D. behaviour: nc fails 3 times then succeeds -> 4 nc calls, Bento stub
 #      called once with the original args, one "unreachable" and one
 #      "reachable after 3" log line.
 #   E. behaviour: reachable at once -> 1 nc call, no "unreachable" line.
@@ -59,7 +59,7 @@ PYEOF
 cat > "$TMP/check.py" <<'PYEOF'
 import sys, json
 mode = sys.argv[1]
-want = {"bridge": ["--chilled", "run", "/connect.yaml"], "uplink": ["-c", "/connect/connect.yaml"]}
+want = {"bridge": ["--chilled", "run", "/relay.yaml"], "uplink": ["-c", "/relay/relay.yaml"]}
 seen = {"bridge": 0, "uplink": 0}
 bad = []
 for line in sys.stdin:
@@ -79,7 +79,7 @@ for line in sys.stdin:
             continue
         if not cmd or cmd[:2] != ["/bin/sh", "-c"] or len(cmd) < 3:
             bad.append(who + ": no /bin/sh -c command"); continue
-        if "nc -z" not in cmd[2] or 'exec /redpanda-connect "$@"' not in cmd[2]:
+        if "nc -z" not in cmd[2] or 'exec /bento "$@"' not in cmd[2]:
             bad.append(who + ": script lacks nc -z / exec")
         if not {"DEST_HOST", "DEST_PORT"} <= env:
             bad.append(who + ": DEST_HOST/DEST_PORT missing")
@@ -133,38 +133,38 @@ cat > "$TMP/bin/nc" <<NCEOF
 c=\$(cat "$TMP/nc.count" 2>/dev/null || echo 0); c=\$((c+1)); echo \$c > "$TMP/nc.count"
 [ "\$c" -gt "\$(cat "$TMP/nc.fails")" ]
 NCEOF
-cat > "$TMP/connect-stub" <<CSEOF
+cat > "$TMP/relay-stub" <<CSEOF
 #!/bin/sh
-echo "\$*" >> "$TMP/connect.argv"
+echo "\$*" >> "$TMP/relay.argv"
 CSEOF
-chmod +x "$TMP/bin/nc" "$TMP/connect-stub"
-sed "s#/redpanda-connect#$TMP/connect-stub#" "$TMP/gate1.sh" > "$TMP/gate-run.sh"
+chmod +x "$TMP/bin/nc" "$TMP/relay-stub"
+sed "s#/bento#$TMP/relay-stub#" "$TMP/gate1.sh" > "$TMP/gate-run.sh"
 
 gate_run() { # number of nc failures before success
-  rm -f "$TMP/nc.count" "$TMP/connect.argv"; echo "$1" > "$TMP/nc.fails"
+  rm -f "$TMP/nc.count" "$TMP/relay.argv"; echo "$1" > "$TMP/nc.fails"
   PATH="$TMP/bin:$PATH" DEST_HOST=parent.example DEST_PORT=9092 \
-    sh "$TMP/gate-run.sh" --chilled run /connect.yaml > "$TMP/gate.log" 2>&1
+    sh "$TMP/gate-run.sh" --chilled run /relay.yaml > "$TMP/gate.log" 2>&1
 }
 
 F0=$FAIL
 gate_run 3
 ncs="$(cat "$TMP/nc.count" 2>/dev/null || echo 0)"
-nconn="$(wc -l < "$TMP/connect.argv" 2>/dev/null || echo 0)"
+nconn="$(wc -l < "$TMP/relay.argv" 2>/dev/null || echo 0)"
 [ "$ncs" -eq 4 ] || fail "D: expected 4 nc calls, saw $ncs"
-[ "$nconn" -eq 1 ] && [ "$(cat "$TMP/connect.argv")" = "--chilled run /connect.yaml" ] \
-  || fail "D: connect stub not called once with the original args: $(cat "$TMP/connect.argv" 2>/dev/null)"
+[ "$nconn" -eq 1 ] && [ "$(cat "$TMP/relay.argv")" = "--chilled run /relay.yaml" ] \
+  || fail "D: relay stub not called once with the original args: $(cat "$TMP/relay.argv" 2>/dev/null)"
 [ "$(grep -c unreachable "$TMP/gate.log")" -eq 1 ] || fail "D: expected one unreachable line"
 [ "$(grep -c 'reachable after 3' "$TMP/gate.log")" -eq 1 ] || fail "D: expected one 'reachable after 3' line"
-[ "$FAIL" -eq "$F0" ] && pass "D: 4 nc calls, connect once with original args, 1 unreachable + 1 reachable-after-3 line"
+[ "$FAIL" -eq "$F0" ] && pass "D: 4 nc calls, relay once with original args, 1 unreachable + 1 reachable-after-3 line"
 
 F0=$FAIL
 gate_run 0
 ncs="$(cat "$TMP/nc.count" 2>/dev/null || echo 0)"
-nconn="$(wc -l < "$TMP/connect.argv" 2>/dev/null || echo 0)"
+nconn="$(wc -l < "$TMP/relay.argv" 2>/dev/null || echo 0)"
 [ "$ncs" -eq 1 ] || fail "E: expected 1 nc call, saw $ncs"
-[ "$nconn" -eq 1 ] || fail "E: connect stub not called once"
+[ "$nconn" -eq 1 ] || fail "E: relay stub not called once"
 grep -q unreachable "$TMP/gate.log" && fail "E: unreachable logged though reachable at once"
 grep -q 'reachable after' "$TMP/gate.log" && fail "E: 'reachable after' logged though reachable at once"
-[ "$FAIL" -eq "$F0" ] && pass "E: reachable at once -> 1 nc call, no wait lines, connect once"
+[ "$FAIL" -eq "$F0" ] && pass "E: reachable at once -> 1 nc call, no wait lines, relay once"
 
 exit $FAIL
