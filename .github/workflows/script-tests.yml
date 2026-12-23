@@ -1,0 +1,111 @@
+name: Script tests
+
+# Shell tests under scripts/tests that no other workflow runs. Each one here was run
+# against master with the same stand-ins this job installs, and passed.
+#
+# Left out, and why:
+# - tests that write a chart render to disk: they run here once they filter what
+#   they write;
+# - compose-kubectl-shim.sh: a sourced helper for the compose stack, not a test;
+# - test-completeness-sparse-producer.sh: it fails at master and at its own commit,
+#   and has a fix of its own to come.
+#
+# Sourcing scripts/reset-scenario.sh with RESET_SCENARIO_SOURCE_ONLY=1 still runs its
+# top-level discovery, which calls kubectl. So the reset tests reach whatever
+# kubectl is first on PATH. The first step puts a refusing stand-in there, for kubectl
+# and for every other program that could reach a cluster or a database, so this job
+# can never reach one. A test's own stubs go in front of these, as they do locally.
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "scripts/**"
+      - ".github/workflows/script-tests.yml"
+  pull_request:
+    paths:
+      - "scripts/**"
+      - ".github/workflows/script-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  script-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # electric_secret_scripts.sh and test_reset_restate_halt.sh read older
+          # copies of scripts from history.
+          fetch-depth: 0
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.16.2"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install pyyaml
+
+      - name: Refusing stand-ins first on PATH
+        run: |
+          d="$RUNNER_TEMP/refuse-bin"
+          mkdir -p "$d"
+          for p in kubectl rpk psql docker podman ssh socat nc gh; do
+            printf '#!/bin/sh\necho "refused: %s $*" >&2\nexit 97\n' "$p" > "$d/$p"
+            chmod +x "$d/$p"
+          done
+          echo "$d" >> "$GITHUB_PATH"
+
+      - name: electric_secret_scripts
+        run: bash scripts/tests/electric_secret_scripts.sh
+      - name: test-completeness-declaration-state
+        run: bash scripts/tests/test-completeness-declaration-state.sh
+      - name: test-completeness-declared-extra
+        run: bash scripts/tests/test-completeness-declared-extra.sh
+      - name: test-effector-consumer-parse
+        run: bash scripts/tests/test-effector-consumer-parse.sh
+      - name: test-subscription-liveness
+        run: bash scripts/tests/test-subscription-liveness.sh
+      - name: test_exercise_restart_env
+        run: bash scripts/tests/test_exercise_restart_env.sh
+      - name: test_require_cluster_allowlist
+        run: bash scripts/tests/test_require_cluster_allowlist.sh
+      - name: test_require_cluster_incluster
+        run: bash scripts/tests/test_require_cluster_incluster.sh
+      - name: test_restart_exercise
+        run: bash scripts/tests/test_restart_exercise.sh
+      - name: test_reset_aggregator_check
+        run: bash scripts/tests/test_reset_aggregator_check.sh
+      - name: test_reset_clear_declarations
+        run: bash scripts/tests/test_reset_clear_declarations.sh
+      - name: test_reset_electric_clear
+        run: bash scripts/tests/test_reset_electric_clear.sh
+      - name: test_reset_exercise_record
+        run: bash scripts/tests/test_reset_exercise_record.sh
+      - name: test_reset_first_rollup
+        run: bash scripts/tests/test_reset_first_rollup.sh
+      - name: test_reset_heartbeat_topics
+        run: bash scripts/tests/test_reset_heartbeat_topics.sh
+      - name: test_reset_ownership
+        run: bash scripts/tests/test_reset_ownership.sh
+      - name: test_reset_policytrim
+        run: bash scripts/tests/test_reset_policytrim.sh
+      - name: test_reset_quick
+        run: bash scripts/tests/test_reset_quick.sh
+      - name: test_reset_quick_fast
+        run: bash scripts/tests/test_reset_quick_fast.sh
+      - name: test_reset_restate_backlog
+        run: bash scripts/tests/test_reset_restate_backlog.sh
+      - name: test_reset_restate_halt
+        run: bash scripts/tests/test_reset_restate_halt.sh
+      - name: test_reset_restate_kill
+        run: bash scripts/tests/test_reset_restate_kill.sh
+      - name: test_reset_simulator_discovery
+        run: bash scripts/tests/test_reset_simulator_discovery.sh
+      - name: test_reset_writer_census
+        run: bash scripts/tests/test_reset_writer_census.sh
