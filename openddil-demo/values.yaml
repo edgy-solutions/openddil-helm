@@ -279,8 +279,10 @@ redpandaHq:
 # without its resource kinds Helm refuses the install with a "no matches for
 # kind" error before anything is applied.
 # One broker per pool, node id 0. The uplink advertisement is written for
-# broker 0; if the operator gave the pod another id it would not apply. This
-# has not been run against an operator.
+# broker 0; if the operator gave the pod another id it would not apply.
+# scripts/check-kafka-node-ids.sh reads each pool's ids after an install and
+# fails when one is not 0; run it before any sever. This has not been run
+# against an operator.
 broker:
   kind: redpanda
   kafka:

@@ -41,6 +41,8 @@ on:
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "scripts/tests/test_broker_kind_kafka.sh"
+      - "scripts/check-kafka-node-ids.sh"
+      - "scripts/tests/test_check_kafka_node_ids.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -73,6 +75,8 @@ on:
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "scripts/tests/test_broker_kind_kafka.sh"
+      - "scripts/check-kafka-node-ids.sh"
+      - "scripts/tests/test_check_kafka_node_ids.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -329,6 +333,10 @@ jobs:
       # Strimzi objects under the same Service names. Exit 2 (no python with PyYAML) fails the step.
       - name: Broker kind render test
         run: bash scripts/tests/test_broker_kind_kafka.sh
+
+      # The node id check against a stand-in kubectl: no cluster is reached. Exit 2 (no helm) fails the step.
+      - name: Kafka node id check test
+        run: bash scripts/tests/test_check_kafka_node_ids.sh
 
       # One plant: the Kafka template stops reading the topic operator resources. The test must
       # exit non-zero AND print the E line it breaks. The sed pattern is in single quotes on purpose: it is
