@@ -18,8 +18,10 @@
 #       alter an off render. What CI keeps is G7 and G8 (off is off).
 #   G1  every container named pep runs the gateway image, and their count is
 #       the one typed for the shape (a count of 0 fails)
-#   G2  nothing else moves: with the pep images put back, the on and off
-#       renders are equal; the containers typed for the shape (the two realm
+#   G2  nothing else moves: with the pep images put back, and the two
+#       additions of G10 and G11 taken out of the pep pods where they are
+#       exactly as typed here, the on and off renders are equal; the
+#       containers typed for the shape (the two realm
 #       init steps, the exercise control adapter) are rendered and still use
 #       the stock image. The pre-flight hook's probe Job is left out of this
 #       comparison, because its list is meant to move with the image (G9).
@@ -28,13 +30,25 @@
 #   G4  a tag instead of a digest; with both, the digest wins
 #   G5  global registry and prefix apply
 #   G6  refusals: no pin, a string for the switch, no name, a digest that is
-#       not sha256: and 64 lowercase hex characters (six forms)
-#   G7  off with a digest set equals the plain off render
+#       not sha256: and 64 lowercase hex characters (eight forms, two of them
+#       a good digest with a blank in front or a line end after it), and an
+#       fsGroup that is not a whole number from 1 to 2147483647 (five forms,
+#       with handle state off, and one with it on)
+#   G7  off is off: with a digest set, with handle state and an fsGroup set,
+#       and with an fsGroup the on render would refuse
 #   G8  defaults: the switch does nothing where no PEP renders
 #   G9  the pre-flight hook (the images-pullable Job) probes what the switch
 #       makes the workloads run: the gateway image is probed; the stock image
 #       is probed exactly when a container still runs it; and the hook's list
 #       differs from the off render's by those two images and nothing else
+#   G10 the bundle loader of every pep pod ends with six lines that give every
+#       user read access to its three copies (folders: read and search), after
+#       the script the off render has, unchanged; no other loader has them
+#       (that half is G2's equality). The gateway image runs as its own user.
+#   G11 the pod-level group: with handle state on, every pep pod sets fsGroup
+#       and nothing else at pod level (the handle volume has to be writable by
+#       the image's user); with it off, no pep pod sets a pod-level
+#       securityContext; off with handle state on sets none either
 #
 # Exit: 0 all pass, 1 a failure, 2 not run (no helm, or no PyYAML).
 # Env: CHART (default ../../openddil-demo), BASE_CHART (optional).
@@ -65,6 +79,9 @@ ON_ARGS=(--set releasability.pep.gatewayImage.enabled=true --set "releasability.
 # with an identity replica); all three must stay on the stock image (G2 sees
 # one move if the helper reaches it). The args are split on spaces, with
 # globbing off, so no value holds a space.
+# realm-users and realm-import each render ONE of the two realm init steps, so
+# a stock-image condition that forgets either one fails G9 here, and not only
+# in the chart's own image guard. handle is the tiers shape with handle state.
 REALM_EDGES='[{"id":"edge-01","region":"region-east","udpPort":62040,"publicOrigin":"http://edge-01.example.test","identity":{"replica":true}}]'
 REALM_USERS='"[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"username\":\"extra-user\"}]"'
 declare -A SHAPE_ARGS=(
@@ -73,11 +90,16 @@ declare -A SHAPE_ARGS=(
   [fixture]="-f $FIXTURE"
   [exercise]="--set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=http://adapter.invalid:8080"
   [realm]="--set releasability.enabled=true --set tierNode.enabled=true --set releasability.keycloak.enabled=true --set releasability.oidc.enabled=true --set-json edges=$REALM_EDGES --set-json releasability.deploymentLayer.realmUsersJson=$REALM_USERS"
+  [realm-users]="--set releasability.enabled=true --set releasability.keycloak.enabled=true --set-json releasability.deploymentLayer.realmUsersJson=$REALM_USERS"
+  [realm-import]="--set releasability.enabled=true --set tierNode.enabled=true --set releasability.keycloak.enabled=true --set releasability.oidc.enabled=true --set-json edges=$REALM_EDGES"
+  [handle]="--set releasability.enabled=true --set tierNode.enabled=true --set releasability.pep.handleState.enabled=true"
   [defaults]=""
 )
-declare -A SHAPE_PEPS=([hub]=1 [tiers]=6 [fixture]=2 [exercise]=1 [realm]=4 [defaults]=0)
+declare -A SHAPE_PEPS=([hub]=1 [tiers]=6 [fixture]=2 [exercise]=1 [realm]=4 [realm-users]=1 [realm-import]=4 [handle]=6 [defaults]=0)
 # shape name -> containers that must be rendered on the stock image with the switch on
-declare -A SHAPE_STOCK=([hub]="" [tiers]="" [fixture]="" [exercise]="exercise-control" [realm]="merge-realm-users,import-realm")
+declare -A SHAPE_STOCK=([hub]="" [tiers]="" [fixture]="" [exercise]="exercise-control" [realm]="merge-realm-users,import-realm" [realm-users]="merge-realm-users" [realm-import]="import-realm" [handle]="")
+# shape name -> 1 when the shape turns handle state on (G11)
+declare -A SHAPE_HANDLE=([handle]=1)
 
 FAIL=0
 pass() { echo "PASS $1"; }
@@ -137,8 +159,32 @@ elif mode == "g2":
         for c in pods(d).get("containers") or []:
             if c.get("name") == "pep":
                 want[d["metadata"]["name"] + "/" + d["kind"]] = c["image"]
+    handle = len(sys.argv) > 3 and sys.argv[3] == "1"
+    offdoc = {d["metadata"]["name"] + "/" + d["kind"]: d for d in off}
+    def loader(d):
+        for c in pods(d).get("initContainers") or []:
+            if c.get("name") == "bundle-loader":
+                return c
+        return {"command": ["", "", ""]}
+    # the six lines G10 expects after the off script, comment lines aside
+    FIND = ["find \"/shared/%s\" -type %s -exec chmod %s {} \\;" % (dst, kind, mode)
+            for dst in ("app", "ontology", "baselines") for kind, mode in (("d", "a+rx"), ("f", "a+r"))]
+    loader_bad, group_bad = [], []
     for d, c in peps(docs):
-        c["image"] = want[d["metadata"]["name"] + "/" + d["kind"]]
+        key = d["metadata"]["name"] + "/" + d["kind"]
+        c["image"] = want[key]
+        on_l, off_l = loader(d), loader(offdoc[key])
+        on_s, off_s = on_l["command"][2].splitlines(), off_l["command"][2].splitlines()
+        added = [l.strip() for l in on_s[len(off_s):] if not l.strip().startswith("#")]
+        if off_s and on_s[:len(off_s)] == off_s and added == FIND:
+            on_l["command"][2] = off_l["command"][2]
+        else:
+            loader_bad.append(key)
+        sc = pods(d).get("securityContext")
+        if sc == ({"fsGroup": 10001} if handle else None):
+            pods(d).pop("securityContext", None)
+        else:
+            group_bad.append(key + " has " + json.dumps(sc))
     docs = [d for d in docs if not is_probe(d)]
     off = [d for d in off if not is_probe(d)]
     stock = sorted({
@@ -146,7 +192,7 @@ elif mode == "g2":
         for c in (pods(d).get("initContainers") or []) + (pods(d).get("containers") or [])
         if str(c.get("image", "")).startswith("python")
     })
-    print(json.dumps({"equal": docs == off, "stock": stock}))
+    print(json.dumps({"equal": docs == off, "stock": stock, "loader": loader_bad, "group": group_bad}))
 elif mode == "g9":
     # H: what the hook probes. R: what every other pod template runs.
     H, R, n = set(), set(), 0
@@ -157,13 +203,15 @@ elif mode == "g9":
         else:
             R |= {c["image"] for k in ("containers", "initContainers") for c in pods(d).get(k) or []}
     print(json.dumps({"jobs": n, "H": sorted(H), "R": sorted(R)}))
+elif mode == "sc":
+    print(json.dumps([pods(d).get("securityContext") for d, _ in peps(docs)]))
 elif mode == "dump":
     print(json.dumps(docs))
 '
 
 images() { "$PY" -c "$READER" images; }
 
-for shape in hub tiers fixture exercise realm defaults; do
+for shape in hub tiers fixture exercise realm realm-users realm-import handle defaults; do
   # shellcheck disable=SC2206
   set -f; args=(${SHAPE_ARGS[$shape]}); set +f
   OFF="$(render "$CHART" "${args[@]}")"
@@ -173,7 +221,7 @@ for shape in hub tiers fixture exercise realm defaults; do
   # G0
   if [ -n "$BASE_CHART" ]; then
     BASE="$(render "$BASE_CHART" "${args[@]}")"
-    if [ "$shape" = realm ]; then
+    if [ "$shape" = realm ] || [ "$shape" = realm-import ]; then
       # parsed, with the generated credential's values left out (see the reader)
       if [ -n "$BASE" ] && [ "$(printf '%s' "$OFF" | "$PY" -c "$READER" dump)" = "$(printf '%s' "$BASE" | "$PY" -c "$READER" dump)" ]; then
         pass "G0 $shape: off render equals BASE_CHART's (parsed; the generated admin credential's values not compared)"
@@ -203,7 +251,7 @@ print("ok" if n > 0 and len(imgs) == n and all(i == img for i in imgs) else "bad
   if [ "$ok" = ok ]; then pass "G1 $shape: $want pep container(s) run the gateway image"; else fail "G1 $shape: expected $want at $GW@$DIGEST, got $ok"; fi
 
   # G2
-  g2="$(printf '%s' "$ON" | "$PY" -c "$READER" g2 <(printf '%s' "$OFF" | "$PY" -c "$READER" dump))"
+  g2="$(printf '%s' "$ON" | "$PY" -c "$READER" g2 <(printf '%s' "$OFF" | "$PY" -c "$READER" dump) "${SHAPE_HANDLE[$shape]:-0}")"
   g2ok="$(printf '%s' "$g2" | "$PY" -c '
 import sys, json
 r = json.load(sys.stdin)
@@ -214,6 +262,24 @@ print("ok" if r["equal"] and (shape != "tiers" or r["stock"]) and not missing el
 ' "$shape" "${SHAPE_STOCK[$shape]}")"
   if [ "$g2ok" = ok ]; then pass "G2 $shape: nothing but the pep images moves ($(printf '%s' "$g2" | "$PY" -c 'import sys,json; print(",".join(json.load(sys.stdin)["stock"]) or "no stock-image container")'))"
   else fail "G2 $shape: $g2ok"; fi
+
+  # G10 and G11, read from the same comparison. G10 also needs G2: "no other
+  # loader has the lines" is G2's equality.
+  g10="$(printf '%s' "$g2" | "$PY" -c '
+import sys, json
+r = json.load(sys.stdin)
+print("ok" if not r["loader"] else "the loader script is not the off script plus the six lines in: " + ", ".join(r["loader"]))
+')"
+  if [ "$g10" = ok ] && [ "$g2ok" = ok ]; then pass "G10 $shape: the loader of each of $want pep pod(s) ends by making its three copies readable, and no other loader does"
+  else fail "G10 $shape: ${g10:-not read} (G2: $g2ok)"; fi
+  g11="$(printf '%s' "$g2" | "$PY" -c '
+import sys, json
+r = json.load(sys.stdin)
+print("ok" if not r["group"] else "; ".join(r["group"]))
+')"
+  if [ "$g11" = ok ] && [ "${SHAPE_HANDLE[$shape]:-0}" = 1 ]; then pass "G11 $shape: each of $want pep pod(s) sets fsGroup 10001 and nothing else at pod level"
+  elif [ "$g11" = ok ]; then pass "G11 $shape: no pep pod sets a pod-level securityContext"
+  else fail "G11 $shape: ${g11:-not read}"; fi
 
   # G3
   g3="$(printf '%s' "$ON" | "$PY" -c "$READER" g3)"
@@ -291,10 +357,43 @@ bad_digest "without the sha256: prefix" "$HEX64"
 bad_digest "with another algorithm's prefix" "sha512:$HEX64"
 bad_digest "in upper case" "sha256:$(printf 'A%.0s' $(seq 1 64))"
 bad_digest "with a tag in front" "$TAG@sha256:$HEX64"
+# Two forms a values file can give without anyone seeing them: a blank in front
+# (a quoted value) and a line end after (a block scalar). Passed as JSON so
+# that neither the shell nor helm's own parser can drop the extra character.
+bad_digest_json() { # label, the digest as a JSON string
+  refuse "a digest $1 is refused" "releasability.pep.gatewayImage.digest sha256:" \
+    --set releasability.pep.gatewayImage.enabled=true --set "releasability.pep.gatewayImage.tag=$TAG" \
+    --set-json "releasability.pep.gatewayImage.digest=$2"
+}
+bad_digest_json "with a blank in front" "\" sha256:$HEX64\""
+bad_digest_json "with a line end after it" "\"sha256:$HEX64\\n\""
+bad_group() { # label, helm args... (handle state off: the value is checked whenever the switch is on)
+  local label="$1"; shift
+  refuse "$label" "releasability.pep.gatewayImage.fsGroup 2147483647" "${ON_ARGS[@]}" "$@"
+}
+bad_group "an fsGroup of 0 is refused" --set releasability.pep.gatewayImage.fsGroup=0
+bad_group "a negative fsGroup is refused" --set releasability.pep.gatewayImage.fsGroup=-1
+bad_group "an fsGroup that is not a number is refused" --set-string releasability.pep.gatewayImage.fsGroup=pep
+bad_group "an fsGroup with a fraction is refused" --set releasability.pep.gatewayImage.fsGroup=1.5
+bad_group "an fsGroup of 4294967296 is refused" --set releasability.pep.gatewayImage.fsGroup=4294967296
+bad_group "an fsGroup of 0 is refused with handle state on too" --set releasability.pep.gatewayImage.fsGroup=0 \
+  --set releasability.pep.handleState.enabled=true
 
 # G7
 g7="$(render "$CHART" "${HUB[@]}" --set releasability.pep.gatewayImage.enabled=false --set "releasability.pep.gatewayImage.digest=$DIGEST")"
 if [ -n "$g7" ] && [ "$g7" = "$OFFHUB" ]; then pass "G7 hub: off with a digest set equals the plain off render"; else fail "G7 hub: differs from the plain off render"; fi
+g7="$(render "$CHART" "${HUB[@]}" --set releasability.pep.gatewayImage.fsGroup=0)"
+if [ -n "$g7" ] && [ "$g7" = "$OFFHUB" ]; then pass "G7 hub: off with an fsGroup the on render refuses equals the plain off render"; else fail "G7 hub: off with fsGroup=0 differs from the plain off render"; fi
+HANDLE=(--set releasability.pep.handleState.enabled=true)
+OFFHANDLE="$(render "$CHART" "${HUB[@]}" "${HANDLE[@]}")"
+g7="$(render "$CHART" "${HUB[@]}" "${HANDLE[@]}" --set releasability.pep.gatewayImage.fsGroup=12345 --set "releasability.pep.gatewayImage.digest=$DIGEST")"
+if [ -n "$g7" ] && [ "$g7" = "$OFFHANDLE" ]; then pass "G7 hub: off with handle state on, a digest and an fsGroup set equals off with handle state on"; else fail "G7 hub: off with handle state on differs once a digest and an fsGroup are set"; fi
+
+# G11, the two cases the shapes do not carry
+s="$(printf '%s' "$OFFHANDLE" | "$PY" -c "$READER" sc)"
+if [ "$s" = "[null]" ]; then pass "G11 hub: off with handle state on sets no pod-level securityContext on the pep pod"; else fail "G11 hub: off with handle state on gave $s"; fi
+s="$(render "$CHART" "${HUB[@]}" "${ON_ARGS[@]}" "${HANDLE[@]}" --set releasability.pep.gatewayImage.fsGroup=12345 | "$PY" -c "$READER" sc)"
+if [ "$s" = '[{"fsGroup": 12345}]' ]; then pass "G11 hub: on with handle state on and fsGroup=12345 sets that group"; else fail "G11 hub: fsGroup=12345 gave $s"; fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "test_pep_gateway_image_render.sh: ALL PASS"; else echo "test_pep_gateway_image_render.sh: $FAIL FAILED"; fi

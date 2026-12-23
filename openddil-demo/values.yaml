@@ -2471,11 +2471,23 @@ releasability:
     # libraries, turning this off puts the PEP back on the stock image and it
     # fails at import when it starts. Go back by pinning the earlier bundle
     # as well, or not at all.
+    # A tag alone is accepted, as for every other OpenDDIL image, because a
+    # mirror that repacks an image changes its digest and keeps its tag. A tag
+    # is not a content pin: a retag changes what a restarted pod runs. Pin by
+    # digest wherever the registry is the one the image was published to.
+    # The image runs as its own user, not as root. Two things follow when the
+    # switch is on. The bundle loader of the two PEP pods ends by giving every
+    # user read access to its copies. And with handleState on, the pod sets
+    # fsGroup below, so the handle volume is writable by that user; a storage
+    # driver that cannot change a volume's owner leaves that to the folder's
+    # own mode. fsGroup is a whole number from 1 to 2147483647 and need not
+    # name a group the image knows.
     gatewayImage:
       enabled: false
       name: gateway
       tag: ""
       digest: ""
+      fsGroup: 10001
     appVolumeSize: 8Mi
     logLevel: INFO
     # Optional per-source band table for the hub PEP, as JSON text. Empty (the default) means off: nothing

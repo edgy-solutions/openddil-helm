@@ -339,6 +339,15 @@ helm rollback "$REL" <previous-revision> -n "$NS"
 re-baseline that is harmless — the schema was already correct. It is another
 reason gate (c) is a gate and not a formality.
 
+**Rollback returns the gateway's image switch, not the bundle's source.** Once
+a bundle carries gateway source that imports third-party libraries, a revision
+with `releasability.pep.gatewayImage.enabled` off puts the gateway back on the
+stock image, and it fails at import when it starts. Nothing in the chart
+detects this at render. Before rolling back across the switch, check which
+bundle the target revision pins: it has to be one whose gateway source needs
+only the standard library. If it is not, pin the earlier bundle in the same
+step, or do not go back.
+
 This is not routine hygiene. Every fix below is **load-bearing for a rung
 of this runbook**, and each was found by deploying to a real cluster on
 2026-08-08 — the first time the tier node had ever executed anywhere:

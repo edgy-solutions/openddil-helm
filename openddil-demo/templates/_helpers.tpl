@@ -129,6 +129,59 @@ Pass the .image block directly (NOT wrapped in a dict) — the helper reads
 {{- end }}
 
 {{/*
+"true" when releasability.pep.gatewayImage.enabled is on, nothing when it is
+off. The switch must be a real boolean, so the string "false" cannot turn it
+on; any other kind refuses here, whichever template asks first.
+
+Usage: include "openddil.pepGatewayImageOn" $   (the root context)
+*/}}
+{{- define "openddil.pepGatewayImageOn" -}}
+{{- $g := .Values.releasability.pep.gatewayImage | default dict -}}
+{{- if hasKey $g "enabled" -}}
+{{- if not (kindIs "bool" $g.enabled) -}}
+{{- fail (printf "releasability.pep.gatewayImage.enabled must be true or false, got %s %v" (kindOf $g.enabled) $g.enabled) -}}
+{{- end -}}
+{{- end -}}
+{{- if $g.enabled -}}true{{- end -}}
+{{- end }}
+
+{{/*
+Pod-level securityContext of the two PEP Deployments. Renders nothing unless
+the gateway image is on AND handle state is on. The stock image runs as root
+and needs none. The gateway image runs as its own user, and the handle volume
+is a claim whose folder belongs to root: fsGroup has the kubelet give the
+volume to this group, writable, and add the group to the container's user.
+The number need not exist in the image. With handle state off the pod mounts
+nothing it writes, and the bundle copy is made readable by the loader itself
+(openddil.bundleInit, "readable"), so no group is set.
+
+Whether the volume really changes hands is the storage driver's part: a
+driver that does not support ownership changes leaves the folder as it made it.
+
+The value is checked whenever the gateway image is on, so a bad one does not
+wait for handle state to be turned on.
+
+Usage: include "openddil.pepPodSecurity" $   (the root context)
+*/}}
+{{- define "openddil.pepPodSecurity" -}}
+{{- if include "openddil.pepGatewayImageOn" . -}}
+{{- $g := .Values.releasability.pep.gatewayImage -}}
+{{- $grp := 10001 -}}
+{{- if hasKey $g "fsGroup" -}}{{- $grp = $g.fsGroup -}}{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,9}$" (toString $grp)) -}}
+{{- fail (printf "releasability.pep.gatewayImage.fsGroup must be a whole number from 1 to 2147483647, got %s" (toJson $grp)) -}}
+{{- end -}}
+{{- if gt (int64 (toString $grp)) 2147483647 -}}
+{{- fail (printf "releasability.pep.gatewayImage.fsGroup must be a whole number from 1 to 2147483647, got %s" (toJson $grp)) -}}
+{{- end -}}
+{{- if (.Values.releasability.pep.handleState | default dict).enabled -}}
+securityContext:
+  fsGroup: {{ int64 (toString $grp) }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Image reference for the two PEP containers (the hub's and each tier's).
 Off (the default): the stock image of releasability.pep.image, as before.
 On (releasability.pep.gatewayImage.enabled): the built gateway image, rendered
@@ -143,12 +196,7 @@ Usage: include "openddil.pepImage" $   (the root context)
 {{- define "openddil.pepImage" -}}
 {{- $pep := .Values.releasability.pep -}}
 {{- $g := $pep.gatewayImage | default dict -}}
-{{- if hasKey $g "enabled" -}}
-{{- if not (kindIs "bool" $g.enabled) -}}
-{{- fail (printf "releasability.pep.gatewayImage.enabled must be true or false, got %s %v" (kindOf $g.enabled) $g.enabled) -}}
-{{- end -}}
-{{- end -}}
-{{- if $g.enabled -}}
+{{- if include "openddil.pepGatewayImageOn" . -}}
 {{- if and (not $g.digest) (not $g.tag) -}}
 {{- fail "releasability.pep.gatewayImage: a digest or a tag is required when enabled" -}}
 {{- end -}}
@@ -208,6 +256,14 @@ Usage:
 
 Optional `pin` (true on Deployments and StatefulSets, never on Jobs): the loader
 image digest comes from openddil.bundleLoaderDigest.
+
+Optional `readable` (set by the two PEP Deployments when the gateway image is
+on, by nothing else): the loader's last step gives every user read access to
+what it copied, and search access to the folders. The loader runs as the
+bundle image's user and its copies belong to that user; the gateway image runs
+as another, which could not read a file copied without read access for others
+(a deployment layer file, or a bundle built without the mode step). Off, the
+script is the one it was.
 
 Each entry: src is the path under /bundle/ in the bundle image; dst is
 the top-level name under /shared/ in the emptyDir. Main container then
@@ -282,6 +338,18 @@ subPath-mounts /shared/<dst> at the target absolute path.
       {{- if .root.Values.releasability.deploymentLayer.disConditionBaselinesYaml }}
       cp /ontology-deployment/dis_condition_baselines.yaml /shared/ontology/dis_condition_baselines.yaml
       echo "ontology deployment layer: dis_condition_baselines.yaml ($(wc -c < /ontology-deployment/dis_condition_baselines.yaml | tr -d ' ') bytes)"
+      {{- end }}
+      {{- end }}
+      {{- if .readable }}
+      # READABLE BY ANY USER, LAST: the main container runs as another user
+      # than this one. Folders gain read and search, files gain read.
+      {{- $seen := list }}
+      {{- range .paths }}
+      {{- if not (has .dst $seen) }}
+      {{- $seen = append $seen .dst }}
+      find "/shared/{{ .dst }}" -type d -exec chmod a+rx {} \;
+      find "/shared/{{ .dst }}" -type f -exec chmod a+r {} \;
+      {{- end }}
       {{- end }}
       {{- end }}
   resources:

@@ -276,7 +276,9 @@ jobs:
         run: bash scripts/tests/test_dis_appearance_render.sh
 
       # releasability.pep.gatewayImage: off renders as before, on switches only the two PEP containers' image,
-      # and the refusals. Piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
+      # and the refusals. On also makes the two PEP pods' bundle loader end by giving every user read access to
+      # its copies, and with handle state on sets the pod's fsGroup; both are checked on every PEP pod and on
+      # no other. Piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
       - name: PEP gateway image render test
         run: bash scripts/tests/test_pep_gateway_image_render.sh
 
@@ -308,6 +310,20 @@ jobs:
             cat /tmp/pep-gw-red2.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qF -- "FAIL G9 hub" /tmp/pep-gw-red2.log || { cat /tmp/pep-gw-red2.log; echo "RED CHECK FAILED: failed, but without the G9 line"; exit 1; }
           echo "red-check green: FAIL G9 hub"
+
+      # A third plant, on its own copy: the hub PEP's bundle loader call without its "readable" argument, so
+      # the loader no longer ends by making its copies readable to the gateway image's user. The test must exit
+      # non-zero AND print the G10 line.
+      - name: PEP gateway image red-check, the loader's readable step
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant3
+          sed -i 's| "readable" (include "openddil.pepGatewayImageOn" \$root)||' /tmp/pep-gw-plant3/templates/releasability.yaml
+          if cmp -s openddil-demo/templates/releasability.yaml /tmp/pep-gw-plant3/templates/releasability.yaml; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant3 bash scripts/tests/test_pep_gateway_image_render.sh > /tmp/pep-gw-red3.log 2>&1; then
+            cat /tmp/pep-gw-red3.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL G10 hub" /tmp/pep-gw-red3.log || { cat /tmp/pep-gw-red3.log; echo "RED CHECK FAILED: failed, but without the G10 line"; exit 1; }
+          echo "red-check green: FAIL G10 hub"
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments

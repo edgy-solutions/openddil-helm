@@ -459,8 +459,11 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with (include "openddil.pepPodSecurity" $root) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       initContainers:
-        {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" $root) | nindent 8 }}
+        {{- include "openddil.bundleInit" (dict "pin" true "readable" (include "openddil.pepGatewayImageOn" $root) "paths" $bundlePaths "root" $root) | nindent 8 }}
       containers:
         - name: pep
           image: {{ include "openddil.pepImage" $root }}
