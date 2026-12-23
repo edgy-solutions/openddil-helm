@@ -641,12 +641,15 @@ spec:
             - name: bundle-shared
               mountPath: /app
               subPath: app
+              readOnly: true
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: bundle-shared
               mountPath: /baselines
               subPath: baselines
+              readOnly: true
             {{- with (include "openddil.baselinesLayerMount" $root) }}
             {{- . | nindent 12 }}
             {{- end }}
