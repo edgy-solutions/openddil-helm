@@ -20,6 +20,9 @@
 #   E. require false: no hba ConfigMap, no hba_file arg, ssl args present.
 #   F. guards 1-8 each fail the render naming their values path. F8: verify-ca
 #      is refused, with TLS on and with TLS off; TLS on takes verify-full only.
+#      F1's message names only the modes the guards take (disable, allow or
+#      prefer with TLS off, verify-full with TLS on), never require or verify-ca.
+#      F9: an empty mode and a null mode are refused, each naming the path.
 #   G. HQ enabled, tiers off: tier consumers as default, HQ consumers enabled.
 #   H. tiers enabled, HQ off: HQ consumers as default, tier consumers enabled.
 #
@@ -213,6 +216,10 @@ failcase() {  # $1 label, $2 text stderr must contain, then helm args
 for P in postgresHq tierNode.postgres; do
   ON=(--set $P.sslmode=verify-full --set $P.tls.enabled=true --set $P.tls.serverSecret=s --set $P.tls.ca.secret=c)
   failcase "F1 $P bad sslmode"        "$P.sslmode"                --set $P.sslmode=bogus
+  if grep -qF "takes disable, allow or prefer; with $P.tls.enabled=true, verify-full only" "$TMP/f.err" \
+     && ! grep -E "sslmode=.*: .*(require|verify-ca)" "$TMP/f.err" >/dev/null; then
+    echo "PASS F1 $P message: names only disable, allow, prefer and verify-full"
+  else echo "FAIL F1 $P message:"; grep -i "sslmode" "$TMP/f.err" | head -2; FAIL=1; fi
   failcase "F2 $P enabled, weak mode" "$P.tls.enabled needs"      "${ON[@]}" --set $P.sslmode=require
   failcase "F3 $P verify-full, off"   "$P.tls.enabled=true"       --set $P.sslmode=verify-full
   failcase "F4 $P require, off"       "$P.sslmode=require"        --set $P.sslmode=require
@@ -222,6 +229,8 @@ for P in postgresHq tierNode.postgres; do
   failcase "F7 $P bad min version"    "$P.tls.minProtocolVersion" --set $P.tls.minProtocolVersion=TLSv1.1
   failcase "F8 $P verify-ca, TLS on"  "$P.sslmode=verify-ca is not taken" "${ON[@]}" --set $P.sslmode=verify-ca
   failcase "F8 $P verify-ca, TLS off" "$P.sslmode=verify-ca is not taken" --set $P.sslmode=verify-ca
+  failcase "F9 $P empty sslmode"      "$P.sslmode=\"\": not a mode" --set $P.sslmode=
+  failcase "F9 $P null sslmode"       "$P.sslmode=null: not a mode"   --set $P.sslmode=null
 done
 
 # G

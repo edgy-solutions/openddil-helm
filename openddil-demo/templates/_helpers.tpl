@@ -2848,7 +2848,8 @@ combination. Called from postgres-tls.yaml on every render.
 {{- range $stores -}}
 {{- $p := .path -}}{{- $s := .sslmode -}}{{- $t := .tls -}}
 {{- if not (has $s (list "disable" "allow" "prefer" "require" "verify-ca" "verify-full")) -}}
-{{- fail (printf "%s.sslmode=%q: must be one of disable, allow, prefer, require, verify-ca, verify-full" $p $s) -}}
+{{- $shown := ternary "null" (printf "%q" (toString $s)) (kindIs "invalid" $s) -}}
+{{- fail (printf "%s.sslmode=%s: not a mode this chart takes. With %s.tls.enabled=false it takes disable, allow or prefer; with %s.tls.enabled=true, verify-full only" $p $shown $p $p) -}}
 {{- end -}}
 {{- if eq $s "verify-ca" -}}
 {{- fail (printf "%s.sslmode=verify-ca is not taken: it checks the CA chain but not the server's host name. Use verify-full with %s.tls.enabled=true" $p $p) -}}
