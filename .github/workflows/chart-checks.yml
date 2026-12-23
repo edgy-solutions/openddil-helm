@@ -22,6 +22,7 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_region_withheld_tally_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -53,6 +54,7 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_region_withheld_tally_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -322,6 +324,74 @@ jobs:
           grep -qF -- "FAIL H tiers rendered with parents" /tmp/ltr-red.log \
             || { cat /tmp/ltr-red.log; echo "RED CHECK FAILED: failed, but without the tiers line"; exit 1; }
           echo "red-check green: FAIL H tiers rendered with parents"
+
+      # region-withheld-tally (how many contributors each rollup withheld) is created on every broker with
+      # the rollup topics' settings, rides no bridge or uplink, and has no declared writer or reader yet.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Withheld tally topic render test
+        run: bash scripts/tests/test_region_withheld_tally_render.sh
+
+      # One plant: the tally added to the tier uplink topic list. The test must exit non-zero AND print the
+      # uplink config that would carry it. The planted copy and the log sit in a folder of this step's own,
+      # removed on every exit, so a second run on one machine starts clean.
+      - name: Withheld tally red-check
+        run: |
+          scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+          cp -r openddil-demo "$scratch/openddil-demo"
+          sed -i 's#"region-wear-trends" "link-heartbeat"#"region-wear-trends" "region-withheld-tally" "link-heartbeat"#' "$scratch/openddil-demo/templates/_helpers.tpl"
+          cmp -s openddil-demo/templates/_helpers.tpl "$scratch/openddil-demo/templates/_helpers.tpl" \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if CHART="$scratch/openddil-demo" bash scripts/tests/test_region_withheld_tally_render.sh > "$scratch/red.log" 2>&1; then
+            cat "$scratch/red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qE -- "^FAIL B configmap .*tier-uplink-config.* lacks region-withheld-tally" "$scratch/red.log" \
+            || { cat "$scratch/red.log"; echo "RED CHECK FAILED: failed, but without the uplink config line"; exit 1; }
+          echo "red-check green: FAIL B a tier uplink config lacks region-withheld-tally"
+
+      # The test's two exits without a render: a chart path that names no folder (helm fails), and a chart
+      # with no template (helm ends 0 and gives nothing). Each must exit non-zero with its own FAIL line
+      # and without the other's, so the cause of a missing render is never printed second.
+      - name: Withheld tally red-check, no render
+        run: |
+          scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+          if CHART="$scratch/no-such-chart" bash scripts/tests/test_region_withheld_tally_render.sh > "$scratch/a.log" 2>&1; then
+            cat "$scratch/a.log"; echo "RED CHECK FAILED: a chart path that names no folder passed"; exit 1; fi
+          head -n 1 "$scratch/a.log" | grep -q -- "^FAIL render failed" \
+            || { cat "$scratch/a.log"; echo "RED CHECK FAILED: failed, but the first line is not the failed render"; exit 1; }
+          if grep -q -- "render is empty" "$scratch/a.log"; then
+            cat "$scratch/a.log"; echo "RED CHECK FAILED: a failed render was also called empty"; exit 1; fi
+          echo "red-check green: FAIL render failed, alone"
+          mkdir "$scratch/empty-chart"
+          printf 'apiVersion: v2\nname: empty-chart\nversion: 0.0.1\n' > "$scratch/empty-chart/Chart.yaml"
+          if CHART="$scratch/empty-chart" bash scripts/tests/test_region_withheld_tally_render.sh > "$scratch/b.log" 2>&1; then
+            cat "$scratch/b.log"; echo "RED CHECK FAILED: a chart with no template passed"; exit 1; fi
+          [ "$(cat "$scratch/b.log")" = "FAIL the render is empty" ] \
+            || { cat "$scratch/b.log"; echo "RED CHECK FAILED: failed, but not with the empty render's line alone"; exit 1; }
+          echo "red-check green: FAIL the render is empty, alone"
+
+      # The sweep's own red-check. Two plants, each on a copy of the test, run against the chart as it is:
+      # the init containers taken out of the sweep, and the by-reference count taken out. Each must exit
+      # non-zero with its own self-check line as the only FAIL line. No init container of the chart has an
+      # env the sweep reads today, so without the self-check a sweep that stopped reading init containers
+      # would stay green.
+      - name: Withheld tally red-check, the sweep
+        run: |
+          scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+          t=scripts/tests/test_region_withheld_tally_render.sh
+          sed 's#for c in (ps.get("initContainers") or \[\]) + (ps.get("containers") or \[\]):#for c in (ps.get("containers") or []):#' "$t" > "$scratch/no-init.sh"
+          sed 's#if "value" not in e: byref.append("%s of %s" % (k, n)); continue#pass#' "$t" > "$scratch/no-byref.sh"
+          for p in no-init no-byref; do
+            if cmp -s "$t" "$scratch/$p.sh"; then
+              echo "plant target not found ($p): the red-check would test nothing"; exit 1; fi
+          done
+          check() {
+            if CHART=openddil-demo bash "$scratch/$1.sh" > "$scratch/$1.log" 2>&1; then
+              cat "$scratch/$1.log"; echo "RED CHECK FAILED: the plant $1 passed"; exit 1; fi
+            if [ "$(grep -c -- '^FAIL ' "$scratch/$1.log")" != 1 ] || ! grep -q -- "^FAIL B self-check: $2" "$scratch/$1.log"; then
+              cat "$scratch/$1.log"; echo "RED CHECK FAILED: $1 failed, but not with its self-check line alone"; exit 1; fi
+            echo "red-check green: $1 gives FAIL B self-check: $2, alone"
+          }
+          check no-init "the sweep names the topic in a made init container's env"
+          check no-byref "a value by reference and an envFrom source are counted as left out"
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
