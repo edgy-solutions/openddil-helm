@@ -42,7 +42,8 @@
 #      restartRelayOnRenewal=false: the probe is exactly as before.
 #   J. the scripts run: the rendered liveness and start scripts of one edge
 #      bridge and one tier uplink, with the fixed paths pointed at a temp
-#      folder, run under sh and bash against made-up certificate text.
+#      folder, run under sh and bash against made-up certificate text. A
+#      record that cannot be written is said aloud and the relay still starts.
 #   K. relayFsGroup rule: 0, empty, negative and a word fail the render with
 #      the message; 2000 and 3000 render. With the switch on, every Deployment
 #      has the uplink-tls volume if and only if its pod fsGroup equals the
@@ -345,7 +346,7 @@ miss = []
 def need(cond, msg):
     if not cond: miss.append(msg)
 
-RECORD = "cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start"
+RECORD = 'cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start || echo "relay start: the client certificate could not be recorded; a renewal will not restart this relay"'
 EXEC = 'exec /redpanda-connect "$@"'
 STALL = "exec /bin/sh /probe/relay-stall-probe.sh"
 
@@ -491,7 +492,7 @@ pycheck "I switch off, stall probe off: no probe" "$R_OFF_NOSTALL" -- live nosta
 # ---- J -------------------------------------------------------------------
 J="$TMP/j"; mkdir -p "$J/mnt" "$J/bin" "$J/scripts"
 printf '#!/bin/sh\nexit 0\n' > "$J/bin/nc"
-printf '#!/bin/sh\n[ -f "%s/rec" ] && cmp -s "%s/rec" "%s/mnt/tls.crt"\n' "$J" "$J" "$J" > "$J/relay"
+printf '#!/bin/sh\necho ran > "%s/relay-ran"\n[ -f "%s/rec" ] && cmp -s "%s/rec" "%s/mnt/tls.crt"\n' "$J" "$J" "$J" "$J" > "$J/relay"
 printf '#!/bin/sh\necho ran > "%s/stall-ran"\n' "$J" > "$J/stall.sh"
 chmod +x "$J/bin/nc" "$J/relay" "$J/stall.sh"
 extract() { printf '%s\n' "$2" | "$PY" -c "$PYREL" extract "$J/scripts" "$1" "$J"; }
@@ -508,6 +509,7 @@ jrun() {
 jfail() { echo "FAIL J $1"; FAIL=1; JBAD=1; }
 JBAD=0
 CHANGED_MSG="uplink client certificate changed since this relay started"
+NOREC_MSG="the client certificate could not be recorded; a renewal will not restart this relay"
 for sh_ in sh bash; do
   for tag in gate nostall; do
     for kind in edge tier; do
@@ -548,6 +550,12 @@ for sh_ in sh bash; do
       jrun "$sh_" "$f"
       [ "$JRC" = 0 ] || jfail "$lbl: relay did not find the record equal to the mounted certificate (exit $JRC)"
       cmp -s "$J/rec" "$J/mnt/tls.crt" || jfail "$lbl: record differs from the mounted certificate"
+      # the record cannot be written (a folder sits at its path): said aloud, and the relay still starts
+      rm -f "$J/rec" "$J/relay-ran"; mkdir "$J/rec"
+      jrun "$sh_" "$f"
+      case "$JOUT" in *"$NOREC_MSG"*) ;; *) jfail "$lbl: no message when the record cannot be written";; esac
+      [ -f "$J/relay-ran" ] || jfail "$lbl: relay not started when the record cannot be written"
+      rmdir "$J/rec"
     done
   done
 done

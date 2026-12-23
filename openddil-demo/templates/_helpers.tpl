@@ -3684,9 +3684,14 @@ true
 {{- end -}}
 {{- end }}
 
-{{/* The one line that records the certificate; placed directly before the exec of the relay. */}}
+{{/*
+The one line that records the certificate; placed directly before the exec of
+the relay. A record that cannot be written (no writable /tmp in the image) is
+said in the container log, because the liveness term does not judge a missing
+record and the relay would otherwise keep its old certificate in silence.
+*/}}
 {{- define "openddil.relayRecordCertLine" -}}
-cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start
+cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start || echo "relay start: the client certificate could not be recorded; a renewal will not restart this relay"
 {{- end }}
 
 {{/* Start script of a relay that has no gate: record the certificate, then exec the relay. */}}
