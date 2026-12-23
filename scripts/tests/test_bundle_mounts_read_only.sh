@@ -17,6 +17,9 @@
 #   3. the hub read path without tiers, with the CM reports on: the only way
 #      the hub's own declaration-intake and topaz-hq render (with tiers on,
 #      every edge is tier-managed, so the hub intake has no edge to serve).
+#   4. one tier with an identity replica (identity.replica, with its
+#      publicOrigin, keycloak and OIDC on): the only way tier-identity.yaml
+#      renders.
 #
 # For every Deployment, StatefulSet, DaemonSet, Job and CronJob, every
 # bundle-shared mount of every main container must be readOnly: true unless it
@@ -80,6 +83,25 @@ releasability:
   enabled: true
 cmReports:
   enabled: true
+YAML
+
+# Values for case 4. Holds no secret and no render.
+cat > "$TMP/tier-identity.yaml" <<'YAML'
+tierNode:
+  enabled: true
+edges:
+  - id: edge-01
+    region: region-east
+    udpPort: 62040
+    publicOrigin: http://edge-01.example.test
+    identity:
+      replica: true
+releasability:
+  enabled: true
+  keycloak:
+    enabled: true
+  oidc:
+    enabled: true
 YAML
 
 READER='
@@ -169,11 +191,12 @@ $(printf '%s\n' "$out" | sed -n 's/^SRC //p')"
 run_case "1 default"
 run_case "2 all components on" -f "$TMP/all-on.yaml"
 run_case "3 hub read path, no tiers" -f "$TMP/hub-read-path.yaml"
+run_case "4 tier identity replica" -f "$TMP/tier-identity.yaml"
 
 i=0
 while [ "$i" -lt "${ALLOWN:-0}" ]; do
   if ! printf '%s\n' "$USED" | grep -qx "$i"; then
-    echo "FAIL 3: allow-list entry $i matched no mount in any case"; FAIL=1
+    echo "FAIL across cases: allow-list entry $i matched no mount in any case"; FAIL=1
   fi
   i=$((i + 1))
 done
@@ -181,9 +204,9 @@ for f in "$CHART"/templates/*.yaml; do
   b="$(basename "$f")"
   case "$b" in _*) continue ;; esac
   grep -q 'bundle-shared' "$f" || continue
-  printf '%s\n' "$SEEN" | grep -qxF "$b" || { echo "FAIL 3: template $b mounts bundle-shared and no case renders it"; FAIL=1; }
+  printf '%s\n' "$SEEN" | grep -qxF "$b" || { echo "FAIL across cases: template $b mounts bundle-shared and no case renders it"; FAIL=1; }
 done
-[ "${ALLOWN:-0}" -gt 0 ] || { echo "FAIL 3: allow list not read"; FAIL=1; }
+[ "${ALLOWN:-0}" -gt 0 ] || { echo "FAIL across cases: allow list not read"; FAIL=1; }
 
 if [ "$FAIL" = 0 ]; then echo "ALL PASS"; else echo "FAILED"; fi
 exit "$FAIL"
