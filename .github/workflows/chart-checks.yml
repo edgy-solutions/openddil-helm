@@ -45,6 +45,7 @@ on:
       - "scripts/mirror-to-artifactory.ps1"
       - "scripts/lib/mirror-sbom.ps1"
       - "scripts/tests/test_mirror_sbom.sh"
+      - "scripts/tests/test_mirror_loop_sbom.sh"
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
   pull_request:
@@ -78,6 +79,7 @@ on:
       - "scripts/mirror-to-artifactory.ps1"
       - "scripts/lib/mirror-sbom.ps1"
       - "scripts/tests/test_mirror_sbom.sh"
+      - "scripts/tests/test_mirror_loop_sbom.sh"
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
   workflow_dispatch:
@@ -419,6 +421,11 @@ jobs:
       # syft (the test skips itself where pwsh is absent).
       - name: Mirror SBOM helpers
         run: bash scripts/tests/test_mirror_sbom.sh
+
+      # The mirror script's own image loop, under pwsh with stub crane and
+      # syft: both SBOM call sites, the counters, and the kept index.
+      - name: Mirror loop SBOM wiring
+        run: bash scripts/tests/test_mirror_loop_sbom.sh
 
       # toxiproxy renders only with link control on, so the default render
       # above never sees its image. Cover that render too.

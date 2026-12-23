@@ -91,7 +91,8 @@
   Write a CycloneDX 1.7 SBOM for each image into this directory, named
   <dst path with / and : as _>@<sha256 hex>.cdx.json, plus an index.tsv
   (source, destination, digest, file, file sha256; sorted). A real run
-  rewrites index.tsv from that run's rows, empty when every SBOM failed. The SBOM is of
+  rewrites index.tsv from that run's rows; a run that makes no row leaves
+  the previous index as it is. The SBOM is of
   the platform digest the mirror resolves, UNCHANGED images included. A file
   that exists is not rewritten. A failed SBOM is counted and listed in the
   summary; it does not fail the copy. Empty (default) = no SBOMs, and syft
@@ -618,8 +619,17 @@ if ($sbomFailed.Count -gt 0) {
 }
 
 if ($SbomDir -and -not $DryRun) {
-    Write-SbomIndex -SbomDir $SbomDir -Rows $sbomRows
-    Write-Host "Wrote $(Join-Path $SbomDir 'index.tsv') ($($sbomRows.Count) row(s))." -ForegroundColor Green
+    $indexPath = Join-Path $SbomDir 'index.tsv'
+    if ($sbomRows.Count -gt 0) {
+        Write-SbomIndex -SbomDir $SbomDir -Rows $sbomRows
+        Write-Host "Wrote $indexPath ($($sbomRows.Count) row(s))." -ForegroundColor Green
+    } elseif (Test-Path -LiteralPath $indexPath) {
+        # A run with no row says nothing about the SBOM files already on disk,
+        # so it must not replace the index that lists them.
+        Write-Host "Kept ${indexPath}: this run made no SBOM row, so the previous index stands." -ForegroundColor Yellow
+    } else {
+        Write-Host "No index written: this run made no SBOM row." -ForegroundColor Yellow
+    }
     Write-Host ""
 }
 
