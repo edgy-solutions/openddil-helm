@@ -175,14 +175,18 @@ def regional_literals(path):
 
 
 # The topic names a regional aggregator makes for itself: its sweep timer and one changelog for each of
-# its two tables. Case T7c leaves these out of its comparison with the app source and counts them.
-SELF_MADE_PER_AGGREGATOR = 3
+# its tables. Case T7c leaves these out of its comparison with the app source and counts them. The count
+# is worked out below from AGGREGATOR_TABLES, so a table is added, dropped or renamed in that one place.
 # The two tables, by the end of their names. Typed here from the aggregator source
 # (openddil-tactical-agents regional/aggregator_app.py, its two app.Table calls), which names each table
 # region_<region id, hyphens as underscores>_<one of these>. That file is not an input of this test, so
 # a table renamed there shows here only when the chart follows it; a table renamed or added in the chart
 # alone fails case T7c.
 AGGREGATOR_TABLES = ("assets_latest", "emitted_partials")
+SELF_MADE_PER_AGGREGATOR = 1 + len(AGGREGATOR_TABLES)
+# What a T7c failure about these names tells its reader to do.
+AGGREGATOR_HINT = ("the aggregator tables this test knows are AGGREGATOR_TABLES in " + "scripts/tests/test_topic_annotations_render.sh"
+                   + ": when the app adds, drops or renames a table, read it in the app source and change the name there")
 
 REGIONAL = None
 if RSRC:
@@ -448,7 +452,7 @@ def check_shape(shape, docs, fixture_bridges):
         got = set(tokens(ann(d).get("openddil.io/consumer-topics")))
         t7(label, [] if v and got == want else [f"{wname}: {sorted(got ^ want)[:3]}"], 1)
 
-    bad, badc, n, selfmade_n = [], [], 0, 0
+    bad, badc, n, selfmade_n, hintc = [], [], 0, 0, False
     for d in workloads:
         if d["kind"] == "Deployment" and "-faust-regional-" in d["metadata"]["name"]:
             n += 1
@@ -500,12 +504,15 @@ def check_shape(shape, docs, fixture_bridges):
             selfmade_n += selfmade
             if selfmade != SELF_MADE_PER_AGGREGATOR:
                 badc.append(f"{short(d)}: {selfmade} topic names the aggregator makes for itself, not {SELF_MADE_PER_AGGREGATOR}")
+                hintc = True
             if gotb != want:
                 diff = sorted(f"{b}/{x}" for b in set(gotb) | set(want) for x in gotb.get(b, set()) ^ want.get(b, set()))
                 badc.append(f"{short(d)}: {diff[:4]}")
+                if agg and any(x.startswith(f"{agg_broker}/{agg}-") for x in diff):
+                    hintc = True
     t7("faust-regional", bad, n)
     if n and REGIONAL is not None:
-        out("FAIL" if badc else "PASS", "T7c faust-regional names", shape, "; ".join(badc[:4]) if badc else f"{n} workload(s) against the app source")
+        out("FAIL" if badc else "PASS", "T7c faust-regional names", shape, "; ".join(badc[:4] + ([AGGREGATOR_HINT] if hintc else [])) if badc else f"{n} workload(s) against the app source")
         print(f"EXCEPTION T7c faust-regional [{shape}]: {selfmade_n} topic name(s) the aggregator makes for itself, in {n} workload(s), not held to the app source")
 
     d = by_short.get("egress-gate-c2")
