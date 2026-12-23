@@ -378,10 +378,19 @@ jobs:
       # same for a file walk (R15, where only the last walk errs); (11) the stop's list printed with echo again
       # (R17) and (12) the warning's list printed with echo again (R16). R12 needs a plain user: as root it is
       # NOT RUN and plant 6 would fail one case, not two. Plants 11 and 12 need a loader shell whose echo reads
-      # backslash pairs, as the runner's `sh` does; under a shell whose echo does not, they pass, and this step
-      # then says so and fails.
+      # backslash pairs: under one whose echo does not, the planted lines print what the real ones print and no
+      # case can fail. Which shell a runner's `sh` is, is not assumed. The step looks first, `sh` and then
+      # `dash`, with one echo of a doubled backslash; it prints the shell it took and runs the loader of those
+      # two plants under it (the test's LOADER_SH). Where neither reads the pair, the step fails with its own
+      # line before any plant runs, because two of its seven plants could not be shown to fail.
       - name: PEP gateway loader run red-check, the stop at a failed copy and the warning's lines
         run: |
+          pairsh=""
+          for s in sh dash; do
+            if command -v "$s" > /dev/null 2>&1 && [ "$("$s" -c 'echo "a\\\\b"')" = 'a\b' ]; then pairsh="$s"; break; fi
+          done
+          [ -n "$pairsh" ] || { echo "RED CHECK FAILED: neither sh nor dash here has an echo that reads backslash pairs, so plants 11 and 12 cannot fail"; exit 1; }
+          echo "plants 11 and 12 run their loader under $pairsh, whose echo reads backslash pairs"
           red() {
             n="$1"; plant="$2"; shift 2
             cp -r openddil-demo "/tmp/pep-gw-plant$n"
@@ -401,6 +410,7 @@ jobs:
           red 8 '/a walk that changes modes also ended with an error/d' R13 R14 R15
           red 9 '/-type d ! -exec chmod/s/ || { modefail=1; walkerr=1; }/ || { modefail=1; }/' R14
           red 10 '/-type f ! -exec chmod/s/ || { modefail=1; walkerr=1; }/ || { modefail=1; }/' R15
+          LOADER_SH="$pairsh"; export LOADER_SH
           red 11 's/; printf "%s\\n" "\$left" | head -n 5; fi$/; echo "$left" | head -n 5; fi/' R17
           red 12 's/; printf "%s\\n" "\$failed" | head -n 5$/; echo "$failed" | head -n 5/' R16
 
