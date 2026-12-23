@@ -20,6 +20,8 @@
 #   - Every render written to a file goes through `drop_secrets` or `write_render`. A render that is
 #     only piped, or held in a variable, is not filtered.
 #   - A test removes a render before the end with `gone`, not `rm`, so the end check reads it first.
+#   - A chart copied into the folder goes through `copy_chart`. The end check reads a template that
+#     names the Secret kind as a Secret, so a plain copy of the chart fails the run.
 #
 # RENDER_GUARD=<file> reads the header from another copy of the guard.
 
@@ -50,4 +52,34 @@ write_render() {
   shift
   "$@" | drop_secrets > "$out"
   return "${PIPESTATUS[0]}"
+}
+
+# copy_chart <chart> <folder>: copy a chart to <folder>, a new path in the run's folder, and leave
+# out each file of the copy that the end check reads as holding a Secret: the templates that name
+# the kind. It is for a case that needs none of those templates. The end check's own reader picks
+# the files, and reads the copy again after: copy_chart fails, and removes the copy, when <folder>
+# is not new or not in the run's folder, when the copy fails, when a file cannot be read, or when
+# the copy still holds a file the end check would fail on. A case that needs those templates
+# renders a gzip archive of the chart instead (helm renders one as it is; the end check reads no
+# gzip file).
+copy_chart() {
+  local src=$1 dst=$2 f left
+  case "$dst" in
+    *"/.."|*"/../"*) echo "copy_chart: $dst has a .. part" >&2; return 1 ;;
+    "$RUN_TMP"/?*) ;;
+    *) echo "copy_chart: $dst is not in the run's folder" >&2; return 1 ;;
+  esac
+  if [ -e "$dst" ]; then echo "copy_chart: $dst exists" >&2; return 1; fi
+  cp -r -- "$src" "$dst" || { rm -rf -- "$dst"; echo "copy_chart: the copy failed" >&2; return 1; }
+  while IFS= read -r f; do
+    case "$f" in
+      "("*|*" (unreadable)"|*" (could not be listed)")
+        rm -rf -- "$dst"; echo "copy_chart: $f" >&2; return 1 ;;
+    esac
+    rm -f -- "$RUN_TMP/$f"  # a template source, not a render: the leave-out
+  done < <(secret_left "$dst")
+  left=$(secret_left "$dst")
+  if [ -n "$left" ]; then
+    rm -rf -- "$dst"; echo "copy_chart: the copy still holds: $left" >&2; return 1
+  fi
 }

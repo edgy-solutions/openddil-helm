@@ -198,6 +198,26 @@ jobs:
       - name: Render tests filter Secrets
         run: bash scripts/tests/test_render_tests_filter_secrets.sh
 
+      # One plant on a copy of scripts/tests: one render write in a converted test made raw (its
+      # drop_secrets taken out). The sweep, pointed at the copy, must exit non-zero AND name that
+      # test and the planted line.
+      - name: Render tests filter Secrets red-check
+        run: |
+          t="${RUNNER_TEMP:-/tmp}"
+          rm -rf "$t/sweep-plant"; cp -r scripts/tests "$t/sweep-plant"
+          f="$t/sweep-plant/test_entity_assignment.sh"
+          sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// > "$M\/fallback-only-render.yaml"/' \
+            scripts/tests/test_entity_assignment.sh > "$f"
+          cmp -s scripts/tests/test_entity_assignment.sh "$f" \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          line=$(grep -n ' > "\$M/fallback-only-render.yaml"' "$f" | grep -v drop_secrets | head -1 | cut -d: -f1)
+          [ -n "$line" ] || { echo "planted line not found"; exit 1; }
+          if SWEEP_DIR="$t/sweep-plant" bash scripts/tests/test_render_tests_filter_secrets.sh > "$t/sweep-red.log" 2>&1; then
+            cat "$t/sweep-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qE "^    test_entity_assignment\.sh: [0-9]+: raw write at line $line;" "$t/sweep-red.log" \
+            || { cat "$t/sweep-red.log"; echo "RED CHECK FAILED: failed, but without the line naming line $line"; exit 1; }
+          echo "red-check green: the raw write at test_entity_assignment.sh line $line is named"
+
       # Four plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
       # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and
       # print no "not run" line. (2) A second trap put back where one used to be: it would replace the

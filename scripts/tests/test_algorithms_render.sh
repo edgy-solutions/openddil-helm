@@ -194,17 +194,21 @@ expect_fail "C2b enabled empty" "algorithms.enabled must not" --set 'algorithms.
 expect_fail "C2c enabled duplicate" "algorithms.enabled has a duplicate entry" --set 'algorithms.enabled={wear,wear}'
 expect_fail "C3 enabled without a chart copy" "files/algorithms/nosuch/unit.yaml" --set 'algorithms.enabled={wear,nosuch}'
 
-# C4: a chart copy under mktemp with a mangled apiVersion
-cp -r "$CHART" "$TMP/c4chart"
-sed -i 's#^apiVersion: openddil.io/algorithm/v1#apiVersion: openddil.io/algorithm/v0#' "$TMP/c4chart/files/algorithms/wear/unit.yaml"
-if cmp -s "$CHART/files/algorithms/wear/unit.yaml" "$TMP/c4chart/files/algorithms/wear/unit.yaml"; then
-  echo "FAIL C4: the mangle changed nothing"; FAIL=1
+# C4: a chart copy in the run's folder with a mangled apiVersion. copy_chart leaves out the
+# templates that name the Secret kind: the algorithms check needs none of them, and the end check
+# would read their source as a Secret.
+copy_chart "$CHART" "$TMP/c4chart" || { echo "FAIL C4: copy_chart failed"; FAIL=1; }
+[ -f "$TMP/c4chart/files/algorithms/wear/unit.yaml" ] \
+  && sed -i 's#^apiVersion: openddil.io/algorithm/v1#apiVersion: openddil.io/algorithm/v0#' "$TMP/c4chart/files/algorithms/wear/unit.yaml"
+if [ ! -f "$TMP/c4chart/files/algorithms/wear/unit.yaml" ] \
+  || cmp -s "$CHART/files/algorithms/wear/unit.yaml" "$TMP/c4chart/files/algorithms/wear/unit.yaml"; then
+  echo "FAIL C4: no chart copy, or the mangle changed nothing"; FAIL=1
 else
   CHART_USE="$TMP/c4chart"
   expect_fail "C4 apiVersion mismatch" "apiVersion must be openddil.io/algorithm/v1"
   CHART_USE="$CHART"
   # and a unit field that does not match its directory
-  cp -r "$CHART" "$TMP/c4bchart"
+  copy_chart "$CHART" "$TMP/c4bchart" || { echo "FAIL C4b: copy_chart failed"; FAIL=1; }
   sed -i 's#^unit: wear#unit: other#' "$TMP/c4bchart/files/algorithms/wear/unit.yaml"
   CHART_USE="$TMP/c4bchart"
   expect_fail "C4b unit differs from its directory" 'unit is "other" but the directory is "wear"'

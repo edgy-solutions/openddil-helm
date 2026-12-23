@@ -4,13 +4,18 @@
 #   ./scripts/tests/test_render_tests_filter_secrets.sh
 #
 # WHAT THIS RUNS. Not the render tests, and not the guard. It reads the tests' text, and it runs the
-# loader scripts/lib/render-secrets.sh in small scratch scripts with stand-in renders. No chart is
-# rendered and no helm is needed.
+# loader scripts/lib/render-secrets.sh in small scratch scripts with stand-in renders, and with
+# copies of the chart's files for copy_chart. No chart is rendered and no helm is needed.
 #
 # WHAT IT CHECKS
 #   S1  every script in scripts/tests that writes a render to a file sources scripts/lib/render-secrets.sh,
 #       writes none of them raw (without drop_secrets or write_render), and sets no EXIT trap after
-#       the source line. A script with no render write is listed as an exception, with its count.
+#       the source line. A script with no render write is an exception, and the exceptions are
+#       pinned by name in EXCEPTIONS below: an unlisted script with no render write fails S1, and
+#       so does a listed name that now writes a render or is not in the folder.
+#       The sweep reads a test's own text. A render written by a program the test calls is not
+#       read here: only the run's end check catches it, and only if the file is still in the run's
+#       folder when the run ends.
 #   S2  the loader works: a filtered write runs clean and prints the dropped count; a raw write of a
 #       Secret fails the run, naming the file; the script's own exit code is kept; write_render
 #       returns the render command's exit code
@@ -19,6 +24,10 @@
 #   S4  the loader refuses to be run
 #   S5  the sweep catches a raw write, an EXIT trap after the source line, a missing source line,
 #       and a script the reader ends inside a heredoc, on copies of a converted test
+#   S6  copy_chart: a copy of the chart in the run's folder runs clean and leaves out exactly the
+#       files that name the Secret kind; a plain copy fails the run, naming each of them; a target
+#       outside the run's folder, or through `..`, is refused; and with its leave-out line removed,
+#       copy_chart fails on its own second read
 #
 # SWEEP_DIR=<folder> sweeps another folder of tests (a plant uses it).
 # Exit 0 = every case ok. Exit 1 = a case failed.
@@ -63,13 +72,62 @@ sweep() {
   if [ -n "$why" ]; then echo "bad $writes:$why"; else echo "ok $writes"; fi
 }
 
+# The scripts in scripts/tests with no render write, by name. A name is added only for a script that
+# writes no render to a file, and removed when it starts to.
+EXCEPTIONS="
+compose-kubectl-shim.sh
+electric_secret_scripts.sh
+test-completeness-declaration-state.sh
+test-completeness-declared-extra.sh
+test-completeness-sparse-producer.sh
+test-effector-consumer-parse.sh
+test-subscription-liveness.sh
+test_build_bundle_tags.sh
+test_bundle_sources_lock.sh
+test_dis_appearance_render.sh
+test_exercise_restart_env.sh
+test_failure_episodes_backfill_render.sh
+test_failure_episodes_wiring_render.sh
+test_pep_env_render.sh
+test_pep_source_bands_render.sh
+test_projector_groups_render.sh
+test_release_retag.sh
+test_reports_carry_up_render.sh
+test_require_cluster_allowlist.sh
+test_require_cluster_incluster.sh
+test_reset_aggregator_check.sh
+test_reset_clear_declarations.sh
+test_reset_electric_clear.sh
+test_reset_exercise_record.sh
+test_reset_first_rollup.sh
+test_reset_heartbeat_topics.sh
+test_reset_ownership.sh
+test_reset_policytrim.sh
+test_reset_quick.sh
+test_reset_quick_fast.sh
+test_reset_restate_backlog.sh
+test_reset_restate_halt.sh
+test_reset_restate_kill.sh
+test_reset_simulator_discovery.sh
+test_reset_writer_census.sh
+test_restart_exercise.sh
+test_restate_wipe_backfill_block.sh
+"
+
 # S1: the sweep.
-scanned=0; with=0; total=0; exc=0; s1_bad=""; s1_exc=""
+scanned=0; with=0; total=0; exc=0; s1_bad=""; s1_exc=""; seen=" "
 for f in "$SWEEP_DIR"/*.sh; do
   n=$(basename "$f")
   { [ "$n" = test_render_guard_temp_folder.sh ] || [ "$n" = test_render_tests_filter_secrets.sh ]; } && continue
-  scanned=$((scanned + 1))
+  scanned=$((scanned + 1)); seen="$seen$n "
   v=$(sweep "$f")
+  listed=0; case " $(echo $EXCEPTIONS) " in *" $n "*) listed=1 ;; esac
+  case "$v" in
+    exception*) [ "$listed" = 1 ] || s1_bad="$s1_bad
+    $n: no render write, and not in EXCEPTIONS;" ;;
+    *) [ "$listed" = 0 ] || s1_bad="$s1_bad
+    $n: in EXCEPTIONS, but the reader read: ${v%;};" ;;
+  esac
   case "$v" in
     exception*) exc=$((exc + 1)); s1_exc="$s1_exc $n" ;;
     ok*)  with=$((with + 1)); total=$((total + ${v#ok })) ;;
@@ -77,8 +135,12 @@ for f in "$SWEEP_DIR"/*.sh; do
     $n: ${v#bad }" ;;
   esac
 done
+for n in $EXCEPTIONS; do
+  case "$seen" in *" $n "*) ;; *) s1_bad="$s1_bad
+    $n: in EXCEPTIONS, but not in the folder;" ;; esac
+done
 if [ "$scanned" -gt 0 ] && [ "$with" -gt 0 ] && [ "$total" -gt 0 ] && [ -z "$s1_bad" ]; then
-  ok "S1 $scanned script(s) scanned, $with with render writes ($total write(s), none raw, each sources the loader, no EXIT trap after it), $exc exception(s) with no render write"
+  ok "S1 $scanned script(s) scanned, $with with render writes ($total write(s), none raw, each sources the loader, no EXIT trap after it), $exc exception(s) with no render write, each named in EXCEPTIONS"
   echo "       exceptions ($exc):$s1_exc" | fold -s -w 110 | sed '2,$s/^/         /'
 else
   bad "S1 $scanned scanned, $with with render writes, $total write(s) (zero scanned, zero scripts with writes or zero writes also fails: the sweep would prove nothing):$s1_bad"
@@ -163,6 +225,41 @@ v=$(sweep "$WORK/s5/open.sh"); case "$v" in "bad 9: the reader read $s5_n of $s5
 if [ -z "$s5_bad" ]; then
   ok "S5 the sweep reads the copy clean, then flags one raw write, an EXIT trap after the source line, a missing source line, and a heredoc left open"
 else bad "S5$s5_bad"; fi
+
+# S6: copy_chart, on the chart's own files (nothing is rendered).
+CHART_SRC="$(cd "$here/../../openddil-demo" && pwd)"
+q=$(printf '%q' "$CHART_SRC")
+want6=$(cd "$CHART_SRC" && grep -rlE "kind:[[:space:]]*[\"']?$SK(List)?[\"']?([^A-Za-z0-9_]|\$)" . | sort)
+n6=$(printf '%s\n' "$want6" | grep -c .)
+s6_bad=""
+[ "$n6" -gt 0 ] || s6_bad="$s6_bad no chart file names the kind, so the leave-out proves nothing;"
+# (a) the copy runs clean and leaves out exactly those files
+s2_run "$GUARD" "copy_chart $q \"\$RUN_TMP/c\" || exit 4; diff <(cd $q && find . -type f | sort) <(cd \"\$RUN_TMP/c\" && find . -type f | sort) | sed -n 's/^< //p'"
+out6=$(printf '%s\n' "$s2_out" | grep -v '^drop_secrets: ')  # the end check's count line
+{ [ "$s2_rc" = 0 ] && [ "$out6" = "$want6" ]; } || s6_bad="$s6_bad (a) rc=$s2_rc, left out '$(printf '%s' "$out6" | tr '\n' ' ')', want rc 0 and '$(printf '%s' "$want6" | tr '\n' ' ')';"
+# (b) a plain copy fails the run, and the end check names each file that names the kind
+s2_run "$GUARD" "cp -r $q \"\$RUN_TMP/c\""
+miss6=""
+for f in $want6; do printf '%s' "$s2_err" | grep -qF "c/${f#./}" || miss6="$miss6 ${f#./}"; done
+{ [ "$s2_rc" = 1 ] && [ -z "$miss6" ]; } || s6_bad="$s6_bad (b) a plain copy gave rc=$s2_rc, not named:${miss6:- none};"
+# (c) a target outside the run's folder, or through .., is refused and nothing is made
+s2_run "$GUARD" "copy_chart $q /copy-chart-outside; echo \"rc=\$?\"; copy_chart $q \"\$RUN_TMP/../copy-chart-up\"; echo \"rc=\$?\"; [ -e \"\$RUN_TMP/../copy-chart-up\" ] && echo made; [ -e /copy-chart-outside ] && echo made; true"
+out6=$(printf '%s\n' "$s2_out" | grep -v '^drop_secrets: ')
+{ [ "$s2_rc" = 0 ] && [ "$out6" = "$(printf 'rc=1\nrc=1')" ] \
+  && printf '%s' "$s2_err" | grep -q 'is not in the run' && printf '%s' "$s2_err" | grep -q 'has a .. part'; } \
+  || s6_bad="$s6_bad (c) out '$(printf '%s' "$out6" | tr '\n' ' ')', want 'rc=1 rc=1' and both refusals named;"
+# (d) with the leave-out line removed, copy_chart's second read fails it
+sed '/# a template source, not a render: the leave-out$/s/.*/    :/' "$LOADER" > "$WORK/loader-no-leave-out.sh"
+if cmp -s "$LOADER" "$WORK/loader-no-leave-out.sh"; then
+  s6_bad="$s6_bad (d) the leave-out line was not found, nothing was planted;"
+else
+  LOADER="$WORK/loader-no-leave-out.sh" s2_run "$GUARD" "copy_chart $q \"\$RUN_TMP/c\" || exit 4"
+  { [ "$s2_rc" = 4 ] && printf '%s' "$s2_err" | grep -q 'the copy still holds'; } \
+    || s6_bad="$s6_bad (d) with no leave-out, rc=$s2_rc, want 4 and 'the copy still holds';"
+fi
+if [ -z "$s6_bad" ]; then
+  ok "S6 copy_chart leaves out the $n6 chart file(s) that name the kind and the run ends clean (a), a plain copy fails naming each (b), a target outside the run's folder or through .. is refused (c), and its second read fails a copy it did not clean (d)"
+else bad "S6$s6_bad"; fi
 
 echo
 [ "$fail" -eq 0 ] && echo "render tests filter secrets: clean" || echo "render tests filter secrets: FAILED"
