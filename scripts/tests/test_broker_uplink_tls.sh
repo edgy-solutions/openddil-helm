@@ -50,7 +50,12 @@
 #      record that cannot be written, a record cut short, and an empty or
 #      missing mounted certificate each end the start script with exit 1 and
 #      its message, and the relay is NOT started. Under the gate, a record
-#      left by an earlier start is empty while the gate waits.
+#      left by an earlier start is empty while the gate waits. With or
+#      without the gate, a record left by an earlier start that cannot be
+#      overwritten (a read-only file) stops the start with the message, the
+#      relay NOT started and the old record unchanged: without the gate
+#      nothing empties it first, so the comparison is the only stop. (Root
+#      writes through a read-only file, so as root this one prints NOT RUN.)
 #   K. relayFsGroup rule: 0, empty, negative and a word fail the render with
 #      the message; 2000 and 3000 render. With the switch on, every Deployment
 #      has the uplink-tls volume if and only if its pod fsGroup equals the
@@ -616,6 +621,17 @@ for sh_ in sh bash; do
       if [ "$tag" = gate ]; then
         [ "$(cat "$J/nc-saw" 2>/dev/null)" = empty ] || jfail "$lbl: the old record was not emptied before the gate waited (nc saw: $(cat "$J/nc-saw" 2>/dev/null))"
       fi
+      # a record left by an earlier start that cannot be overwritten
+      if [ "$(id -u)" != 0 ]; then
+        printf '%s\n' fake-cert-one line-two > "$J/mnt/tls.crt"; rm -f "$REC" "$J/relay-ran"
+        printf '%s\n' fake-cert-old > "$REC"; chmod 444 "$REC"
+        jrun "$sh_" "$f"
+        refused "$lbl" "an old record that cannot be overwritten"
+        [ "$(cat "$REC")" = fake-cert-old ] || jfail "$lbl: the read-only old record changed"
+        chmod 644 "$REC"; rm -f "$REC"
+      else
+        JROOT=1
+      fi
       # the record cannot be written: a folder sits at its path
       rm -f "$REC" "$J/relay-ran"; mkdir "$REC"
       jrun "$sh_" "$f"
@@ -643,6 +659,7 @@ for sh_ in sh bash; do
   done
 done
 [ "$JBAD" = 0 ] && echo "PASS J the rendered liveness and start scripts run under sh and bash"
+[ "${JROOT:-0}" = 1 ] && echo "NOT RUN J an old record that cannot be overwritten: running as root, which writes through a read-only file"
 
 # ---- K -------------------------------------------------------------------
 for bad in 0 "" -3 abc; do

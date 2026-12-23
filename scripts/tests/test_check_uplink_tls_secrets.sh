@@ -2,8 +2,9 @@
 # ===========================================================================
 # test_check_uplink_tls_secrets.sh -- offline test of scripts/check-uplink-tls-secrets.sh.
 #
-# The script renders the chart and reads Secret key names from a cluster. Here
-# the cluster is a stand-in script named kubectl, first on PATH, driven by knob
+# The script renders the chart and reads, per Secret name, either its existence
+# (the default: a table read, never the contents) or, with --key-names, its key
+# names. Here the cluster is a stand-in script named kubectl, first on PATH, driven by knob
 # variables; the real kubectl is never run and KUBECONFIG is /dev/null. Renders
 # are piped by the script under test and never written to a file.
 #
@@ -13,15 +14,21 @@
 #
 # Cases (release name "t"):
 #   1. switch off: exit 0, nothing to check, no cluster call at all.
-#   2. all 6 Secrets present with three keys: exit 0, 6 PRESENT, summary exact.
-#   3. one client Secret absent: exit 1, ABSENT.
-#   4. one server Secret without ca.crt: exit 1, KEY MISSING.
+#   2. default mode, all 6 Secrets present: exit 0, 6 PRESENT, the summary
+#      says the keys were not checked; every Secret read is the table read
+#      (no -o, no go-template, no --server-print=false), and the table row the
+#      stand-in prints is in no output.
+#   3. one client Secret absent (default mode): exit 1, ABSENT.
+#   4. --key-names, one server Secret without ca.crt: exit 1, KEY MISSING.
+#  17. --key-names, all present with three keys: exit 0, 6 PRESENT, the key
+#      summary exact; every Secret read is the key-name read, and no value
+#      (the stand-in's canary) is in the output.
 #   5. namespace read fails: exit 3.
 #   6. one Secret read fails with a connection error: exit 3.
 #   7. no declared cluster: exit 78, no get call.
 #   8. the stand-in reports another context: exit 78, no get call.
 #   9. certManager on, no Secret present: exit 0, 6 EXCEPTION lines.
-#  10. certManager on, one Secret without ca.crt: exit 1, KEY MISSING.
+#  10. --key-names, certManager on, one Secret without ca.crt: exit 1, KEY MISSING.
 #  12. a render that names uplink TLS but mounts no Secret by the expected
 #      names (a stand-in helm prints one): exit 3, GATE NOT RUN, no cluster
 #      call. A render with neither: exit 0, nothing to check.
@@ -31,7 +38,7 @@
 #      render's own error named, no cluster call.
 #  16. one Secret read refused (Forbidden): exit 3, the refusal named, not
 #      read as absent.
-#  11. over all cases: only the three permitted calls were made, the canary
+#  11. over all cases: only the four permitted calls were made, the canary
 #      printed by any other call appears in no output, and no file holds a
 #      rendered document.
 #
@@ -89,10 +96,21 @@ case "$1 $2" in
     if [ "${NS_OK:-1}" = 1 ]; then exit 0; fi
     echo 'Error from server (NotFound): namespaces "x" not found' >&2; exit 1;;
   "get secret")
-    if [ "$#" -eq 7 ] && [ "$4" = "-n" ] && [ "$6" = "-o" ] && [ "$7" = "go-template=$TEMPLATE" ]; then
+    # Two read shapes. keys: the key-name read (-o go-template, the whole
+    # object). table: the existence read (--server-print=true --no-headers,
+    # a server-side table; kubectl sends Accept as=Table for it, plain JSON
+    # for -o, seen against a loopback stand-in API). The NotFound text is
+    # kubectl's own, from the same run.
+    shape=""
+    if [ "$#" -eq 7 ] && [ "$4" = "-n" ] && [ "$6" = "-o" ] && [ "$7" = "go-template=$TEMPLATE" ]; then shape=keys; fi
+    if [ "$#" -eq 7 ] && [ "$4" = "-n" ] && [ "$6" = "--server-print=true" ] && [ "$7" = "--no-headers" ]; then shape=table; fi
+    if [ -n "$shape" ]; then
       if [ "$3" = "${FAIL_SECRET:-}" ]; then echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; exit 1; fi
       if [ "$3" = "${DENY_SECRET:-}" ]; then echo "Error from server (Forbidden): secrets \"$3\" is forbidden: User \"u\" cannot get resource \"secrets\" in API group \"\" in the namespace \"ns\"" >&2; exit 1; fi
-      if [ -f "$SECRET_DIR/$3" ]; then cat "$SECRET_DIR/$3"; exit 0; fi
+      if [ -f "$SECRET_DIR/$3" ]; then
+        if [ "$shape" = keys ]; then cat "$SECRET_DIR/$3"; else echo "$3   kubernetes.io/tls   TABLE-ROW-not-for-output   1d"; fi
+        exit 0
+      fi
       echo "Error from server (NotFound): secrets \"$3\" not found" >&2; exit 1
     fi;;
 esac
@@ -116,7 +134,9 @@ fill_secrets() {
 }
 
 # run <env assignments...> -- <helm args>: runs the script with the stand-in
-# first on PATH. Output in OUT, status in RC; the call log is KLOG.
+# first on PATH, with the mode flags in MODE (empty: the default mode). Output
+# in OUT, status in RC; the call log is KLOG.
+MODE=()
 run() {
   local envs=()
   while [ "$1" != "--" ]; do envs+=("$1"); shift; done
@@ -124,7 +144,7 @@ run() {
   rm -f "$TMP/klog"
   OUT="$(env PATH="$TMP/bin:$PATH" KUBECONFIG=/dev/null TMPDIR="$TMP/tmpdir" OPENDDIL_EXPECT_CONTEXT=test-context \
         OPENDDIL_RELEASE=t KLOG="$TMP/klog" SECRET_DIR="$TMP/secrets" ${envs[@]+"${envs[@]}"} \
-        bash "$SCRIPT" ns -- -f "$TMP/values.yaml" "$@" 2>&1)"
+        bash "$SCRIPT" ${MODE[@]+"${MODE[@]}"} ns -- -f "$TMP/values.yaml" "$@" 2>&1)"
   RC=$?
   ALLOUT="$ALLOUT"$'\n'"$OUT"
   [ -f "$TMP/klog" ] && ALLLOG="$ALLLOG"$'\n'"$(cat "$TMP/klog")"
@@ -158,19 +178,56 @@ fill_secrets
 run -- "${ON[@]}"
 lines=()
 for n in "${NAMES[@]}"; do lines+=("PRESENT $n"); done
-expect "2 all present" 0 "${lines[@]}" "uplink TLS Secrets: 6 needed, 6 present with all keys, 0 absent, 0 with a key missing, 0 exceptions"
+expect "2 default mode, all present" 0 "${lines[@]}" "uplink TLS Secrets: 6 needed, 6 present, 0 absent, 0 exceptions; keys not checked (existence mode: --key-names, run by hand, checks them)"
 c="$(printf '%s\n' "$OUT" | grep -c '^PRESENT ')"
 [ "$c" = 6 ] && echo "PASS 2 six PRESENT lines" || { echo "FAIL 2 PRESENT lines: $c, want 6"; FAIL=1; }
+# secret_reads <shape>: every get-secret line in this case's log has the named
+# shape, and there are six of them.
+secret_reads() {
+  local want="$1" case_name="$2" l n=0 bad=""
+  while IFS= read -r l; do
+    case "$l" in "get secret "*) ;; *) continue;; esac
+    n=$((n + 1))
+    case "$want" in
+      table) [ "${l#get secret t-* -n ns }" = "--server-print=true --no-headers" ] || bad="$bad [$l]";;
+      keys)  [ "${l#get secret t-* -n ns }" = "-o go-template=$TEMPLATE_K" ] || bad="$bad [$l]";;
+    esac
+  done < "$TMP/klog"
+  if [ -z "$bad" ] && [ "$n" = 6 ]; then echo "PASS $case_name: six reads, each the $want read"
+  else echo "FAIL $case_name: $n reads, want 6 $want reads;$bad"; FAIL=1; fi
+}
+TEMPLATE_K='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
+secret_reads table "2 default mode"
+if grep -qE '^get secret .*( -o |--output|go-template|jsonpath|server-print=false)' "$TMP/klog"; then
+  echo "FAIL 2 default mode: a read asked for the contents"; FAIL=1
+else echo "PASS 2 default mode: no read asked for the contents"; fi
+case "$OUT" in *TABLE-ROW*) echo "FAIL 2 default mode: the table row reached the output"; FAIL=1;; *) echo "PASS 2 default mode: the table row is in no output";; esac
 
 # ---- 3 -------------------------------------------------------------------
 fill_secrets; rm -f "$TMP/secrets/t-uplink-client-tls-edge-a1"
 run -- "${ON[@]}"
-expect "3 one client Secret absent" 1 "ABSENT t-uplink-client-tls-edge-a1" "uplink TLS Secrets: 6 needed, 5 present with all keys, 1 absent, 0 with a key missing, 0 exceptions"
+expect "3 one client Secret absent" 1 "ABSENT t-uplink-client-tls-edge-a1" "uplink TLS Secrets: 6 needed, 5 present, 1 absent, 0 exceptions; keys not checked (existence mode: --key-names, run by hand, checks them)"
 
 # ---- 4 -------------------------------------------------------------------
 fill_secrets; printf 'tls.crt\ntls.key\n' > "$TMP/secrets/t-broker-uplink-tls-hq"
+MODE=(--key-names)
 run -- "${ON[@]}"
-expect "4 one server Secret without ca.crt" 1 "KEY MISSING t-broker-uplink-tls-hq: ca.crt" "uplink TLS Secrets: 6 needed, 5 present with all keys, 0 absent, 1 with a key missing, 0 exceptions"
+MODE=()
+expect "4 key-name mode, one server Secret without ca.crt" 1 "KEY MISSING t-broker-uplink-tls-hq: ca.crt" "uplink TLS Secrets: 6 needed, 5 present with all keys, 0 absent, 1 with a key missing, 0 exceptions"
+
+# ---- 17 ------------------------------------------------------------------
+fill_secrets
+MODE=(--key-names)
+run -- "${ON[@]}"
+MODE=()
+lines=()
+for n in "${NAMES[@]}"; do lines+=("PRESENT $n"); done
+expect "17 key-name mode, all present" 0 "${lines[@]}" "uplink TLS Secrets: 6 needed, 6 present with all keys, 0 absent, 0 with a key missing, 0 exceptions"
+secret_reads keys "17 key-name mode"
+case "$OUT" in *CANARY*|*TABLE-ROW*) echo "FAIL 17 key-name mode: a value reached the output"; FAIL=1;; *) echo "PASS 17 key-name mode: no value in the output";; esac
+if printf '%s\n' "$OUT" | grep -qxE 'tls\.crt|tls\.key|ca\.crt'; then
+  echo "FAIL 17 key-name mode: a bare key name was printed"; FAIL=1
+else echo "PASS 17 key-name mode: no bare key name printed"; fi
 
 # ---- 5 -------------------------------------------------------------------
 fill_secrets
@@ -204,12 +261,14 @@ rm -f "$TMP/secrets"/*
 run -- "${ON[@]}" "${CM[@]}"
 lines=()
 for n in "${NAMES[@]}"; do lines+=("EXCEPTION $n: absent; a rendered Certificate makes it after the roll"); done
-expect "9 certManager on, nothing present" 0 "${lines[@]}" "uplink TLS Secrets: 6 needed, 0 present with all keys, 0 absent, 0 with a key missing, 6 exceptions"
+expect "9 certManager on, nothing present" 0 "${lines[@]}" "uplink TLS Secrets: 6 needed, 0 present, 0 absent, 6 exceptions; keys not checked (existence mode: --key-names, run by hand, checks them)"
 
 # ---- 10 ------------------------------------------------------------------
 fill_secrets; printf 'tls.crt\ntls.key\n' > "$TMP/secrets/t-uplink-client-tls-edge-d"
+MODE=(--key-names)
 run -- "${ON[@]}" "${CM[@]}"
-expect "10 certManager on, one Secret without ca.crt" 1 "KEY MISSING t-uplink-client-tls-edge-d: ca.crt"
+MODE=()
+expect "10 key-name mode, certManager on, one Secret without ca.crt" 1 "KEY MISSING t-uplink-client-tls-edge-d: ca.crt"
 
 no_call() {
   if [ -s "$TMP/klog" ]; then echo "FAIL $1: the cluster was called"; FAIL=1; else echo "PASS $1: no cluster call"; fi
@@ -295,9 +354,13 @@ while IFS= read -r l; do
     "config current-context") ;;
     "get namespace ns") ;;
     "get secret t-"*)
-      # Exactly: get secret <name> -n ns -o go-template=<the template>
+      # Exactly: get secret <name> -n ns -o go-template=<the template> (key-name
+      # mode), or get secret <name> -n ns --server-print=true --no-headers.
       rest="${l#get secret t-}"
-      if [ "${rest#* -n ns -o }" = "go-template=$TEMPLATE" ] && [ "${rest%% *}" != "$rest" ]; then :; else bad="$bad [$l]"; fi;;
+      if [ "${rest%% *}" = "$rest" ]; then bad="$bad [$l]"
+      elif [ "${rest#* -n ns -o }" = "go-template=$TEMPLATE" ]; then :
+      elif [ "${rest#* -n ns }" = "--server-print=true --no-headers" ]; then :
+      else bad="$bad [$l]"; fi;;
     *) bad="$bad [$l]";;
   esac
 done <<EOF

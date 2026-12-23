@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 # ===========================================================================
 # check-uplink-tls-secrets.sh -- do the Secrets that mutual TLS on the broker
-# uplink listeners mounts exist, and hold all three keys?
+# uplink listeners mounts exist (and, in the key-name mode, hold all three keys)?
 # ===========================================================================
-# usage: check-uplink-tls-secrets.sh <namespace> -- <helm template args>
+# usage: check-uplink-tls-secrets.sh [--key-names] <namespace> -- <helm template args>
+#
+# TWO MODES.
+#   default      existence by name only. It makes no read that asks for a
+#                Secret's contents (see WHAT IT READS) and reports the keys as
+#                not checked.
+#   --key-names  also checks that each Secret holds the three keys. This read
+#                fetches the whole Secret into kubectl, so it is turned on by
+#                hand only, by the operator who holds that right. It prints key
+#                names only, never a value, and writes nothing to disk.
 #
 # WHAT IT CHECKS. With brokerSecurity.uplinkTls.enabled=true every parent
 # broker mounts a server Secret and every uplink relay mounts a client Secret,
@@ -14,7 +23,7 @@
 # nothing in the chart makes them, and a missing one leaves a pod waiting on
 # its mount. This script renders the chart with the same arguments the roll
 # will use, takes the Secret names the render mounts, and reads the live
-# namespace for each: present with all three keys, absent, or a key missing.
+# namespace for each: present, absent, or (key-name mode only) a key missing.
 # A Secret that is absent but is made by a Certificate in the same render is
 # reported as an exception, not a failure: cert-manager creates it after the
 # roll.
@@ -27,12 +36,19 @@
 # variable. The release name is $OPENDDIL_RELEASE (default openddil); the
 # chart is $CHART (default the repo's openddil-demo).
 #
-# WHAT IT READS. One `kubectl get secret` per name. That call fetches the
-# whole Secret, values included, from the API server into the kubectl
-# process; its go-template prints the key names of .data and nothing else, the
-# output is held in a shell variable for the key check, and nothing is written
-# to a file. So the account it runs as needs the right to get Secrets in the
-# namespace, the same right that reads their values.
+# WHAT IT READS. One `kubectl get secret` per name.
+#   default: `kubectl get secret <name> -n <ns> --server-print=true
+#   --no-headers`, its output thrown away; only the exit code and the error
+#   text are used. kubectl asks the API server for a table (Accept
+#   as=Table, no includeObject parameter), and the server's table answer
+#   carries the row's metadata, not .data. A server that cannot answer with a
+#   table falls back to the whole object; every supported Kubernetes server
+#   answers with a table. The account still needs the right to get Secrets.
+#   --key-names: `-o go-template` asks for the whole object (plain JSON), so
+#   the whole Secret, values included, reaches the kubectl process; the
+#   go-template prints the key names of .data and nothing else, the output is
+#   held in a shell variable for the key check, and nothing is written to a
+#   file.
 #
 # SWITCH OFF. "Nothing to check" (exit 0, no cluster call, no cluster guard)
 # only when the render has no Secret mount by the names above AND no line
@@ -40,11 +56,13 @@
 # them but mounts no Secret by the expected names (a renamed Secret, a
 # different release name in the chart) is not read as "off": exit 3.
 #
-# EXIT CODES. 0 pass, or the switch off as above; 1 fail (a Secret is absent
-# with no Certificate making it, or lacks a key); 3 not run (helm or kubectl
-# missing, the render failed, the render names uplink TLS but mounts no Secret
-# by the expected names, the namespace unreadable, a read failed for a reason
-# other than NotFound, a refused read included); 78 the cluster guard refused.
+# EXIT CODES. 0 pass, or the switch off as above (in the default mode a pass
+# says the keys were not checked); 1 fail (a Secret is absent with no
+# Certificate making it, or, in the key-name mode, lacks a key); 3 not run
+# (helm or kubectl missing, the render failed, the render names uplink TLS but
+# mounts no Secret by the expected names, the namespace unreadable, a read
+# failed for a reason other than NotFound, a refused read included); 78 the
+# cluster guard refused.
 # ===========================================================================
 set -uo pipefail
 
@@ -52,8 +70,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REL="${OPENDDIL_RELEASE:-openddil}"
 CHART="${CHART:-$HERE/../openddil-demo}"
 
+KEYS=0
+if [ "${1:-}" = "--key-names" ]; then KEYS=1; shift; fi
 if [ "$#" -lt 2 ] || [ "${2:-}" != "--" ]; then
-  echo "usage: $(basename "$0") <namespace> -- <helm template args>" >&2
+  echo "usage: $(basename "$0") [--key-names] <namespace> -- <helm template args>" >&2
   exit 3
 fi
 NS="$1"; shift 2
@@ -120,8 +140,14 @@ needed=0; present=0; absent=0; keymiss=0; exceptions=0
 while IFS= read -r name; do
   [ -n "$name" ] || continue
   needed=$((needed + 1))
-  res="$(kubectl get secret "$name" -n "$NS" -o go-template="$TEMPLATE" 2>&1)"
-  rc=$?
+  if [ "$KEYS" = 1 ]; then
+    res="$(kubectl get secret "$name" -n "$NS" -o go-template="$TEMPLATE" 2>&1)"
+    rc=$?
+  else
+    # Error text only; the table row (which holds no .data) is thrown away.
+    res="$(kubectl get secret "$name" -n "$NS" --server-print=true --no-headers 2>&1 >/dev/null)"
+    rc=$?
+  fi
   if [ "$rc" -ne 0 ]; then
     if printf '%s\n' "$res" | grep -qiE 'NotFound|not found'; then
       if printf '%s\n' "$CERTS" | grep -qxF -- "$name"; then
@@ -136,6 +162,10 @@ while IFS= read -r name; do
     echo "read of $name failed: $(printf '%s\n' "$res" | tail -1)"
     exit 3
   fi
+  if [ "$KEYS" = 0 ]; then
+    echo "PRESENT $name"; present=$((present + 1))
+    continue
+  fi
   missing=0
   for key in tls.crt tls.key ca.crt; do
     if ! printf '%s\n' "$res" | grep -qxF -- "$key"; then
@@ -148,6 +178,10 @@ done <<EOF
 $MOUNTS
 EOF
 
-echo "uplink TLS Secrets: $needed needed, $present present with all keys, $absent absent, $keymiss with a key missing, $exceptions exceptions"
+if [ "$KEYS" = 1 ]; then
+  echo "uplink TLS Secrets: $needed needed, $present present with all keys, $absent absent, $keymiss with a key missing, $exceptions exceptions"
+else
+  echo "uplink TLS Secrets: $needed needed, $present present, $absent absent, $exceptions exceptions; keys not checked (existence mode: --key-names, run by hand, checks them)"
+fi
 [ $((absent + keymiss)) -gt 0 ] && exit 1
 exit 0
