@@ -27,6 +27,7 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_element_shapes_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -58,6 +59,7 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_element_shapes_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -268,6 +270,12 @@ jobs:
       # env. Piped, never saved.
       - name: PEP source bands render test
         run: bash scripts/tests/test_pep_source_bands_render.sh
+
+      # PEP element-state serving and bounds: the table list per tier kind, the six values once each, values
+      # set flowing through, and the refusal of upstream deletion without electric.allowShapeDeletion.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: PEP element shapes render test
+        run: bash scripts/tests/test_pep_element_shapes_render.sh
 
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test

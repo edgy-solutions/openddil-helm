@@ -12,7 +12,10 @@
 #   C. every PEP carries OPENDDIL_PEP_TIER, OPENDDIL_PEP_METRICS_PORT (with a
 #      named containerPort), and the four element-shape values, once each, at
 #      the defaults (false / 8 / 30 / 120).
-#   D. the values flow through when set.
+#   D. the values flow through when set. Upstream deletion needs
+#      electric.allowShapeDeletion, which needs electric.secure.enabled, so
+#      this render sets both.
+#   E. the chart refuses upstream deletion without electric.allowShapeDeletion.
 # ===========================================================================
 set -u
 
@@ -113,6 +116,8 @@ check "C tier PEPs carry their own tier id" \
 
 render "$TMP/set.yaml" \
   --set releasability.elementShapes.deleteUpstream=true \
+  --set electric.allowShapeDeletion=true \
+  --set electric.secure.enabled=true \
   --set releasability.elementShapes.viewerMax=5 \
   --set releasability.elementShapes.graceS=7 \
   --set releasability.elementShapes.holderIdleS=11 \
@@ -120,6 +125,15 @@ render "$TMP/set.yaml" \
 check "D values flow through to every PEP" \
   "$(pep_facts "$TMP/set.yaml" | sed -E 's/^[^ ]+ table=[01] //; s/tier=[^ ]+ //' | sort -u)" \
   "once=1 port=9999 named=1 del=true max=5 grace=7 idle=11"
+
+# E: no render is kept; only the error text is read.
+if helm template t "$CHART" -f "$TMP/tiers.yaml" \
+     --set releasability.elementShapes.deleteUpstream=true > /dev/null 2> "$TMP/refuse.err"; then
+  check "E upstream deletion without electric.allowShapeDeletion is refused" "rendered" "refused"
+else
+  check "E upstream deletion without electric.allowShapeDeletion is refused" \
+    "$(grep -c 'deleteUpstream needs electric.allowShapeDeletion' "$TMP/refuse.err")" "1"
+fi
 
 [ "$FAIL" = 0 ] && echo "OVERALL PASS" || echo "OVERALL FAIL"
 exit "$FAIL"
