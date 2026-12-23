@@ -368,6 +368,31 @@ jobs:
             || { cat "$scratch/b.log"; echo "RED CHECK FAILED: failed, but not with the empty render's line alone"; exit 1; }
           echo "red-check green: FAIL the render is empty, alone"
 
+      # The sweep's own red-check. Two plants, each on a copy of the test, run against the chart as it is:
+      # the init containers taken out of the sweep, and the by-reference count taken out. Each must exit
+      # non-zero with its own self-check line as the only FAIL line. No init container of the chart has an
+      # env the sweep reads today, so without the self-check a sweep that stopped reading init containers
+      # would stay green.
+      - name: Withheld tally red-check, the sweep
+        run: |
+          scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+          t=scripts/tests/test_region_withheld_tally_render.sh
+          sed 's#for c in (ps.get("initContainers") or \[\]) + (ps.get("containers") or \[\]):#for c in (ps.get("containers") or []):#' "$t" > "$scratch/no-init.sh"
+          sed 's#if "value" not in e: byref.append("%s of %s" % (k, n)); continue#pass#' "$t" > "$scratch/no-byref.sh"
+          for p in no-init no-byref; do
+            if cmp -s "$t" "$scratch/$p.sh"; then
+              echo "plant target not found ($p): the red-check would test nothing"; exit 1; fi
+          done
+          check() {
+            if CHART=openddil-demo bash "$scratch/$1.sh" > "$scratch/$1.log" 2>&1; then
+              cat "$scratch/$1.log"; echo "RED CHECK FAILED: the plant $1 passed"; exit 1; fi
+            if [ "$(grep -c -- '^FAIL ' "$scratch/$1.log")" != 1 ] || ! grep -q -- "^FAIL B self-check: $2" "$scratch/$1.log"; then
+              cat "$scratch/$1.log"; echo "RED CHECK FAILED: $1 failed, but not with its self-check line alone"; exit 1; fi
+            echo "red-check green: $1 gives FAIL B self-check: $2, alone"
+          }
+          check no-init "the sweep names the topic in a made init container's env"
+          check no-byref "a value by reference and an envFrom source are counted as left out"
+
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
       - name: Algorithms render test

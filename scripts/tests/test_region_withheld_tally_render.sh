@@ -27,10 +27,27 @@
 #      UPLINK, BRIDGE, RELAY or MIRROR, each container's own (two containers
 #      with one variable name are two checks), and the data of every
 #      ConfigMap whose name holds bridge, connect, relay, uplink or mirror.
-#      Only a value written in the env entry is read: a value taken from a
-#      ConfigMap or Secret key by reference is not. A topic list in a
-#      StatefulSet's or a Job's env, or in a ConfigMap named otherwise, is
-#      not swept.
+#      Only a value written in the env entry is read. Left out, and counted
+#      on a line of their own ("B left out, not read"), never among the
+#      checked:
+#        - an env entry with one of those words whose value is taken from a
+#          ConfigMap or Secret key by reference;
+#        - every envFrom source of a Deployment's containers;
+#        - an env entry with one of those words in any other kind that
+#          carries a pod: StatefulSet, DaemonSet, Job, CronJob, ReplicaSet
+#          or a bare Pod.
+#      The first and the third are 0 on this test's values, and the test
+#      fails when either is not: a place the sweep cannot read has arrived,
+#      and the change that brings it widens the sweep or says here why not.
+#      The envFrom count is printed and not held to a number. A topic list
+#      in a ConfigMap named otherwise is not swept and not counted.
+#      The sweep is first run on documents made in the checker, each with
+#      the topic's name in it ("B self-check"): an init container's env, a
+#      container's env, a value by reference, an envFrom, a StatefulSet, a
+#      CronJob and two ConfigMaps. The render has no init container with a
+#      swept env today, so only the made one shows that the sweep reads
+#      them. The number of entries read on the render is held to a floor
+#      (12 written env entries and 5 config entries when it was set).
 #   C. nothing declares a writer or a reader for it: no produces-topics or
 #      consumer-groups annotation names it and no tier projector config maps
 #      it. A writer or reader is declared with the image that carries it, not
@@ -102,15 +119,67 @@ def ok(cond, msg):
     print(("ok   " if cond else "FAIL ") + msg)
     if not cond: fail = 1
 
-def envof(d):
-    """(name, value) of every env entry of a Deployment's containers and init
-    containers. A list, not a map: one name in two containers is two entries."""
-    out = []
-    spec = d["spec"]["template"]["spec"]
-    for c in (spec.get("initContainers") or []) + (spec.get("containers") or []):
-        for e in c.get("env") or []:
-            out.append((e["name"], e.get("value")))
-    return out
+SWEPT = r"TOPICS|UPLINK|BRIDGE|RELAY|MIRROR"
+CONFIGS = r"bridge|connect|relay|uplink|mirror"
+# What the sweep read on this test's own values when the floors were set.
+# More is fine. Fewer means the sweep lost sight of a place it read: say why
+# here, with the new number.
+ENV_FLOOR, CONFIG_FLOOR = 12, 5
+
+def podspec(d):
+    """The pod spec a document carries, or None when it carries none."""
+    spec = d.get("spec") or {}
+    if d.get("kind") == "Pod":
+        return spec
+    if d.get("kind") == "CronJob":
+        spec = (spec.get("jobTemplate") or {}).get("spec") or {}
+    tpl = spec.get("template")
+    return tpl.get("spec") if isinstance(tpl, dict) else None
+
+def sweep(docs):
+    """What case B reads in a list of documents, and what it leaves out.
+    Nothing is judged here.
+    read:    (label, place, text, owner) for every written value it read:
+             each env entry of a Deployment whose name holds a swept word,
+             init containers first (a list, so one name in two containers
+             is two entries), and each key of a ConfigMap whose name holds
+             a config word.
+    byref:   the env entries of a Deployment with a swept word and no
+             written value. The value comes from a key elsewhere: not read.
+    envfrom: how many envFrom sources the Deployments' containers have.
+             Not read.
+    other:   {kind: n}, the env entries with a swept word in a kind that
+             carries a pod and is not a Deployment. Not read."""
+    read, byref, envfrom, other = [], [], 0, {}
+    for d in docs:
+        kind, n = d.get("kind"), d["metadata"]["name"]
+        ps = podspec(d)
+        if ps is not None:
+            # The workflow's sweep red-check plants on the next line, and on
+            # the by-reference line below: change either and change it there.
+            for c in (ps.get("initContainers") or []) + (ps.get("containers") or []):
+                if kind == "Deployment":
+                    envfrom += len(c.get("envFrom") or [])
+                for e in c.get("env") or []:
+                    k = e["name"]
+                    if not re.search(SWEPT, k):
+                        continue
+                    if kind != "Deployment":
+                        other[kind] = other.get(kind, 0) + 1
+                        continue
+                    if "value" not in e: byref.append("%s of %s" % (k, n)); continue
+                    read.append(("env " + k, "%s of %s" % (k, n), str(e.get("value")), n))
+        if kind == "ConfigMap" and re.search(CONFIGS, n):
+            for k, v in (d.get("data") or {}).items():
+                read.append(("configmap " + re.sub(r"(edge|region)-[a-z0-9-]+", "*", n),
+                             "configmap %s/%s" % (n, k), str(v), n))
+    return read, byref, envfrom, other
+
+def made_pod(init=None, main=None, envfrom=None):
+    c = {"name": "main", "env": main or []}
+    if envfrom:
+        c["envFrom"] = envfrom
+    return {"initContainers": [{"name": "init", "env": init or []}], "containers": [c]}
 
 def spec_args(text, topic):
     """Every "topic|args" spec string for this topic in a script's text."""
@@ -136,21 +205,59 @@ for name, text in scripts:
        "A %s: one partition, compacted" % name)
 
 # B. no bridge, uplink or relay carries it
+#
+# First the sweep on documents made here, each holding the topic's name: the
+# render has no init container with a swept env today, so only a made one
+# shows that the sweep reads them.
+MADE = [
+    {"kind": "Deployment", "metadata": {"name": "made-init"}, "spec": {"template": {"spec": made_pod(
+        init=[{"name": "MADE_BRIDGE_TOPICS", "value": "a," + T}],
+        main=[{"name": "MADE_RELAY_TOPICS", "valueFrom": {"configMapKeyRef": {"name": "x", "key": T}}},
+              {"name": "MADE_OTHER", "value": T}],
+        envfrom=[{"configMapRef": {"name": T}}])}}},
+    {"kind": "Deployment", "metadata": {"name": "made-main"}, "spec": {"template": {"spec": made_pod(
+        main=[{"name": "MADE_UPLINK_TOPICS", "value": T}])}}},
+    {"kind": "StatefulSet", "metadata": {"name": "made-set"}, "spec": {"template": {"spec": made_pod(
+        main=[{"name": "MADE_BRIDGE_TOPICS", "value": T}])}}},
+    {"kind": "CronJob", "metadata": {"name": "made-cron"}, "spec": {"jobTemplate": {"spec": {"template": {"spec": made_pod(
+        main=[{"name": "MADE_MIRROR_TOPICS", "value": T}])}}}}},
+    {"kind": "ConfigMap", "metadata": {"name": "made-uplink-config"}, "data": {"a": T, "b": "none"}},
+    {"kind": "ConfigMap", "metadata": {"name": "made-other"}, "data": {"a": T}},
+]
+m_read, m_byref, m_envfrom, m_other = sweep(MADE)
+m_named = [place for _, place, text, _ in m_read if T in text]
+INIT = "MADE_BRIDGE_TOPICS of made-init"
+ok(INIT in m_named, "B self-check: the sweep names the topic in a made init container's env")
+ok([p for p in m_named if p != INIT] == ["MADE_UPLINK_TOPICS of made-main", "configmap made-uplink-config/a"],
+   "B self-check: it names the made container's entry and the made config, and nothing outside the swept names")
+ok(m_byref == ["MADE_RELAY_TOPICS of made-init"] and m_envfrom == 1
+   and not any("MADE_RELAY_TOPICS" in place for _, place, _, _ in m_read),
+   "B self-check: a value by reference and an envFrom source are counted as left out, not as read (%d and %d)"
+   % (len(m_byref), m_envfrom))
+ok(m_other == {"StatefulSet": 1, "CronJob": 1},
+   "B self-check: an env entry in a StatefulSet and one in a CronJob are counted as not swept (%s)"
+   % ", ".join("%s %d" % kv for kv in sorted(m_other.items())))
+
+# Then the render.
+read, byref, envfrom, other = sweep(docs)
 checked, sib_seen = [], []
-for d in docs:
-    n = d["metadata"]["name"]
-    if d["kind"] == "Deployment":
-        for k, v in envof(d):
-            if re.search(r"TOPICS|UPLINK|BRIDGE|RELAY|MIRROR", k):
-                checked.append("env " + k)
-                ok(T not in str(v), "B %s of %s lacks %s" % (k, n, T))
-    if d["kind"] == "ConfigMap" and re.search(r"bridge|connect|relay|uplink|mirror", n):
-        for k, v in (d.get("data") or {}).items():
-            checked.append("configmap " + re.sub(r"(edge|region)-[a-z0-9-]+", "*", n))
-            ok(T not in str(v), "B configmap %s/%s lacks %s" % (n, k, T))
-            if "uplink" in n and SIB in str(v):
-                sib_seen.append(n)
+for label, place, text, owner in read:
+    checked.append(label)
+    ok(T not in text, "B %s lacks %s" % (place, T))
+    if label.startswith("configmap ") and "uplink" in owner and SIB in text:
+        sib_seen.append(owner)
+n_env = sum(1 for c in checked if c.startswith("env "))
 print("B checked %d lists and configs, kinds: %s" % (len(checked), "; ".join(sorted(set(checked)))))
+print("B left out, not read: %d env entries with a swept word whose value is taken by reference%s; "
+      "%d envFrom source(s) of Deployments; %d env entries with a swept word in kinds not swept%s"
+      % (len(byref), (" (" + "; ".join(byref) + ")") if byref else "", envfrom, sum(other.values()),
+         (" (" + ", ".join("%s %d" % kv for kv in sorted(other.items())) + ")") if other else ""))
+ok(not byref and not other,
+   "B no env entry with a swept word sits where the sweep cannot read it (by reference %d, other kinds %d)"
+   % (len(byref), sum(other.values())))
+ok(n_env >= ENV_FLOOR and len(checked) - n_env >= CONFIG_FLOOR,
+   "B the sweep read %d written env entries and %d config entries, at or above its floors of %d and %d"
+   % (n_env, len(checked) - n_env, ENV_FLOOR, CONFIG_FLOOR))
 ok(any("BRIDGE_TOPICS" in c for c in checked) and any("uplink" in c for c in checked),
    "B the checked set includes BRIDGE_TOPICS envs and tier uplink configs")
 ok(len(sib_seen) > 0, "B control: %s is found in %d tier uplink config(s)" % (SIB, len(sib_seen)))
