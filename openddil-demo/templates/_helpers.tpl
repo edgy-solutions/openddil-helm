@@ -3780,3 +3780,34 @@ strategy:
     claimName: {{ printf "%s-handle-state" .name }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+openddil.assetRegistryTier -- the value of ASSET_REGISTRY_TIER on the asset
+registry, or nothing when assetRegistry.tier is empty or null (the variable
+is then not rendered).
+
+The service writes this value as the minting tier of every identity it
+mints, after stripping blanks, so the render refuses what would make the
+rendered value and the written value differ, or what is certainly wrong:
+  - a value that is not a string (a number or a boolean from --set);
+  - a blank at either end;
+  - the id of a tier below the hub (an edge or a region). The registry this
+    chart renders is the hub's, and a child tier's id would name the wrong
+    minting authority on every row.
+Any other string is accepted: the chart does not know the hub's name in a
+deployment's own tier tree, and does not guess it.
+*/}}
+{{- define "openddil.assetRegistryTier" -}}
+{{- $v := .Values.assetRegistry.tier -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- if not (kindIs "string" $v) -}}{{- fail (printf "assetRegistry.tier must be a string (quote it), got the %s %v" (kindOf $v) (toJson $v)) -}}{{- end -}}
+{{- if ne $v (trim $v) -}}{{- fail (printf "assetRegistry.tier must not start or end with a blank, got %s" (toJson $v)) -}}{{- end -}}
+{{- if $v -}}
+{{- $rootId := default "root" .Values.tierNode.rootId -}}
+{{- range $t := (include "openddil.tierList" . | fromYamlArray) -}}
+{{- if and (eq (toString $t.id) $v) (ne (toString $t.id) (toString $rootId)) -}}{{- fail (printf "assetRegistry.tier is %s, the id of a tier below the hub (%s): the registry this chart renders runs at the hub" (toJson $v) (default "tier" $t.kind)) -}}{{- end -}}
+{{- end -}}
+{{- $v -}}
+{{- end -}}
+{{- end -}}
+{{- end }}

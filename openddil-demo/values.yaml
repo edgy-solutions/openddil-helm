@@ -1094,6 +1094,18 @@ assetRegistry:
   # service doesn't have to declare on-startup (matches the rest of the
   # chart's "explicit topic provisioning" stance).
   outputTopic: asset-registry-events
+  # The tier this registry runs at, as ASSET_REGISTRY_TIER. The service
+  # writes it as the minting tier of every asset identity it mints, so it is
+  # set once per deployment and then left alone: rows minted under an old
+  # value keep it.
+  # Empty (default) = the variable is not rendered. A registry image that
+  # mints identities exits at start without it, so set this in the same
+  # upgrade that pins such an image. The chart never fills it in: a wrong
+  # value names the wrong minting authority on every row.
+  # A string only (quote a value that looks like a number), with no blank at
+  # either end. The id of an edge or a region is refused: the registry this
+  # chart renders runs at the hub.
+  tier: ""
 
 # The site table: one file, edge-assignment.yaml, saying where every FOB,
 # region and HQ sits and how assets are assigned to edges. Supplied by the
