@@ -17,6 +17,12 @@
 #   C. kafka with link control: each parent has one uplink listener per
 #      child link, advertised as the uplink relay on the same port.
 #   D. broker.kind=nats: the render fails with the message.
+#   E. kafka: every Kafka carries the default topic operator resources, an
+#      override reaches every one; helm lint passes.
+#   F. kafka pass-through values: broker.kafka.config, broker.kafka.image and
+#      the emptyDir switch reach the Kafka or KafkaNodePool; a topic name that
+#      is not a valid object name gets a valid object name and keeps its name
+#      in spec.topicName.
 # ===========================================================================
 set -u
 
@@ -179,6 +185,65 @@ if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'broker.kind must be "redpand
   echo "PASS D broker.kind=nats fails with the message"
 else
   echo "FAIL D broker.kind=nats: rc=$RC $(printf '%s' "$OUT" | tail -1)"; FAIL=1
+fi
+
+# ---- E. entity operator resources, lint ----------------------------------
+R_EO="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set broker.kafka.entityOperator.topicOperator.resources.limits.memory=512Mi 2>/dev/null)" || { echo "FAIL: eo render"; exit 1; }
+R_CFG="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set 'broker.kafka.config.log\.retention\.ms=1234' 2>/dev/null)" || { echo "FAIL: config render"; exit 1; }
+R_IMG="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set broker.kafka.image=example.invalid/fake-kafka:0 2>/dev/null)" || { echo "FAIL: image render"; exit 1; }
+R_EMP="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set persistence.redpandaUseEmptyDir=true 2>/dev/null)" || { echo "FAIL: emptyDir render"; exit 1; }
+R_TOP="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set 'egress.hubTopics[0]=Hub_Topic.v1|-p 2 -r 1 -c retention.ms=1000' 2>/dev/null)" || { echo "FAIL: topic render"; exit 1; }
+
+python3 -I - <(printf '%s' "$R_KAF") <(printf '%s' "$R_EO") <(printf '%s' "$R_CFG") <(printf '%s' "$R_IMG") <(printf '%s' "$R_EMP") <(printf '%s' "$R_TOP") <<'PYEOF' || FAIL=1
+import re, sys, yaml
+
+def load(path):
+    return [d for d in yaml.safe_load_all(open(path, encoding="utf-8")) if d]
+
+kaf, eo, cfg, img, emp, top = (load(p) for p in sys.argv[1:7])
+bad = []
+
+def ok(label, cond, detail=""):
+    if cond:
+        print("PASS %s" % label)
+    else:
+        print("FAIL %s %s" % (label, detail))
+        bad.append(label)
+
+def kinds(docs, kind):
+    return [d for d in docs if d.get("kind") == kind]
+
+def tres(docs):
+    return [(k["spec"]["entityOperator"].get("topicOperator") or {}).get("resources") for k in kinds(docs, "Kafka")]
+
+DEFAULT = {"requests": {"cpu": "50m", "memory": "256Mi"}, "limits": {"memory": "384Mi"}}
+ok("E every Kafka has the default topic operator resources", len(tres(kaf)) >= 4 and all(r == DEFAULT for r in tres(kaf)), str(tres(kaf)[:2]))
+ok("E an override reaches every Kafka", len(tres(eo)) >= 4 and all(r and r["limits"]["memory"] == "512Mi" and r["requests"] == DEFAULT["requests"] for r in tres(eo)), str(tres(eo)[:2]))
+
+ok("F config override reaches every Kafka and keeps the chart's own",
+   len(kinds(cfg, "Kafka")) >= 4 and all(k["spec"]["kafka"]["config"].get("log.retention.ms") in (1234, "1234")
+                                       and k["spec"]["kafka"]["config"].get("auto.create.topics.enable") is False
+                                       for k in kinds(cfg, "Kafka")))
+ok("F default has no image", all("image" not in k["spec"]["kafka"] for k in kinds(kaf, "Kafka")))
+ok("F image reaches every Kafka", len(kinds(img, "Kafka")) >= 4 and all(k["spec"]["kafka"].get("image") == "example.invalid/fake-kafka:0" for k in kinds(img, "Kafka")))
+ok("F default storage is a persistent claim", all(p["spec"]["storage"]["type"] == "persistent-claim" for p in kinds(kaf, "KafkaNodePool")))
+ok("F emptyDir switch makes every pool ephemeral",
+   len(kinds(emp, "KafkaNodePool")) >= 4 and all(p["spec"]["storage"]["type"] == "ephemeral" and "size" not in p["spec"]["storage"] for p in kinds(emp, "KafkaNodePool")))
+
+hub = [d for d in kinds(top, "KafkaTopic") if d["spec"]["topicName"] == "Hub_Topic.v1"]
+ok("F odd topic name: one KafkaTopic, on hq", len(hub) == 1 and hub[0]["metadata"]["labels"]["strimzi.io/cluster"] == "t-kafka-hq", str(len(hub)))
+if hub:
+    n = hub[0]["metadata"]["name"]
+    ok("F odd topic name: valid object name, not the topic name", re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", n) is not None and n != "Hub_Topic.v1", n)
+    ok("F odd topic name: spec keeps the name, partitions and config",
+       hub[0]["spec"]["partitions"] == 2 and {k: str(v) for k, v in hub[0]["spec"]["config"].items()} == {"retention.ms": "1000"})
+sys.exit(1 if bad else 0)
+PYEOF
+
+if lint="$(helm lint "$CHART" --set broker.kind=kafka 2>&1)" && printf '%s' "$lint" | tail -1 | grep -q '0 chart(s) failed'; then
+  echo "PASS E helm lint with broker.kind=kafka: 0 chart(s) failed"
+else
+  echo "FAIL E helm lint with broker.kind=kafka: $(printf '%s' "$lint" | tail -1)"; FAIL=1
 fi
 
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "FAILED"

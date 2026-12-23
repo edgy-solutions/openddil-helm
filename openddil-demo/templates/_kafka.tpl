@@ -116,7 +116,11 @@ spec:
     config:
       {{- toYaml $cfg | nindent 6 }}
   entityOperator:
-    topicOperator: {}
+    topicOperator:
+      {{- with $k.entityOperator.topicOperator.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 ---
 apiVersion: {{ $k.strimziApiVersion }}
 kind: KafkaNodePool

@@ -267,6 +267,20 @@ redpandaHq:
 # connectivity test pods are not rendered, and the redpandaEdge / redpandaHq
 # image, resources and admin-port values are unused (ports and persistence are
 # still read). Any other kind fails the render.
+#
+# Switching a release that is already installed is not a migration: changing
+# broker.kind on a live release removes the other kind's broker workloads,
+# leaves their volume claims behind, and carries over no topic data and no
+# consumer offsets. Treat it as a fresh install.
+# The OUTSIDE listener is not rendered with kafka.
+# The operator-managed pods use the operator's own images: global.imageRegistry,
+# the mirror list and the images-pullable hook do not cover them.
+# The operator must be installed first and must watch the release's namespace;
+# without its resource kinds Helm refuses the install with a "no matches for
+# kind" error before anything is applied.
+# One broker per pool, node id 0. The uplink advertisement is written for
+# broker 0; if the operator gave the pod another id it would not apply. This
+# has not been run against an operator.
 broker:
   kind: redpanda
   kafka:
@@ -292,6 +306,13 @@ broker:
     # Extra broker config, merged over the chart's own (which sets
     # auto.create.topics.enable false, replication factors and min ISR 1).
     config: {}
+    # The entity operator's topic operator, one per Kafka. Starting figures,
+    # to be measured.
+    entityOperator:
+      topicOperator:
+        resources:
+          requests: { cpu: 50m, memory: 256Mi }
+          limits: { memory: 384Mi }
 
 # --- Redpanda auto-create-topics enforcement ---------------------------------
 # See openddil-contracts/decisions/FOLLOW-UPS.md, "OPEN 2026-09-27 —

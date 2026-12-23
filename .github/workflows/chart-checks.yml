@@ -330,6 +330,18 @@ jobs:
       - name: Broker kind render test
         run: bash scripts/tests/test_broker_kind_kafka.sh
 
+      # One plant: the topic operator resources block removed from the Kafka template. The test must
+      # exit non-zero AND print the E line it breaks.
+      - name: Broker kind entity operator red-check
+        run: |
+          rm -rf /tmp/bk-red && mkdir /tmp/bk-red && cp -r openddil-demo /tmp/bk-red/openddil-demo
+          sed -i '/{{- with \$k.entityOperator.topicOperator.resources }}/,/{{- end }}/d' /tmp/bk-red/openddil-demo/templates/_kafka.tpl
+          cmp -s openddil-demo/templates/_kafka.tpl /tmp/bk-red/openddil-demo/templates/_kafka.tpl && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if CHART=/tmp/bk-red/openddil-demo bash scripts/tests/test_broker_kind_kafka.sh > /tmp/bk-red.log 2>&1; then
+            cat /tmp/bk-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL E every Kafka has the default topic operator resources" /tmp/bk-red.log || { cat /tmp/bk-red.log; echo "RED CHECK FAILED: failed, but without the E line"; exit 1; }
+          echo "red-check green: FAIL E every Kafka has the default topic operator resources"
+
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
       - name: Algorithms render test
