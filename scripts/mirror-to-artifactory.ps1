@@ -92,10 +92,13 @@
   <dst path with / and : as _>@<sha256 hex>.cdx.json, plus an index.tsv
   (source, destination, digest, file, file sha256; sorted). A real run
   rewrites index.tsv from that run's rows; a run that makes no row leaves
-  the previous index as it is. The SBOM is of
+  the previous index as it is, and its "Kept" line gives that index's last
+  write time (UTC) and age in hours. A run in which every SBOM attempt failed
+  exits 1, though the copies stand. The SBOM is of
   the platform digest the mirror resolves, UNCHANGED images included. A file
   that exists is not rewritten. A failed SBOM is counted and listed in the
-  summary; it does not fail the copy. Empty (default) = no SBOMs, and syft
+  summary; it does not fail the copy (the exit code is 1 only when no SBOM
+  was made at all, as above). Empty (default) = no SBOMs, and syft
   is not looked up. Needs syft 1.58.0 or later.
 
 .PARAMETER SyftPath
@@ -618,6 +621,7 @@ if ($sbomFailed.Count -gt 0) {
     Write-Host ""
 }
 
+$noSbom = $false
 if ($SbomDir -and -not $DryRun) {
     $indexPath = Join-Path $SbomDir 'index.tsv'
     if ($sbomRows.Count -gt 0) {
@@ -626,9 +630,20 @@ if ($SbomDir -and -not $DryRun) {
     } elseif (Test-Path -LiteralPath $indexPath) {
         # A run with no row says nothing about the SBOM files already on disk,
         # so it must not replace the index that lists them.
-        Write-Host "Kept ${indexPath}: this run made no SBOM row, so the previous index stands." -ForegroundColor Yellow
+        $keptLine = "Kept ${indexPath}: this run made no SBOM row, so the previous index stands."
+        try {
+            $written = (Get-Item -LiteralPath $indexPath).LastWriteTimeUtc
+            $ageH = [int][math]::Floor(([datetime]::UtcNow - $written).TotalHours)
+            if ($ageH -lt 0) { $ageH = 0 }
+            $keptLine += " It was last written $($written.ToString('yyyy-MM-ddTHH:mm:ssZ')) ($ageH h ago) and may list older digests than this run copied."
+        } catch { }
+        Write-Host $keptLine -ForegroundColor Yellow
     } else {
         Write-Host "No index written: this run made no SBOM row." -ForegroundColor Yellow
+    }
+    if ($sbomFailed.Count -gt 0 -and $sbomRows.Count -eq 0) {
+        $noSbom = $true
+        Write-Host "No SBOM was made: $($sbomFailed.Count) image(s) needed one and every attempt failed. The copies stand; rerun to retry." -ForegroundColor Red
     }
     Write-Host ""
 }
@@ -638,6 +653,8 @@ if ($failed.Count -gt 0) {
     $failed | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
     exit 1
 }
+
+if ($noSbom) { exit 1 }
 
 if ($mirrored.Count -eq 0) {
     Write-Host "All images already up to date at $RepoBase -- no bytes transferred." -ForegroundColor Cyan

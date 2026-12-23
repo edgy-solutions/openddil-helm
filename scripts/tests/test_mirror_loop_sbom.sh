@@ -168,6 +168,7 @@ blk="$(sed -n '/^SBOM failed (image mirrored; rerun to retry):/,/^$/p' "$TMP/L4.
 [ "$blk" = "$S_BAD" ] && ok "L4 SBOM failed block names exactly that source" || bad "L4 SBOM failed block: '$blk'"
 [ "$(rows "$SD4")" = "$((N-1))" ] && ok "L4 index has $((N-1)) rows" || bad "L4 index rows: $(rows "$SD4")"
 if cut -f1 "$SD4/index.tsv" | grep -qxF "$S_BAD"; then bad "L4 index has a row for the failed SBOM"; else ok "L4 no index row for that image"; fi
+has L4 "No SBOM was made" && bad "L4 printed No SBOM was made" || ok "L4 no No-SBOM-was-made line"
 
 # ---- L5: one copy fails ----------------------------------------------------
 REG5="$TMP/reg5"; SD5="$TMP/sbom5"
@@ -182,13 +183,16 @@ if cut -f1 "$SD5/index.tsv" | grep -qxF "$S_CPY"; then bad "L5 index has a row f
 # ---- L6: every SBOM fails, old index present --------------------------------
 # Same folder and registry as L1, but new source digests, so every image is
 # UPDATEd and no SBOM file exists for this run's digests.
+touch -d '50 hours ago' "$SD1/index.tsv"
+T6="$(date -u -r "$SD1/index.tsv" +%Y-%m-%dT%H:%M:%SZ)"
 before="$(sha "$SD1/index.tsv")"
 SALT=b SYFT_FAILS=all run L6 "$REG1" "$SD1"
 got="$(sbomline L6)"
 [ "$got" = "written 0, exists 0, failed $N" ] && ok "L6 every SBOM failed" || bad "L6 sbom line: '$got'"
-[ "$(field L6 mirrored)" = "$N" ] && [ "$RC" = 0 ] && ok "L6 copies still succeeded, exit 0" || bad "L6 mirrored=$(field L6 mirrored) rc=$RC"
+[ "$(field L6 mirrored)" = "$N" ] && [ "$RC" = 1 ] && ok "L6 copies succeeded, no SBOM made, exit 1" || bad "L6 mirrored=$(field L6 mirrored) rc=$RC"
+has L6 "No SBOM was made: $N image(s) needed one and every attempt failed. The copies stand; rerun to retry." && ok "L6 No SBOM was made line" || bad "L6 No SBOM was made line missing"
 [ "$(sha "$SD1/index.tsv")" = "$before" ] && ok "L6 index unchanged" || bad "L6 index changed"
-has L6 "Kept $SD1/index.tsv: this run made no SBOM row, so the previous index stands." && ok "L6 Kept line" || bad "L6 Kept line missing"
+has L6 "Kept $SD1/index.tsv: this run made no SBOM row, so the previous index stands. It was last written $T6 (50 h ago) and may list older digests than this run copied." && ok "L6 Kept line" || bad "L6 Kept line missing"
 has L6 "Wrote " && bad "L6 has a Wrote line" || ok "L6 no Wrote line"
 
 # ---- L7: every copy fails, old index present --------------------------------
@@ -198,6 +202,8 @@ got="failed=$(field L7 failed) mirrored=$(field L7 mirrored) rc=$RC"
 [ "$got" = "failed=$N mirrored=0 rc=1" ] && ok "L7 every copy failed, exit 1" || bad "L7 counts: $got"
 [ "$(sha "$SD1/index.tsv")" = "$before" ] && ok "L7 index unchanged" || bad "L7 index changed"
 has L7 "Kept $SD1/index.tsv: this run made no SBOM row, so the previous index stands." && ok "L7 Kept line" || bad "L7 Kept line missing"
+has L7 " It was last written " && has L7 " h ago) and may list older digests than this run copied." && ok "L7 Kept line carries an age" || bad "L7 Kept age missing"
+has L7 "No SBOM was made" && bad "L7 printed No SBOM was made" || ok "L7 no No-SBOM-was-made line"
 [ ! -s "$TMP/L7.syft.log" ] && ok "L7 no syft call" || bad "L7 syft calls: $(wc -l < "$TMP/L7.syft.log")"
 
 # ---- L8: every SBOM fails, no old index -------------------------------------
@@ -207,6 +213,8 @@ got="$(sbomline L8)"
 [ "$got" = "written 0, exists 0, failed $N" ] && ok "L8 every SBOM failed" || bad "L8 sbom line: '$got'"
 [ ! -e "$SD8/index.tsv" ] && ok "L8 no index.tsv created" || bad "L8 index.tsv exists"
 has L8 "No index written: this run made no SBOM row." && ok "L8 No index written line" || bad "L8 No index line missing"
+[ "$RC" = 1 ] && ok "L8 exit 1" || bad "L8 rc=$RC"
+has L8 "No SBOM was made: $N image(s) needed one and every attempt failed. The copies stand; rerun to retry." && ok "L8 No SBOM was made line" || bad "L8 No SBOM was made line missing"
 
 # ---- L9: dry run over an empty folder ---------------------------------------
 REG9="$TMP/reg9"; SD9="$TMP/sbom9"
@@ -215,6 +223,7 @@ SALT=a run L9 "$REG9" "$SD9" -DryRun
 [ -z "$(ls -A "$SD9")" ] && ok "L9 nothing written in the folder" || bad "L9 files: $(ls -A "$SD9")"
 if grep -qE "^ *sbom +: dry-run $N\$" "$TMP/L9.out"; then ok "L9 dry-run $N"; else bad "L9 dry-run line missing"; fi
 if grep -qE '^(Wrote |Kept |No index written)' "$TMP/L9.out"; then bad "L9 printed an index line"; else ok "L9 no Wrote/Kept/No-index line"; fi
+has L9 "No SBOM was made" && bad "L9 printed No SBOM was made" || ok "L9 no No-SBOM-was-made line"
 
 [ "$fail" = 0 ] && echo "PASS" || echo "FAILED"
 exit "$fail"
