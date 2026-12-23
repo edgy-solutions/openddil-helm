@@ -27,6 +27,7 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_asset_existence_hidden_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -58,6 +59,7 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_asset_existence_hidden_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -268,6 +270,11 @@ jobs:
       # env. Piped, never saved.
       - name: PEP source bands render test
         run: bash scripts/tests/test_pep_source_bands_render.sh
+
+      # releasability.pep.assetExistenceHidden: unset or null renders no variable; true or false renders it
+      # once on the hub PEP and on each tier PEP; any other value fails the render. Piped, never saved.
+      - name: PEP asset existence hidden render test
+        run: bash scripts/tests/test_pep_asset_existence_hidden_render.sh
 
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test

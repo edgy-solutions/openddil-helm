@@ -2472,6 +2472,15 @@ releasability:
     # limit only moves that; capping the arenas bounds what is retained.
     env:
       MALLOC_ARENA_MAX: "2"
+    # Whether every PEP container (the hub PEP and each tier PEP) hides that an asset has a declaration the
+    # caller may not read. Null (the default): OPENDDIL_ASSET_EXISTENCE_HIDDEN is not rendered, and a gateway
+    # that knows the variable applies its own default, which is hidden. true or false, as a YAML bool or the
+    # exact lower-case text, renders the variable as "true" or "false"; only "false" turns hiding off, and
+    # the caller then sees a withheld mark where it would have seen nothing. Any other value fails the
+    # render: the gateway reads every text but the literal false as hidden, so a mistyped value would hide
+    # with nothing to say so. A deployment that wants the withheld mark sets false in the same roll that
+    # brings in a gateway carrying the switch, or earlier; a gateway that does not know the variable ignores it.
+    assetExistenceHidden: null
     shapeRotation:
       # Seconds a shape handle lives before the PEP deletes it upstream once;
       # Electric's 409 then moves every client of that view to a fresh, short
