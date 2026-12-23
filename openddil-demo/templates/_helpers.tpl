@@ -2513,6 +2513,12 @@ list of edge topics: each enforced topic's spec gains retention.bytes and
 segment.bytes, every other line stays as it was, and the partition count is
 read from the spec itself. A topic added to the shared list with cleanup.policy
 delete and no share fails the render, so a new topic cannot arrive unbounded.
+A topic name may hold letters, digits, dot, underscore and dash, as the broker
+allows; a share's name is matched literally, never as a pattern.
+
+The budget is cut from edgeTopicBudget.volumeSize when it is set, and from
+persistence.redpandaSize otherwise. Neither is read from the cluster: a render
+cannot see the volume a broker really has.
 
 retention.bytes is PER PARTITION and the broker deletes only closed segments,
 so a partition holds up to retention.bytes plus one open segment. Both come out
@@ -2522,15 +2528,16 @@ smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
 */}}
 {{- define "openddil.edgeTopicInitCreateLoop" -}}
 {{- $cfg := .root.Values.edgeTopicBudget -}}
-{{- $size := .root.Values.persistence.redpandaSize | toString -}}
+{{- $sizeKey := ternary "persistence.redpandaSize" "edgeTopicBudget.volumeSize" (empty $cfg.volumeSize) -}}
+{{- $size := $cfg.volumeSize | default .root.Values.persistence.redpandaSize | toString -}}
 {{- if not (regexMatch "^[0-9]+(Mi|Gi|Ti|M|G|T)?$" $size) -}}
-{{- fail (printf "edgeTopicBudget: cannot read persistence.redpandaSize %q; use a whole number with Mi, Gi, Ti, M, G or T" $size) -}}
+{{- fail (printf "edgeTopicBudget: cannot read %s %q; use a whole number with Mi, Gi, Ti, M, G or T" $sizeKey $size) -}}
 {{- end -}}
 {{- $units := dict "" 1 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
 {{- $volume := mul (regexFind "^[0-9]+" $size | int64) (get $units (regexFind "[A-Za-z]*$" $size) | int64) -}}
 {{- $budget := sub (mul (div $volume 100) (sub 100 (int64 $cfg.fsOverheadPercent))) (int64 $cfg.minFreeBytes) -}}
 {{- if le $budget 0 -}}
-{{- fail (printf "edgeTopicBudget: persistence.redpandaSize %s leaves nothing above minFreeBytes %d for the topics" $size (int64 $cfg.minFreeBytes)) -}}
+{{- fail (printf "edgeTopicBudget: %s %s leaves nothing above minFreeBytes %d for the topics" $sizeKey $size (int64 $cfg.minFreeBytes)) -}}
 {{- end -}}
 {{- $loop := include "openddil.topicInitCreateLoop" (dict "broker" .broker "extra" .extra) -}}
 {{- $total := int $cfg.compactedPercent -}}
@@ -2543,7 +2550,7 @@ smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
 {{- fail (printf "edgeTopicBudget.topics.%s: percent must be above 0" $topic) -}}
 {{- end -}}
 {{- $total = add $total (int $share.percent) -}}
-{{- $spec := regexFind (printf "\"%s\\|[^\"]*\"" $topic) $loop -}}
+{{- $spec := regexFind (printf "\"%s\\|[^\"]*\"" (regexQuoteMeta $topic)) $loop -}}
 {{- if not $spec -}}
 {{- fail (printf "edgeTopicBudget.topics.%s: topic-init creates no such topic" $topic) -}}
 {{- end -}}
@@ -2555,7 +2562,7 @@ smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
 {{- $each := div (div (mul $budget (int64 $share.percent)) 100) $parts -}}
 {{- $segment := min (div $each 4) 134217728 -}}
 {{- if lt $segment 1048576 -}}
-{{- fail (printf "edgeTopicBudget.topics.%s: %d percent over %d partitions leaves a segment under 1 MiB, the broker's minimum; raise percent or persistence.redpandaSize" $topic (int64 $share.percent) $parts) -}}
+{{- fail (printf "edgeTopicBudget.topics.%s: %d percent over %d partitions leaves a segment under 1 MiB, the broker's minimum; raise percent or %s" $topic (int64 $share.percent) $parts $sizeKey) -}}
 {{- end -}}
 {{- $loop = replace $spec (printf "%s -c retention.bytes=%d -c segment.bytes=%d\"" (trimSuffix "\"" $spec) (sub $each $segment) $segment) $loop -}}
 {{- end -}}
@@ -2564,8 +2571,8 @@ smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
 {{- if gt $total 100 -}}
 {{- fail (printf "edgeTopicBudget: the shares and compactedPercent add up to %d percent; the most is 100" $total) -}}
 {{- end -}}
-{{- range $spec := regexFindAll "\"[a-z0-9-]+\\|-p [^\"]*\"" $loop -1 -}}
-{{- $topic := regexFind "[a-z0-9-]+" $spec -}}
+{{- range $spec := regexFindAll "\"[a-zA-Z0-9._-]+\\|-p [^\"]*\"" $loop -1 -}}
+{{- $topic := regexFind "[a-zA-Z0-9._-]+" $spec -}}
 {{- if not (or (regexMatch "cleanup\\.policy=compact( |\")" $spec) (contains "retention.bytes=" $spec) (get $cfg.topics $topic)) -}}
 {{- fail (printf "edgeTopicBudget: edge topic %s has cleanup.policy delete and no share; add it to edgeTopicBudget.topics" $topic) -}}
 {{- end -}}

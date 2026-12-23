@@ -16,10 +16,16 @@
 #      are enforced, all at once, leave the P0 and compacted room free.
 #   C. the region and hub brokers: no topic but the region fan-in is capped.
 #   D. a larger volume raises every share, with no other value changed.
+#      edgeTopicBudget.volumeSize does the same and leaves every volume claim
+#      as it was; set to the claim's own size, it changes nothing at all.
 #   E. the render refuses: percents over 100; a topic with cleanup.policy
 #      delete and no share; an unknown topic; a compacted topic; an unknown
 #      class; a volume with nothing above minFreeBytes; an unreadable size; a
-#      share too thin for its partitions.
+#      share too thin for its partitions. A refusal names the size key that
+#      was read: volumeSize when it is set, persistence.redpandaSize otherwise.
+#   F. a topic name with a dot, added to a COPY of the chart's shared list
+#      (no value can add an edge topic): refused with no share, capped with
+#      one; and a share's name is matched literally, never as a pattern.
 # ===========================================================================
 set -u
 
@@ -47,14 +53,14 @@ def report(ok, text, detail=()):
         for d in list(detail)[:4]:
             print("    " + str(d))
 
-def helm(*sets):
-    cmd = ["helm", "template", "t", CHART, "--set", "tierNode.enabled=true"]
+def helm(*sets, chart=None):
+    cmd = ["helm", "template", "t", chart or CHART, "--set", "tierNode.enabled=true"]
     for s in sets:
         cmd += ["--set", s]
     return subprocess.run(cmd, capture_output=True, text=True)
 
-def scripts(*sets):
-    r = helm(*sets)
+def scripts(*sets, chart=None):
+    r = helm(*sets, chart=chart)
     if r.returncode:
         sys.exit("FAIL render: " + r.stderr.strip().splitlines()[-1])
     out = {}
@@ -136,6 +142,20 @@ report(len(others) >= 2 and not wrong, "C %s: only the region fan-in is capped" 
 bad, _ = judge(run(scripts("persistence.redpandaSize=20Gi")[edges[0]]), budget_of(20))
 report(not bad and budget_of(20) > 2 * budget, "D 20Gi volume: every share grows with the budget", bad)
 
+def claims(text):
+    return sorted(l.strip() for l in text.splitlines() if l.strip().startswith("storage: "))
+
+plain, stated, same = helm(), helm("edgeTopicBudget.volumeSize=20Gi"), helm("edgeTopicBudget.volumeSize=10Gi")
+by_claim = scripts("persistence.redpandaSize=20Gi")
+by_value = scripts("edgeTopicBudget.volumeSize=20Gi")
+bad, _ = judge(run(by_value[edges[0]]), budget_of(20))
+report(not bad and all(by_value[e] == by_claim[e] for e in edges),
+       "D volumeSize 20Gi: every edge's shares are those of a 20Gi claim", bad)
+report(len(claims(plain.stdout)) > 0 and claims(stated.stdout) == claims(plain.stdout),
+       "D volumeSize 20Gi: every volume claim is as it was (%d claims)" % len(claims(plain.stdout)))
+report(plain.returncode == 0 and same.stdout == plain.stdout,
+       "D volumeSize equal to the claim's 10Gi: the render is byte-identical to unset")
+
 T = "edgeTopicBudget.topics."
 for text, want, sets in (
         ("percents over 100", "the most is 100", ["edgeTopicBudget.compactedPercent=30"]),
@@ -145,9 +165,46 @@ for text, want, sets in (
         ("an unknown class", "class must be P0, P1 or P2", [T + "link-heartbeat.class=P3"]),
         ("a volume too small", "leaves nothing above minFreeBytes", ["persistence.redpandaSize=5Gi"]),
         ("an unreadable size", "cannot read persistence.redpandaSize", ["persistence.redpandaSize=1.5Gi"]),
-        ("a share too thin", "the broker's minimum", ["persistence.redpandaSize=6Gi"])):
+        ("a share too thin", "raise percent or persistence.redpandaSize", ["persistence.redpandaSize=6Gi"]),
+        ("an unreadable stated size", "cannot read edgeTopicBudget.volumeSize \"1.5Gi\"", ["edgeTopicBudget.volumeSize=1.5Gi"]),
+        ("a stated size too small", "edgeTopicBudget.volumeSize 5Gi leaves nothing above minFreeBytes", ["edgeTopicBudget.volumeSize=5Gi"]),
+        ("a share too thin at the stated size", "raise percent or edgeTopicBudget.volumeSize", ["edgeTopicBudget.volumeSize=6Gi"])):
     r = helm(*sets)
     said = r.stderr.strip() or "rendered"
     report(r.returncode != 0 and want in said, "E refuses " + text, [said[-300:]])
+
+# F. No value adds a topic to an edge's list, so the dotted name goes into a copy of the chart: one more
+# spec line after link-heartbeat's, in the shared list every broker reads.
+import shutil
+with tempfile.TemporaryDirectory() as tmp:
+    copy = os.path.join(tmp, "chart")
+    shutil.copytree(CHART, copy)
+    tpl = os.path.join(copy, "templates", "_helpers.tpl")
+    with open(tpl, encoding="utf-8") as fh:
+        text = fh.read()
+    anchor = '  "link-heartbeat|-p 1 -r 1 -c retention.ms=3600000 -c cleanup.policy=delete" \\\n'
+    if text.count(anchor) != 1:
+        report(False, "F the shared list's link-heartbeat line was found once", ["found %d" % text.count(anchor)])
+    else:
+        with open(tpl, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text.replace(anchor, anchor + '  "audit.trail_V2|-p 2 -r 1 -c retention.ms=86400000" \\\n'))
+        r = helm(chart=copy)
+        said = r.stderr.strip() or "rendered"
+        report(r.returncode != 0 and "edge topic audit.trail_V2 has cleanup.policy delete and no share" in said,
+               "F refuses a dotted topic name with no share", [said[-300:]])
+        share = [T + "audit\\.trail_V2.class=P2", T + "audit\\.trail_V2.percent=1", "edgeTopicBudget.compactedPercent=28"]
+        r = helm(*share, chart=copy)
+        if r.returncode:
+            report(False, "F a dotted topic name with a share renders", [r.stderr.strip()[-300:]])
+        else:
+            got = run(scripts(*share, chart=copy)[edges[0]])["audit.trail_V2"]
+            have, want = ceiling(got), budget // 100
+            report(have is not None and want * 99 // 100 <= have <= want,
+                   "F a dotted topic name with a share is capped within it", ["holds %s, share %d" % (have, want)])
+    # A share named a.b must not be taken for the topic "axb": the name is not a pattern.
+    r = helm(T + "link\\.heartbeat.class=P2", T + "link\\.heartbeat.percent=1", "edgeTopicBudget.compactedPercent=28")
+    said = r.stderr.strip() or "rendered"
+    report(r.returncode != 0 and "edgeTopicBudget.topics.link.heartbeat: topic-init creates no such topic" in said,
+           "F a share's name is matched literally: link.heartbeat is not link-heartbeat", [said[-300:]])
 sys.exit(1 if fails else 0)
 PYEOF

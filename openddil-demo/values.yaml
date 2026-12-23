@@ -148,12 +148,24 @@ regionFanIn:
 # Edge topics were bounded by time alone. Time does not bound bytes: a flood
 # fills the volume inside the retention window, and a broker out of disk
 # refuses EVERY producer, alarms and custody records included. The shares
-# below decide instead, so one topic's flood costs only that topic.
+# below decide instead, so a flood on a P1 or P2 topic costs only that topic.
+# A P0 topic and a compacted topic have NO size limit: a flood on one of
+# those can still fill the volume. Their shares are room kept free, not a cap.
 #
 # Each topic gets `percent` of the edge's budget:
-#     budget = redpandaSize less fsOverheadPercent, less minFreeBytes
+#     budget = the volume size less fsOverheadPercent, less minFreeBytes
 # so a larger edge disk raises every share with no other change. At the
 # default 10Gi the budget is 4.3 GiB and 1 percent is 44 MiB.
+#
+# THE VOLUME SIZE IS A VALUE, NOT A READING. It is volumeSize below when that
+# is set and persistence.redpandaSize otherwise. A render cannot see the
+# volume a broker really has, and nothing in this chart compares the two.
+# Where they differ (a claim made at an older size, which a StatefulSet does
+# not let an upgrade change; a storage class that does not enforce the
+# claim), the shares follow the value: too small a value trims topics the
+# disk had room for, too large a value lets the topics fill the disk. Before
+# the first upgrade, read the size of the data filesystem in one edge broker
+# pod (`df -B1 /var/lib/redpanda/data`) and set volumeSize from it.
 #
 # Classes, first kept to last kept:
 #   P0  kept at full rate: alarms, faults, commands, custody and audit
@@ -209,6 +221,11 @@ regionFanIn:
 # cleanup.policy delete has no entry here, and when an entry names a topic
 # that does not exist or is compacted only (a size cap has no effect there).
 edgeTopicBudget:
+  # The size of an edge broker's data volume, as the budget should count it:
+  # a whole number with Mi, Gi, Ti, M, G or T. Empty (default) = use
+  # persistence.redpandaSize. Setting it changes the shares only; the volume
+  # claim is still made from persistence.redpandaSize.
+  volumeSize: ""
   # What the filesystem keeps for itself: its own metadata, and the blocks
   # many filesystems reserve for root.
   fsOverheadPercent: 7
