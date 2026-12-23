@@ -335,6 +335,11 @@ done
 # A spelling outside that list stays a string, and is refused.
 refuse "a mixed-case yEs in a values document stays a string" "$SET_ON
   keyFilter: yEs" 'labelPolicy.keyFilter must be true or false, got the string "yEs"'
+# A quoted word is a string whatever it spells, in double or single quotes, and is refused.
+refuse "a quoted yes in a values document is a string" "$SET_ON
+  keyFilter: \"yes\"" 'labelPolicy.keyFilter must be true or false, got the string "yes"'
+refuse "a single-quoted on at a tier in a values document is a string" "$SET_ON
+  tiers: {hq: {projectorAppend: 'on'}}" 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the string "on"'
 # By --set every one of these words is a string.
 for w in off no y n Yes; do
   refuse_set "$w by --set is a string" "labelPolicy.keyFilter=$w" "labelPolicy.keyFilter must be true or false, got the string \"$w\""
