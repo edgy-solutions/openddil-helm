@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """check_consumer_declarations.py — does the render declare exactly the
-consumer groups the lab census measured, one owner each?
+consumer groups a committed list names, one owner each?
 
-SPEC-consumer-declarations.md Part A. `helm template` writes
+ADR-0054, decision 4: one group on one broker has one owner. `helm template` writes
 `openddil.io/consumer-groups` onto each Deployment/StatefulSet's own
 metadata (never spec.template — that would roll pods on every annotation
 edit). This script reads the rendered manifest, extracts every
 (broker-id/group-id, workload) pair from that annotation, and checks it
-against a TSV of what the lab actually measured
-(expected-declared.tsv: "<broker>/<group>\\tab<workload>", one row per pair).
+against a committed TSV ("<broker>/<group>\\t<workload>", one row per pair).
+This is a list a template change must update in the same pull request, plus
+the one-owner rule; it is not a comparison with a running deployment.
 
 Three ways this can fail, and all three are real reset-scenario.sh hazards
 if they slip through unnoticed:
@@ -25,7 +26,11 @@ if they slip through unnoticed:
 
 Usage:
     helm template openddil ./openddil-demo -n openddil -f <values.yaml> \\
-        | python3 scripts/check_consumer_declarations.py <expected.tsv>
+        | python3 scripts/check_consumer_declarations.py [--release NAME] <expected.tsv>
+
+With --release NAME, the leading "NAME-" is stripped from each rendered
+workload name before the comparison, so one expected file serves any
+release name.
 
 Exit 0 and prints the sorted pair list on a match. Exit 1 (nothing printed
 about "OK") on any mismatch or duplicate owner, with the specifics.
@@ -82,11 +87,16 @@ def load_expected(path: str) -> set[tuple[str, str]]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: check_consumer_declarations.py <expected.tsv>  (render on stdin)", file=sys.stderr)
+    args = sys.argv[1:]
+    release = ""
+    if len(args) >= 2 and args[0] == "--release":
+        release = args[1]
+        args = args[2:]
+    if len(args) != 1:
+        print("usage: check_consumer_declarations.py [--release NAME] <expected.tsv>  (render on stdin)", file=sys.stderr)
         return 2
 
-    expected_path = sys.argv[1]
+    expected_path = args[0]
     render_text = sys.stdin.read()
 
     pairs, owners_by_pair = extract_declared(render_text)
@@ -96,6 +106,9 @@ def main() -> int:
     # for comparison, since expected-declared.tsv was measured from
     # `kubectl get deploy,statefulset` output, not from this render's Kind.
     actual = {(bg, w.split("/", 1)[1]) for bg, w in pairs}
+    if release:
+        prefix = release + "-"
+        actual = {(bg, w[len(prefix):] if w.startswith(prefix) else w) for bg, w in actual}
     expected = load_expected(expected_path)
 
     dup_pairs = {bg: sorted(set(owners)) for bg, owners in owners_by_pair.items() if len(set(owners)) > 1}

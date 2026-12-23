@@ -62,6 +62,16 @@ copies the same file.
 {{- if $topics }}{{ toYaml $topics }}{{ else }}[]{{ end -}}
 {{- end }}
 
+{{- define "openddil.algorithms.inputTopics" -}}
+{{- $root := . -}}
+{{- $topics := list -}}
+{{- range (include "openddil.algorithms.enabledList" . | fromYamlArray) -}}
+{{- $d := include "openddil.algorithms.decl" (dict "root" $root "unit" .) | fromYaml -}}
+{{- if and $d.inputs $d.inputs.topic (not (has $d.inputs.topic $topics)) }}{{ $topics = append $topics $d.inputs.topic }}{{ end -}}
+{{- end -}}
+{{- if $topics }}{{ toYaml $topics }}{{ else }}[]{{ end -}}
+{{- end }}
+
 {{- define "openddil.algorithms.stateTables" -}}
 {{- $root := . -}}
 {{- $tables := list -}}

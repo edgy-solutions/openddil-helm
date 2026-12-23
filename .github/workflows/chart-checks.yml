@@ -239,6 +239,44 @@ jobs:
       - name: Projector consumer groups render test
         run: bash scripts/tests/test_projector_groups_render.sh
 
+      # openddil.io/consumer-topics and openddil.io/forwards-topics on every workload that carries them: grammar,
+      # placement, brokers, each consumer bound to its groups' brokers, the bridges against the connect.yaml they
+      # mount, and each config-backed consumer against what the render gives its process; the projector map is
+      # held against the projector checkout's config. Renders are piped, never saved. BASE_CHART is not set here.
+      - name: Topic annotations render test
+        env:
+          PROJECTOR_CONFIG: ${{ github.workspace }}/produces-repos/openddil-projector/src/config/projector_config.yaml
+        run: bash scripts/tests/test_topic_annotations_render.sh
+
+      # Two plants, each of which must make the test exit non-zero AND print the case it breaks: (1) the bridge's
+      # forwards-topics line removed from edge.yaml, (2) one topic of the projector map changed.
+      - name: Topic annotations red-check
+        env:
+          PROJECTOR_CONFIG: ${{ github.workspace }}/produces-repos/openddil-projector/src/config/projector_config.yaml
+        run: |
+          plant() { # label, expected line, chart copy
+            if CHART="$3" bash scripts/tests/test_topic_annotations_render.sh > /tmp/ta-red.log 2>&1; then
+              cat /tmp/ta-red.log; echo "RED CHECK FAILED ($1): the plant passed"; exit 1; fi
+            grep -qF -- "$2" /tmp/ta-red.log || { cat /tmp/ta-red.log; echo "RED CHECK FAILED ($1): failed, but without $2"; exit 1; }
+            echo "red-check green ($1): $2"
+          }
+          cp -r openddil-demo /tmp/ta-fwd
+          sed -i '/openddil.io\/forwards-topics: {{/d' /tmp/ta-fwd/templates/edge.yaml
+          cmp -s openddil-demo/templates/edge.yaml /tmp/ta-fwd/templates/edge.yaml \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          plant "forwards-topics removed" "FAIL T5 bridges [fixture]" /tmp/ta-fwd
+          cp -r openddil-demo /tmp/ta-map
+          sed -i 's#projector-tactical-events=tactical-events#projector-tactical-events=tactical-eventz#' /tmp/ta-map/templates/_helpers.tpl
+          cmp -s openddil-demo/templates/_helpers.tpl /tmp/ta-map/templates/_helpers.tpl \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          plant "projector map topic changed" "FAIL T8 projector topics [fixture]" /tmp/ta-map
+
+      # The consumer groups the fixture render declares, against a committed list a template change updates in the
+      # same pull request, and the one-owner rule. Not a comparison with a running deployment.
+      - name: Consumer declarations check
+        run: |
+          helm template t ./openddil-demo -f scripts/produces-fixture-values.yaml | python scripts/check_consumer_declarations.py --release t scripts/tests/consumer-declarations-fixture.tsv
+
       # The failure-episodes topics in every topic-init script, and their tier projector mappings. The render
       # is piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
       - name: Failure-episodes wiring render test

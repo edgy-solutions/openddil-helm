@@ -489,6 +489,10 @@ metadata:
     # bundle), not a value this chart sets -- identical across edges since
     # only the broker differs per pod.
     openddil.io/consumer-groups: {{ printf "%s/connect-dis-mapper" $edge.id | quote }}
+    # openddil.io/consumer-topics -- the one topic the mapper reads:
+    # sensor-ingest's output, the SAME $sensorIngestTopic the sensor
+    # ingest's KAFKA_TOPIC env reads, on this edge's broker.
+    openddil.io/consumer-topics: {{ printf "%s/%s" $edge.id $sensorIngestTopic | quote }}
     # openddil.io/produces-topics -- the
     # mapper reads ingress-dis-raw (sensor-ingest's own output, above) on
     # this edge's broker and writes the mapped record back to the SAME
@@ -643,6 +647,7 @@ spec:
    in produces-topics, so none of the three can drift from the others. */ -}}
 {{- $faustEdgeAppId := printf "openddil-%s" $edge.id }}
 {{- $faustEdgeProduces := list }}
+{{- $faustEdgeConsumes := list }}
 {{- /* Every topic and table is read from the enabled units' declarations
    (openddil.algorithms.outputTopics and .stateTables): the app itself sends
    to nothing and keeps no Table of its own; each unit's agent and Table are
@@ -650,13 +655,18 @@ spec:
 {{- range (include "openddil.algorithms.outputTopics" $root | fromYamlArray) }}
 {{- $faustEdgeProduces = append $faustEdgeProduces (printf "%s/%s" $edge.id .) }}
 {{- end }}
+{{- range (include "openddil.algorithms.inputTopics" $root | fromYamlArray) }}
+{{- $faustEdgeConsumes = append $faustEdgeConsumes (printf "%s/%s" $edge.id .) }}
+{{- end }}
 {{- $faustEdgeBandTopic := "" }}
 {{- if include "openddil.isTierManaged" (dict "id" $edge.id "root" $root) }}
 {{- $faustEdgeBandTopic = "element-band-events" }}
 {{- $faustEdgeProduces = append $faustEdgeProduces (printf "%s/%s" $edge.id $faustEdgeBandTopic) }}
 {{- end }}
 {{- range (include "openddil.algorithms.stateTables" $root | fromYamlArray) }}
-{{- $faustEdgeProduces = append $faustEdgeProduces (printf "%s/%s" $edge.id (include "openddil.faustChangelogTopic" (dict "appId" $faustEdgeAppId "table" .))) }}
+{{- $faustEdgeChangelog := printf "%s/%s" $edge.id (include "openddil.faustChangelogTopic" (dict "appId" $faustEdgeAppId "table" .)) }}
+{{- $faustEdgeProduces = append $faustEdgeProduces $faustEdgeChangelog }}
+{{- $faustEdgeConsumes = append $faustEdgeConsumes $faustEdgeChangelog }}
 {{- end }}
 # ===========================================================================
 # faust-edge-{{ $edge.id }} — per-asset processing + prognostics
@@ -672,6 +682,13 @@ metadata:
     # Group == the Faust app id, SAME expression as FAUST_APP_ID below
     # (Faust defaults a consumer group to the app's own app_id).
     openddil.io/consumer-groups: {{ printf "%s/%s" $edge.id $faustEdgeAppId | quote }}
+    # openddil.io/consumer-topics -- the input topic of each enabled unit
+    # (algorithms.enabled, deduplicated), read from the unit declarations by
+    # openddil.algorithms.inputTopics, then one changelog per state table, the
+    # SAME expression that builds them for produces-topics below. The
+    # changelogs are read by the Faust framework when it recovers its tables;
+    # no agent subscribes to them. All on this edge's own broker.
+    openddil.io/consumer-topics: {{ join " " $faustEdgeConsumes | quote }}
     # openddil.io/produces-topics --
     # the output topics of the enabled units (algorithms.enabled), read from
     # their declarations: telemetry-latest-state (posture), asset-telemetry-
@@ -836,8 +853,28 @@ metadata:
     # Group PARSED from the generated connect.yaml (openddil.edgeBridgeConnectYaml
     # in _helpers.tpl), not re-typed -- so this can never disagree with what
     # the bridge actually commits under.
-    openddil.io/consumer-groups: {{ printf "%s/%s" $edge.id (include "openddil.edgeBridgeConnectYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | fromYaml).input.kafka.consumer_group | quote }}
-    # No openddil.io/produces-topics here:
+    {{- $bridgeCfg := include "openddil.edgeBridgeConnectYaml" (dict "edge" $edge "root" $root "edgeBroker" $edgeBroker) | fromYaml }}
+    {{- $bridgeParent := (include "openddil.effectiveParent" (dict "tier" $edge "root" $root) | fromYaml).host }}
+    openddil.io/consumer-groups: {{ printf "%s/%s" $edge.id $bridgeCfg.input.kafka.consumer_group | quote }}
+    # openddil.io/consumer-topics and openddil.io/forwards-topics -- both
+    # read from the SAME parsed connect.yaml as the group: the topics the
+    # bridge consumes on this edge's broker, and the same topics it writes
+    # to its parent broker (openddil.effectiveParent, not the output address,
+    # which is a proxy when linkControl.enabled). Forwarded topics are a
+    # separate key from produces-topics because the bridge does not
+    # originate them.
+    {{- $bridgeOwn := list }}
+    {{- $bridgeFwd := list }}
+    {{- range $bridgeCfg.input.kafka.topics }}
+    {{- $bridgeOwn = append $bridgeOwn (printf "%s/%s" $edge.id .) }}
+    {{- $bridgeFwd = append $bridgeFwd (printf "%s/%s" $bridgeParent .) }}
+    {{- end }}
+    {{- if $bridgeOwn }}
+    openddil.io/consumer-topics: {{ join " " $bridgeOwn | quote }}
+    openddil.io/forwards-topics: {{ join " " $bridgeFwd | quote }}
+    {{- end }}
+    # No openddil.io/produces-topics here (the forwarded topics are named by
+    # forwards-topics above instead):
     # a bridge forwards records between two clusters, it does not originate
     # them, so it has no local "writer" identity for the census to quiesce.
     # The reset instead reads this Deployment's own DEST_HOST/DEST_PORT env
@@ -1017,6 +1054,14 @@ metadata:
     # untier-managed edge's own broker (see NOT DEPLOYED FOR A TIER-MANAGED
     # EDGE below), so it carries the full root set, same as projector-hq.
     openddil.io/consumer-groups: {{ join " " $projectorPairs | quote }}
+    # openddil.io/consumer-topics -- every topic of the shared projector map
+    # (openddil.projectorGroupTopics, _helpers.tpl), deduplicated, on this
+    # edge's broker.
+    {{- $projectorTopics := list }}
+    {{- range include "openddil.projectorTopics" $root | splitList " " }}
+    {{- $projectorTopics = append $projectorTopics (printf "%s/%s" $edge.id .) }}
+    {{- end }}
+    openddil.io/consumer-topics: {{ join " " $projectorTopics | quote }}
     {{- if $root.Values.linkStatus.enabled }}
     # The buffer monitor inside this projector produces one link-heartbeat
     # record per period to this edge's broker. Declared so the reset's writer

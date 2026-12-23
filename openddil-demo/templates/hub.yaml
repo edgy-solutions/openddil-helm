@@ -644,9 +644,14 @@ spec:
 #     values; older migrations would let the service start but every
 #     upsert would fail).
 #   - The asset-registry-events topic existing (topic-init creates it).
+{{- /* The input topic -- one variable, read by the ASSET_REGISTRY_INPUT_TOPIC
+   env and the consumer-topics annotation, so the two cannot drift. */ -}}
+{{- $assetRegistryInputTopic := "telemetry-latest-state" }}
 {{- $assetRegistryPairs := list }}
+{{- $assetRegistryConsumes := list }}
 {{- range .Values.edges }}
 {{- $assetRegistryPairs = append $assetRegistryPairs (printf "%s/asset-registry-%s" .id .id) }}
+{{- $assetRegistryConsumes = append $assetRegistryConsumes (printf "%s/%s" .id $assetRegistryInputTopic) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -661,6 +666,10 @@ metadata:
     # is a CODE DEFAULT group prefix (asset-registry-service), not visible
     # in this chart.
     openddil.io/consumer-groups: {{ join " " $assetRegistryPairs | quote }}
+    # openddil.io/consumer-topics -- the one input topic, on every edge's
+    # broker (SAME .Values.edges range as the groups); the SAME variable the
+    # ASSET_REGISTRY_INPUT_TOPIC env reads.
+    openddil.io/consumer-topics: {{ join " " $assetRegistryConsumes | quote }}
     # openddil.io/produces-topics -- the
     # SAME .Values.assetRegistry.outputTopic value ASSET_REGISTRY_OUTPUT_
     # TOPIC reads below, on hq (this service has one writer by design,
@@ -704,7 +713,7 @@ spec:
             - name: ASSET_REGISTRY_KAFKA_BROKERS
               value: {{ printf "%s-redpanda-hq%s:%d" .Release.Name (include "openddil.svcDomain" .) (int .Values.redpandaHq.kafkaPort) | quote }}
             - name: ASSET_REGISTRY_INPUT_TOPIC
-              value: "telemetry-latest-state"
+              value: {{ $assetRegistryInputTopic | quote }}
             - name: ASSET_REGISTRY_OUTPUT_TOPIC
               value: {{ .Values.assetRegistry.outputTopic | quote }}
             # The site table, when the deployment supplies one
@@ -1031,6 +1040,10 @@ data:
 {{- range include "openddil.projectorGroupIds" . | splitList " " }}
 {{- $projectorHqPairs = append $projectorHqPairs (printf "hq/%s" .) }}
 {{- end }}
+{{- $projectorHqTopics := list }}
+{{- range include "openddil.projectorTopics" . | splitList " " }}
+{{- $projectorHqTopics = append $projectorHqTopics (printf "hq/%s" .) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1044,6 +1057,9 @@ metadata:
     # this chart. Same set as the per-edge projector Deployments in
     # edge.yaml, here on the hq broker.
     openddil.io/consumer-groups: {{ join " " $projectorHqPairs | quote }}
+    # openddil.io/consumer-topics -- every topic of the shared projector map
+    # (openddil.projectorGroupTopics, _helpers.tpl), deduplicated, on hq.
+    openddil.io/consumer-topics: {{ join " " $projectorHqTopics | quote }}
 spec:
   replicas: 1
   selector:
