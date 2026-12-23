@@ -147,7 +147,10 @@ regionFanIn:
 #
 # Edge topics were bounded by time alone. Time does not bound bytes: a flood
 # fills the volume inside the retention window, and a broker out of disk
-# refuses EVERY producer, alarms and custody records included. The shares
+# refuses EVERY producer, alarms and custody records included. (That is the
+# broker's documented behaviour as understood when this was written: its
+# free-space threshold is described as the least free space before it
+# rejects producers. No test of this chart fills a volume.) The shares
 # below decide instead, so a flood on a P1 or P2 topic costs only that topic.
 # A P0 topic and a compacted topic have NO size limit: a flood on one of
 # those can still fill the volume. Their shares are room kept free, not a cap.
@@ -243,7 +246,8 @@ regionFanIn:
 #   enforced partitions. Where the sum is larger than minFreeBytes and the
 #   other topics sit at their shares, the edge's topics no longer fit the
 #   stated size: the volume can fill, and a broker out of disk refuses
-#   every producer, as above. The sum shrinks as the stated size grows,
+#   every producer (documented behaviour, not tested here: see the top of
+#   this comment). The sum shrinks as the stated size grows,
 #   because the small segment grows with the share.
 #   minFreeBytes is the least room on paper, not reserved room. On paper
 #   the P0 and compacted shares add to it for as long as those topics hold
@@ -253,9 +257,11 @@ regionFanIn:
 #   Whether a real edge gets there is not known: it takes every partition
 #   filling an old-size segment after the upgrade, and only one partition
 #   a topic has been tested. The same partitions had no size limit before
-#   the upgrade. What bounded them was the write rate times the time
-#   limit, and that bound stays. So this is the budget not holding yet,
-#   not a new way to fill the disk.
+#   the upgrade. What bounded them was the write rate times the topic's
+#   own time limit, and that bound stays: retention.ms as this chart
+#   creates the topic, 24 hours on the enforced topics but two, 7 days on
+#   ingress-dlq and 1 hour on link-heartbeat. So this is the budget not
+#   holding yet, not a new way to fill the disk.
 #   THE SIZE READ AFTER THE UPGRADE. Whoever performs the upgrade runs the
 #   same read again after it, on every edge broker, and compares each
 #   enforced partition's size with its limit in the new render. The budget
@@ -288,7 +294,7 @@ regionFanIn:
 # At those rates one day of each enforced topic fits its share at the
 # default 10Gi, except ingress-dis-raw, and by more than those three reads
 # of whole topics show. Its limit at 10Gi is 41 MiB for each of its eight
-# partitions, 330 MiB in all. Five later reads over four days, partition by
+# partitions, 330 MiB in all. Five later reads over 72 hours, partition by
 # partition: the topic held 533-642 MiB on edge A and 377-591 MiB on edge B,
 # its largest partition 123-155 and 53-79 MiB, and 285-394 and 46-261 MiB
 # sat above the limits. What sits above a limit is the most the first
