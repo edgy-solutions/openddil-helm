@@ -1041,18 +1041,20 @@ The recording is the arc's proof, so this step places it, names it and indexes i
    - the operator's role, not their name;
    - every substitution declared for this run, from "Rehearsal substitutions";
    - what the recording does not show.
-3. **Check it before it is placed.** Watch it end to end, and confirm that nothing outside the pilot's maintainer view and the terminal beside it is on screen. Then run the project's evidence check (ADR-0037 VE-7) on the recording and its text file. The check is kept with the project's hygiene tooling, outside this repository; the session brief says who runs it. **The check is not built yet.** Until it is, the holder does this step by hand, before placing the files:
-   - Watch the recording end to end, and read the text file for a person's name or initials, a host name or a credential. None belongs in it.
-   - If both are clean, add the **watch-through line** to the text file, on a line of its own:
+3. **Check it before it is placed.** Until a recording has passed this step, it goes to one place only: from the operator to the holder of the recordings folder (step 4), by the hand-over below. It is not copied, uploaded, attached or shown anywhere else.
+   - **The operator** watches it end to end, and confirms that nothing outside the pilot's maintainer view and the terminal beside it is on screen. If you are not the recordings folder's holder, then hand both files to the holder, by the route your session brief names, and to no one else. The holder does the rest of this step.
+   - **The holder** runs the project's evidence check (ADR-0037 VE-7) on the recording and its text file. The check is kept with the project's hygiene tooling, outside this repository. **The check is not built yet.** Until it is, the holder does it by hand, before placing the files:
+     - Watch the recording end to end, whoever watched it first: the line below says the holder watched, so the holder does. Read the text file for a person's name or initials, a host name or a credential. None belongs in it.
+     - If both are clean, add the **watch-through line** to the text file, on a line of its own:
 
-     ```
-     <sha256 of the recording> <date, YYYY-MM-DD, UTC> holder watched end to end; nothing on screen outside the declared scope
-     ```
+       ```
+       <sha256 of the recording> <date, YYYY-MM-DD, UTC> holder watched end to end; nothing on screen outside the declared scope
+       ```
 
-     The sha256 is the first field that `sha256sum <date>-take-<N>.<ext>` prints. The line names no one, not even by initials: "holder" is the role word, and nothing but the sentence goes after it. The check, once built, accepts the recording only with this line, and recomputes the hash, so the recording is not changed after the line is written.
+       The fields are separated by single spaces. The hash is the 64 lowercase hex digits that `sha256sum <date>-take-<N>.<ext>` prints first. The date is written as `YYYY-MM-DD`, in UTC. The line names no one, not even by initials: "holder" is the role word, and nothing but the sentence goes after it. The check, once built, accepts the recording only with this line in exactly this form, and it recomputes the hash. So the recording must not change after the line is written.
 
    If the watch-through or the reading finds anything, the recording stays where it is, with no watch-through line, and section 6 says so.
-4. **Put both files in the project's recordings folder.** Your session brief gives its path. It is one folder on the project's server, outside every repository, readable only by its holder. It is not a git repository: recordings are large and don't belong in any history. If you are not its holder, hand both files to the holder, who places them. Never put a recording in this repository or any public one.
+4. **Put both files in the project's recordings folder.** Your session brief gives its path. It is one folder on the project's server, outside every repository, readable only by its holder. It is not a git repository: recordings are large and don't belong in any history. The holder places the files; an operator who is not the holder has already handed them over in step 3. Never put a recording in this repository or any public one.
 5. **Add one line to the evidence index (ADR-0037 VE-1, in the contracts repository's decisions folder):** the file name, the date, the take, the site, the rung, the chart version, and the check's result. Until the evidence check is built, the check's result is the watch-through line from step 3. **The index is not built yet either.** Until it is, write the line at the end of the text file. Once the index exists, the holder copies the watch-through line into it with this line.
 
 ---
@@ -1064,7 +1066,7 @@ The recording is the arc's proof, so this step places it, names it and indexes i
 - **The rung (iii) recording's file name and its index line** (the files themselves are already in the recordings folder).
 - **If a check held the recording back** (step 3 of "Place the recording"), say so, and why: which check failed and
   where (the time in the recording, or the line of the text file). Never quote what it found: the report would carry
-  it on. The recording stays on this machine, unplaced, with no watch-through line and no index line.
+  it on. The recording stays where the check found it, unplaced, with no watch-through line and no index line.
 - Whether the link-down flag appeared during severance (the caveat above).
 
 **Do not** roll out to other tiers yet. The pilot is deliberately one
