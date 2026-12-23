@@ -400,8 +400,9 @@ spec:
 #
 # post-rollback stays on EVERY branch, unlike pre-upgrade/post-upgrade which
 # pick exactly one: re-creating an existing topic on a rollback is a no-op
-# (kafkactl create topic's || true swallows it), so there is no branch where
-# keeping it is wrong.
+# (a create that fails because the topic exists is accepted once `describe
+# topic` finds it; any other failed step fails the Job), so there is no branch
+# where keeping it is wrong.
 {{- $topicHook := "post-install" }}
 {{- if not $.Release.IsInstall }}
 {{- if lookup "v1" "Service" $.Release.Namespace $name }}
@@ -852,9 +853,11 @@ spec:
 # release's spec, so a topic a new consumer expects exists before that
 # consumer's new pod starts -- otherwise the pod comes up first and the topic
 # it depends on isn't there yet. Topic creation stays idempotent either way
-# (kafkactl create topic returns nonzero if the topic exists — the || true
-# swallows it), which is also what makes it safe to still run post-rollback:
-# re-creating an existing topic on a rollback is a no-op.
+# (kafkactl create topic returns nonzero if the topic exists, and that is
+# accepted once `describe topic` finds the topic), which is also what makes it
+# safe to still run post-rollback: re-creating an existing topic on a rollback
+# is a no-op. Nothing else is swallowed: a failed create, alter or listing
+# fails the Job, and a failed pre-upgrade hook stops the upgrade.
 #
 # The ordering constraint this creates: a topic's config changed here must be
 # additive for one release -- a partition/retention/compaction change a new
