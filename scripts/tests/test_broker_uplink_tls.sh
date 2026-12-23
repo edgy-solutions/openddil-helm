@@ -24,6 +24,11 @@
 #   F. on with persistence.redpandaUseEmptyDir: one volumes list per parent
 #      broker holding data and uplink-tls; a broker with no children, data only.
 #
+#   G. relay pods mount the client Secret readable by a non-root process: on,
+#      each edge bridge and tier uplink Deployment has pod fsGroup 2000 (3000
+#      with relayFsGroup=3000) and the Secret volume keeps defaultMode 0440;
+#      off, none has a pod securityContext.
+#
 # Renders are held in memory (a shell variable and a pipe), never written to a
 # file: a render may hold Secret documents. Exit 2 = skipped (no python with
 # PyYAML, or no helm).
@@ -245,6 +250,33 @@ if mode == "certs":
         need(s["commonName"] == "uplink-" + tier, n + ": commonName " + str(s.get("commonName")))
         need("client auth" in s["usages"] and "server auth" not in s["usages"], n + ": usages")
 
+if mode.startswith("fsgroup:"):
+    want = mode.split(":", 1)[1]
+    seen = {"edge-hq-bridge": 0, "tier-uplink": 0}
+    for n, d in dep.items():
+        kind = [k for k in seen if n.startswith("t-" + k + "-")]
+        if not kind: continue
+        pod = d["spec"]["template"]["spec"]
+        if "uplink-tls" not in dvols(d):
+            continue
+        seen[kind[0]] += 1
+        sc = pod.get("securityContext")
+        if want == "none":
+            need(sc is None, n + ": pod securityContext present with the switch off: " + str(sc))
+        else:
+            need(sc is not None and sc.get("fsGroup") == int(want), n + ": fsGroup " + str((sc or {}).get("fsGroup")) + ", want " + want)
+            need(dvols(d)["uplink-tls"]["secret"].get("defaultMode") == 288, n + ": defaultMode " + str(dvols(d)["uplink-tls"]["secret"].get("defaultMode")))
+    if want == "none":
+        # With the switch off no relay mounts uplink-tls, so count the relays
+        # by name instead: the check must still have looked at both kinds.
+        for n in dep:
+            for k in seen:
+                if n.startswith("t-" + k + "-"): seen[k] += 1
+                if n.startswith("t-" + k + "-"):
+                    need(dep[n]["spec"]["template"]["spec"].get("securityContext") is None, n + ": pod securityContext present with the switch off")
+    for k, c in seen.items():
+        need(c > 0, "no " + k + " Deployment examined")
+
 print("\n".join(miss))
 ' "$mode" 2>&1)"
   if [ -z "$out" ]; then echo "PASS $name"; else echo "FAIL $name:"; echo "$out" | sed 's/^/    /'; FAIL=1; fi
@@ -273,6 +305,13 @@ check "D certManager on" certs "$R_D"
 # ---- F -------------------------------------------------------------------
 render R_F "${ON[@]}" --set persistence.redpandaUseEmptyDir=true || { echo "render F failed:"; echo "$ERR" | tail -5; exit 1; }
 check "F on with emptyDir data volumes" emptydir "$R_F"
+
+# ---- G -------------------------------------------------------------------
+render R_G1 "${ON[@]}" || { echo "render G1 failed:"; echo "$ERR" | tail -5; exit 1; }
+check "G relay pods carry fsGroup 2000 and the secret mode stays 0440" fsgroup:2000 "$R_G1"
+render R_G2 "${ON[@]}" --set brokerSecurity.uplinkTls.relayFsGroup=3000 || { echo "render G2 failed:"; echo "$ERR" | tail -5; exit 1; }
+check "G relayFsGroup=3000 reaches the relay pods" fsgroup:3000 "$R_G2"
+check "G switch off leaves the relay pods without a securityContext" fsgroup:none "$R_A"
 
 # ---- E -------------------------------------------------------------------
 if render R_E "${ON[@]}" --set brokerSecurity.uplinkTls.certManager.enabled=true; then

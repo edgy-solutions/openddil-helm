@@ -323,9 +323,23 @@ postgresHq:
 # carries TLS. With it off, the broker gets one extra `uplink_tls` listener on
 # edgePort (edge and region brokers) or hqPort (the hq broker), advertised as
 # the broker's own Service, and the relays dial that port.
+#
+# WHAT THE CHART DOES NOT DO.
+#   CA: each Secret must hold ca.crt as well as tls.crt and tls.key, because
+#   the trust store is the Secret's ca.crt. Some issuer types leave ca.crt
+#   out; with those, supply the Secrets yourself.
+#   No principal mapping: the brokers accept any client certificate signed by
+#   that CA. Nothing maps a certificate to a principal yet.
+#   Rotation: a relay reads its client certificate when it starts. After a
+#   renewal, the relay keeps the old one until its pod restarts; the chart
+#   does not restart it.
 brokerSecurity:
   uplinkTls:
     enabled: false
+    # The group the kubelet gives the mounted client Secret's files, and adds
+    # to the relay process, so a relay that does not run as root can read the
+    # key. Any group id works.
+    relayFsGroup: 2000
     edgePort: 9094
     hqPort: 19094
     certManager:

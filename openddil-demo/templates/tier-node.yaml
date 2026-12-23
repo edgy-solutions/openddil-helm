@@ -2507,6 +2507,10 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if include "openddil.uplinkTlsEnabled" $root }}
+      securityContext:
+        fsGroup: {{ $root.Values.brokerSecurity.uplinkTls.relayFsGroup }}
+      {{- end }}
       containers:
         - name: uplink
           image: "{{ include "openddil.thirdPartyImage" $root.Values.edgeHqBridge.image }}"
