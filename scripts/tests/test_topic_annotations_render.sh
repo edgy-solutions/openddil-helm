@@ -177,6 +177,12 @@ def regional_literals(path):
 # The topic names a regional aggregator makes for itself: its sweep timer and one changelog for each of
 # its two tables. Case T7c leaves these out of its comparison with the app source and counts them.
 SELF_MADE_PER_AGGREGATOR = 3
+# The two tables, by the end of their names. Typed here from the aggregator source
+# (openddil-tactical-agents regional/aggregator_app.py, its two app.Table calls), which names each table
+# region_<region id, hyphens as underscores>_<one of these>. That file is not an input of this test, so
+# a table renamed there shows here only when the chart follows it; a table renamed or added in the chart
+# alone fails case T7c.
+AGGREGATOR_TABLES = ("assets_latest", "emitted_partials")
 
 REGIONAL = None
 if RSRC:
@@ -459,10 +465,11 @@ def check_shape(shape, docs, fixture_bridges):
             #
             # Those self-made topics are left out of the comparison because the app source does not type
             # them: the stream library builds each from the group id of the app, as <group>-sweep-tick for its
-            # timer and <group>-<table>-changelog for each table. The match is that narrow on purpose, and
-            # only on the broker the aggregator group is on. A typed name that happened to start with the
-            # group id (say <group>-input) is not such a name and is compared like any other. The count
-            # left out is printed, so one more of them shows.
+            # timer and <group>-<table>-changelog for each table. Exactly three names are left out, and
+            # only on the broker the aggregator group is on: the timer, and the changelog of each of the two
+            # tables in AGGREGATOR_TABLES, with the region id read out of the group id. Any other name
+            # that starts with the group id (say <group>-input, or the changelog of a table that is not one
+            # of the two) is compared like any other and fails. The count left out is printed.
             if set(REGIONAL) != {"make_source_app", "make_hq_source_app"}:
                 badc.append(f"{short(d)}: the source file gives topic literals in {sorted(REGIONAL)}, not in the two app builders")
                 continue
@@ -480,10 +487,13 @@ def check_shape(shape, docs, fixture_bridges):
                     want[b] |= REGIONAL["make_source_app"]
             gotb = {}
             selfmade = 0
-            own = re.compile(re.escape(agg) + r"-(sweep-tick|[a-z0-9_]+-changelog)") if agg else None
+            own = set()
+            if agg and agg.startswith("region-"):
+                rid = agg[len("region-"):-len("-aggregator")].replace("-", "_")
+                own = {f"{agg}-sweep-tick"} | {f"{agg}-region_{rid}_{tb}-changelog" for tb in AGGREGATOR_TABLES}
             for t in got:
                 b, name = split_tok(t)
-                if own and b == agg_broker and own.fullmatch(name):
+                if b == agg_broker and name in own:
                     selfmade += 1
                     continue
                 gotb.setdefault(b, set()).add(name)
