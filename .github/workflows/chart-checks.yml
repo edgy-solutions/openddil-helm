@@ -24,6 +24,7 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_relay_old_values_key.sh"
       - "scripts/tests/test_relay_image_run.sh"
+      - "scripts/tests/test_relay_image_run_skips.sh"
       - "scripts/tests/test_advancing_mapper_selection.sh"
       - "scripts/check-advancing.sh"
       - "scripts/lib/mapper-pods.sh"
@@ -60,6 +61,7 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_relay_old_values_key.sh"
       - "scripts/tests/test_relay_image_run.sh"
+      - "scripts/tests/test_relay_image_run_skips.sh"
       - "scripts/tests/test_advancing_mapper_selection.sh"
       - "scripts/check-advancing.sh"
       - "scripts/lib/mapper-pods.sh"
@@ -530,6 +532,11 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install pyyaml==6.0.2
+      # Without the `timeout` program the image test skips, or fails where the
+      # image is required, before docker is asked to run anything. A stub
+      # docker; no container.
+      - name: Relay image test, no timeout program
+        run: bash scripts/tests/test_relay_image_run_skips.sh
       - name: Relay image run test
         env:
           RELAY_IMAGE_REQUIRED: "1"

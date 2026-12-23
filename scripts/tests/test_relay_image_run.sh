@@ -24,8 +24,9 @@
 # under that lock. The image is run by repository@digest. If it is not local
 # it is pulled, unless RELAY_IMAGE_NO_PULL=1; the pull is given
 # RELAY_IMAGE_PULL_TIMEOUT seconds (300 by default). Without docker, python3
-# with PyYAML, or the image, the test skips (exit 2); with
-# RELAY_IMAGE_REQUIRED=1 a skip is a failure, which is how CI runs it.
+# with PyYAML, the `timeout` program, or the image, the test skips (exit 2);
+# with RELAY_IMAGE_REQUIRED=1 a skip is a failure, which is how CI runs it.
+# test_relay_image_run_skips.sh holds the missing-`timeout` case.
 #
 # What this does not do: it runs the image with its own small config, not a
 # rendered relay config, so it does not show what the chart renders (guard 30
@@ -46,6 +47,10 @@ skip() {
 
 command -v docker >/dev/null 2>&1 || skip "no docker"
 python3 -c 'import yaml' >/dev/null 2>&1 || skip "no python3 with PyYAML"
+# The pull and every run of the image are bounded with `timeout`. Without the
+# program a run would end 127 and read as a failed case, so it is checked once,
+# before docker is asked for anything.
+command -v timeout >/dev/null 2>&1 || skip "no timeout program, so neither the image pull nor a run can be bounded"
 
 REFS="$(python3 - "$CHART/values.yaml" <<'PY'
 import sys, yaml
@@ -72,8 +77,6 @@ chmod 755 "$T"
 
 if ! docker image inspect "$IMG" >/dev/null 2>&1; then
   [ "${RELAY_IMAGE_NO_PULL:-0}" = 1 ] && skip "the image is not local and RELAY_IMAGE_NO_PULL=1"
-  # A missing `timeout` program is its own message, not a failed pull.
-  command -v timeout >/dev/null 2>&1 || skip "no timeout program, so the image pull cannot be bounded"
   timeout "${RELAY_IMAGE_PULL_TIMEOUT:-300}" docker pull -q "$IMG" >/dev/null 2>"$T/pull.err"; prc=$?
   [ "$prc" -eq 124 ] && skip "the image pull did not finish in ${RELAY_IMAGE_PULL_TIMEOUT:-300} s"
   [ "$prc" -eq 0 ] || skip "the image could not be pulled: $(head -c 200 "$T/pull.err" | tr '\n' ' ')"
