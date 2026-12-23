@@ -186,6 +186,8 @@ jobs:
       # Two plants on a copy of the guard. (1) The run's trap taken out: every way out leaves the folder, so
       # the test must exit non-zero AND print the A line and the H line. (2) A second trap put back where one
       # used to be: it would replace the run's, so the test must exit non-zero AND print the H line.
+      # The check of the first plant's log reads `grep A && grep B || { ...; exit 1; }` on purpose: the step
+      # goes red unless both lines are found, and the block after `||` always ends in exit 1.
       - name: Render guard temp folder red-check
         run: |
           t="${RUNNER_TEMP:-/tmp}"
