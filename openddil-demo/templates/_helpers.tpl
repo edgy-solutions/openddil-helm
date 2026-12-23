@@ -364,22 +364,26 @@ subPath-mounts /shared/<dst> at the target absolute path.
       # prints a path whose mode change failed (! -exec ... -print). Those
       # paths are kept, one to a line (nl is a line end), for the warning
       # below. That, or a walk that fails, is remembered and does not stop
-      # the loader.
-      modefail=0; failed=""
+      # the loader. A walk that fails is remembered by itself as well
+      # (walkerr): it may have ended before it reached every path, so the
+      # paths it did name are then not the whole list.
+      modefail=0; failed=""; walkerr=0
       nl="$(printf '\nx')"; nl="${nl%x}"
       {{- $seen := list }}
       {{- range .paths }}
       {{- if not (has .dst $seen) }}
       {{- $seen = append $seen .dst }}
-      m="$(find "/shared/{{ .dst }}" -type d ! -exec chmod a+rx {} \; -print)" || modefail=1; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
-      m="$(find "/shared/{{ .dst }}" -type f ! -exec chmod a+r {} \; -print)" || modefail=1; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
+      m="$(find "/shared/{{ .dst }}" -type d ! -exec chmod a+rx {} \; -print)" || { modefail=1; walkerr=1; }; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
+      m="$(find "/shared/{{ .dst }}" -type f ! -exec chmod a+r {} \; -print)" || { modefail=1; walkerr=1; }; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
       {{- end }}
       {{- end }}
       # STOP IF ANYTHING STAYED UNREADABLE: the outcome is read, not chmod's
       # exit. A listing that fails stops the loader too, and says so in a
       # line of its own. A failed mode change with nothing left unreadable is
       # a warning and no stop. The warning names the first five paths whose
-      # mode change failed; when the walk failed and named none, it says so.
+      # mode change failed; when the walk failed and named none, it says so,
+      # and when a walk failed after naming some, it says under the list
+      # that the list may not be whole.
       lrc=0; left="$(find{{ range $seen }} "/shared/{{ . }}"{{ end }} \( \( -type d ! -perm -555 \) -o \( -type f ! -perm -444 \) \) -print)" || lrc=$?
       if [ "$lrc" != 0 ]; then echo "bundle-loader: could not list every copy (find ended $lrc), so cannot tell that every user can read them"; fi
       if [ -n "$left" ]; then echo "bundle-loader: not readable by every user after the mode step, first five:"; echo "$left" | head -n 5; fi
@@ -387,6 +391,7 @@ subPath-mounts /shared/<dst> at the target absolute path.
       if [ "$modefail" != 0 ]; then
         echo "bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on"
         if [ -n "$failed" ]; then echo "bundle-loader: the mode change failed on, first five:"; echo "$failed" | head -n 5
+          if [ "$walkerr" != 0 ]; then echo "bundle-loader: a walk that changes modes also ended with an error, so the list above may not be whole"; fi
         else echo "bundle-loader: the walk that changes modes ended with an error and named no path"; fi
       fi
       {{- end }}

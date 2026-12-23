@@ -336,7 +336,8 @@ jobs:
 
       # One plant, on its own copy: the listing's mask for files asks for the owner's read bit only (-400 for
       # -444), so a file its group or others cannot read is no longer listed. The test must exit non-zero AND
-      # print the mask case it breaks.
+      # fail the five cases that hold a file of 600, 640 or 604 (R3, R4, R7 and the two mask rows), and no other:
+      # a count of the FAIL lines stands beside the named ones.
       - name: PEP gateway loader run red-check, the listing's mask
         run: |
           cp -r openddil-demo /tmp/pep-gw-plant4
@@ -345,12 +346,15 @@ jobs:
             echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
           if CHART=/tmp/pep-gw-plant4 bash scripts/tests/test_pep_gateway_loader_run.sh > /tmp/pep-gw-red4.log 2>&1; then
             cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL M file 640" /tmp/pep-gw-red4.log || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
-          echo "red-check green: FAIL M file 640"
+          for want in "R3" "R4" "R7" "M file 640" "M file 604"; do
+            grep -q -- "^FAIL $want " /tmp/pep-gw-red4.log || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: failed, but not in $want"; exit 1; }; done
+          got="$(grep -c '^FAIL ' /tmp/pep-gw-red4.log || true)"
+          [ "$got" = 5 ] || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: $got case(s) failed, and only the five named should"; exit 1; }
+          echo "red-check green: R3, R4, R7 and the files of 640 and 604 failed, and no other case"
 
       # The same for folders, on its own copy: the listing's mask no longer asks for the group's search bit
       # (-545 for -555), so a folder its group cannot enter is no longer listed. One bit, so that only the case
-      # of a folder lacking that bit can catch it. The test must exit non-zero AND print that case.
+      # of a folder lacking that bit can catch it. The test must exit non-zero AND fail that case and no other.
       - name: PEP gateway loader run red-check, the listing's mask for folders
         run: |
           cp -r openddil-demo /tmp/pep-gw-plant5
@@ -359,8 +363,35 @@ jobs:
             echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
           if CHART=/tmp/pep-gw-plant5 bash scripts/tests/test_pep_gateway_loader_run.sh > /tmp/pep-gw-red5.log 2>&1; then
             cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL M folder 745" /tmp/pep-gw-red5.log || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
-          echo "red-check green: FAIL M folder 745"
+          grep -q -- "^FAIL M folder 745 " /tmp/pep-gw-red5.log || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
+          got="$(grep -c '^FAIL ' /tmp/pep-gw-red5.log || true)"
+          [ "$got" = 1 ] || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: $got case(s) failed, and only the folder of 745 should"; exit 1; }
+          echo "red-check green: the folder of 745 failed, and no other case"
+
+      # Three more plants, each on its own copy, each of which must make the test exit non-zero AND fail the
+      # named cases and no other: (6) the loader's `set -e` line taken out, so a failed copy no longer stops it
+      # (R11 and R12); (7) the paths taken out of the warning, its naming line kept (R5, R9 and R13); (8) the
+      # line that says a walk also ended with an error taken out (R13). R12 needs a plain user: as root it is
+      # NOT RUN and plant 6 would fail one case, not two.
+      - name: PEP gateway loader run red-check, the stop at a failed copy and the warning's lines
+        run: |
+          red() {
+            n="$1"; plant="$2"; shift 2
+            cp -r openddil-demo "/tmp/pep-gw-plant$n"
+            sed -i "$plant" "/tmp/pep-gw-plant$n/templates/_helpers.tpl"
+            if cmp -s openddil-demo/templates/_helpers.tpl "/tmp/pep-gw-plant$n/templates/_helpers.tpl"; then
+              echo "RED CHECK FAILED: plant $n did not apply"; exit 1; fi
+            if CHART="/tmp/pep-gw-plant$n" bash scripts/tests/test_pep_gateway_loader_run.sh > "/tmp/pep-gw-red$n.log" 2>&1; then
+              cat "/tmp/pep-gw-red$n.log"; echo "RED CHECK FAILED: plant $n passed"; exit 1; fi
+            for want in "$@"; do
+              grep -q -- "^FAIL $want " "/tmp/pep-gw-red$n.log" || { cat "/tmp/pep-gw-red$n.log"; echo "RED CHECK FAILED: plant $n failed, but not in $want"; exit 1; }; done
+            got="$(grep -c '^FAIL ' "/tmp/pep-gw-red$n.log" || true)"
+            [ "$got" = "$#" ] || { cat "/tmp/pep-gw-red$n.log"; echo "RED CHECK FAILED: plant $n failed $got case(s), and only the $# named should"; exit 1; }
+            echo "red-check green, plant $n: $* failed, and no other case"
+          }
+          red 6 '/^      set -e$/d' R11 R12
+          red 7 's/; echo "\$failed" | head -n 5$//' R5 R9 R13
+          red 8 '/a walk that changes modes also ended with an error/d' R13
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments

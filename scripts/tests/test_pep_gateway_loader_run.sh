@@ -53,6 +53,18 @@
 #   R12 the same with the real cp: a bundle file no one can read, so cp
 #       copies the rest and exits 1. Run as root it prints NOT RUN, because
 #       root can read it.
+#   R13 a readable bundle, chmod fails on one file, and find makes each
+#       mode walk whole and then exits 1: exit 0, the warning, the line
+#       that names what follows, that one path, and last the line that
+#       says a walk also ended with an error, so the list may not be whole.
+#       The stand-in walks everything; a real walk that fails may have
+#       stopped early, which is why the loader says so.
+#   S1  this test, run again as a child against a chart folder that is not
+#       there: exit 1, the no-loader-script FAIL line, and under it a line
+#       of the chart tool's own error
+#   S2  the same against a made-up chart that renders and holds no pep pod:
+#       exit 1, the FAIL line, and the line that says the chart tool
+#       printed no error
 #   M   the listing's mask, one run per mode, on one file or one folder set
 #       to that mode by a chmod stand-in after the copy. Listed means exit 1,
 #       the stop line and that path. A file must be readable by its owner,
@@ -204,6 +216,10 @@ stand_in() {
       'if [ "${t##*/}" = "$FAIL_NAME" ]; then echo "chmod stand-in: refused" >&2; exit 1; fi' 'exec "$REAL_CHMOD" "$@"' > "$f" ;;
     find-noexec) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "-exec" ]; then echo "find stand-in: -exec refused" >&2; exit 1; fi; done' \
       'exec "$REAL_FIND" "$@"' > "$f" ;;
+    # a walk that changes modes (-exec) is made whole by the real find, marked in WALK_MARK, and then
+    # exits 1; the listing (no -exec) gets the real find
+    find-walkthenfails) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "-exec" ]; then "$REAL_FIND" "$@"; echo walked >> "$WALK_MARK"' \
+      '  echo "find stand-in: walked, and exits 1" >&2; exit 1; fi; done' 'exec "$REAL_FIND" "$@"' > "$f" ;;
     # makes the copy with the real cp, then says it failed
     cp-partial) printf '%s\n' '#!/bin/sh' '"$REAL_CP" "$@"' 'echo "cp stand-in: copied, and exits 1" >&2' 'exit 1' > "$f" ;;
   esac
@@ -224,6 +240,7 @@ WARN="bundle-loader: warning: a mode change failed, but every copy is readable b
 NOLIST="bundle-loader: could not list every copy (find ended 1), so cannot tell that every user can read them"
 FAILED_ON="bundle-loader: the mode change failed on, first five:"
 NOPATH="bundle-loader: the walk that changes modes ended with an error and named no path"
+ALSO="bundle-loader: a walk that changes modes also ended with an error, so the list above may not be whole"
 
 # want <label> <exit wanted> <output wanted, line by line; the lines after the first in any order>
 want() {
@@ -291,6 +308,14 @@ else
   else fail "R12 a bundle file no one can read: the copy is not the rest without that file, so the case shows nothing (exit $RC)"; fi
 fi
 
+c="$(new_case r13 probe)"; stand_in "$c" chmod failone; stand_in "$c" find walkthenfails
+export FAIL_NAME="probe.txt" WALK_MARK="$c/walked"; run_case "$c"; unset FAIL_NAME WALK_MARK
+r13="R13 chmod fails on one file and each mode walk ends with an error after it: exit 0, the warning, that one path, and last the line that the list may not be whole"
+if [ ! -s "$c/walked" ]; then fail "$r13: the find stand-in was not reached, so the case shows nothing (exit $RC)"
+elif [ "$(printf '%s\n' "$OUT" | tail -n 1)" != "$ALSO" ]; then
+  fail "$r13 (exit $RC; the last line is not that line; said: $(printf '%s' "$OUT" | tr '\n' '|' | sed "s|$R/||g"))"
+else want "$r13" 0 "$WARN" "$FAILED_ON" "$c/shared/app/probe.txt" "$ALSO"; fi
+
 # The mask. mask <file|folder> <mode> <listed|not|listed-and-nolist|listed-with-inside-and-nolist>
 mask() {
   local kind="$1" mode="$2" exp="$3" name c p
@@ -328,5 +353,27 @@ mask folder 715 listed
 mask folder 745 listed
 mask folder 355 listed-and-nolist
 mask folder 655 listed-with-inside-and-nolist
+
+# The lines this test prints when the render gives no loader script, read by running the test again
+# as a child. A child stops at that check and never comes here; PEP_LOADER_RUN_CHILD makes sure.
+# child <chart folder>: CRC and CO (everything the child printed) are set.
+CRC=0; CO=""
+child() { CO="$(PEP_LOADER_RUN_CHILD=1 CHART="$1" LOADER_SH="$LOADER_SH" bash "$HERE/$ME" 2>&1)"; CRC=$?; }
+NORENDER="FAIL the render gave no loader script for a pep pod"
+NOERROR="  helm printed no error: the render holds no pep pod whose bundle loader is sh -c <script>"
+if [ -z "${PEP_LOADER_RUN_CHILD:-}" ]; then
+  child "$R/no-such-chart"
+  s1="S1 a chart folder that is not there: exit 1, the no-loader-script line and the chart tool's error under it"
+  if [ "$CRC" = 1 ] && [ "$(printf '%s\n' "$CO" | sed -n 1p)" = "$NORENDER" ] && printf '%s\n' "$CO" | sed -n 2p | grep -q '^  helm: .'; then pass "$s1"
+  else fail "$s1 (exit $CRC; said: $(printf '%s' "$CO" | tr '\n' '|' | sed "s|$R/||g"))"; fi
+
+  mkdir -p "$R/empty-chart/templates"
+  printf '%s\n' 'apiVersion: v2' 'name: empty-chart' 'version: 0.0.1' > "$R/empty-chart/Chart.yaml"
+  printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: nothing' > "$R/empty-chart/templates/cm.yaml"
+  child "$R/empty-chart"
+  s2="S2 a chart that renders and holds no pep pod: exit 1, the no-loader-script line and the line that the chart tool printed no error"
+  if [ "$CRC" = 1 ] && [ "$(printf '%s\n' "$CO" | sed -n 1p)" = "$NORENDER" ] && [ "$(printf '%s\n' "$CO" | sed -n 2p)" = "$NOERROR" ]; then pass "$s2"
+  else fail "$s2 (exit $CRC; said: $(printf '%s' "$CO" | tr '\n' '|' | sed "s|$R/||g"))"; fi
+fi
 
 finish

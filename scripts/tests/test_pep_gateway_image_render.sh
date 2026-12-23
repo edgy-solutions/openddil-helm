@@ -44,16 +44,17 @@
 #       makes the workloads run: the gateway image is probed; the stock image
 #       is probed exactly when a container still runs it; and the hook's list
 #       differs from the off render's by those two images and nothing else
-#   G10 the bundle loader of every pep pod ends with seventeen lines, after
+#   G10 the bundle loader of every pep pod ends with eighteen lines, after
 #       the script the off render has, unchanged: two that start a count and
 #       a list of failed mode changes, six that give every user read access
 #       to its three copies (folders: read and search) and keep each path
 #       whose mode change failed, then four that list what still lacks it
 #       and stop the loader when the list is not empty or the listing
-#       failed, and five that warn when only a mode change failed, with the
-#       first five paths it failed on; no other loader has them (that half
+#       failed, and six that warn when only a mode change failed, with the
+#       first five paths it failed on and a line under them when a walk
+#       ended with an error as well; no other loader has them (that half
 #       is G2's equality). The gateway image runs as its own user. What the
-#       seventeen lines DO is not shown by a render:
+#       eighteen lines DO is not shown by a render:
 #       test_pep_gateway_loader_run.sh runs them.
 #   G11 the pod-level group: with handle state on, every pep pod sets fsGroup
 #       and nothing else at pod level (the handle volume has to be writable by
@@ -184,14 +185,14 @@ elif mode == "g2":
             if c.get("name") == "bundle-loader":
                 return c
         return {"command": ["", "", ""]}
-    # the seventeen lines G10 expects after the off script, comment lines
+    # the eighteen lines G10 expects after the off script, comment lines
     # and indents aside: two that start the count and the list of failed
     # mode changes, six that set the modes, then the list of what stayed
-    # unreadable, the two lines said about it, the stop, and the five lines
+    # unreadable, the two lines said about it, the stop, and the six lines
     # of the warning
     # (\x27 is a single quote: this reader sits inside a single-quoted string)
-    FIND = ["modefail=0; failed=\"\"", "nl=\"$(printf \x27\\nx\x27)\"; nl=\"${nl%x}\""]
-    FIND += ["m=\"$(find \"/shared/%s\" -type %s ! -exec chmod %s {} \\; -print)\" || modefail=1; if [ -n \"$m\" ]; then modefail=1; failed=\"${failed}${failed:+$nl}$m\"; fi" % (dst, kind, mode)
+    FIND = ["modefail=0; failed=\"\"; walkerr=0", "nl=\"$(printf \x27\\nx\x27)\"; nl=\"${nl%x}\""]
+    FIND += ["m=\"$(find \"/shared/%s\" -type %s ! -exec chmod %s {} \\; -print)\" || { modefail=1; walkerr=1; }; if [ -n \"$m\" ]; then modefail=1; failed=\"${failed}${failed:+$nl}$m\"; fi" % (dst, kind, mode)
              for dst in ("app", "ontology", "baselines") for kind, mode in (("d", "a+rx"), ("f", "a+r"))]
     FIND += [
         "lrc=0; left=\"$(find \"/shared/app\" \"/shared/ontology\" \"/shared/baselines\" \\( \\( -type d ! -perm -555 \\) -o \\( -type f ! -perm -444 \\) \\) -print)\" || lrc=$?",
@@ -201,6 +202,7 @@ elif mode == "g2":
         "if [ \"$modefail\" != 0 ]; then",
         "echo \"bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on\"",
         "if [ -n \"$failed\" ]; then echo \"bundle-loader: the mode change failed on, first five:\"; echo \"$failed\" | head -n 5",
+        "if [ \"$walkerr\" != 0 ]; then echo \"bundle-loader: a walk that changes modes also ended with an error, so the list above may not be whole\"; fi",
         "else echo \"bundle-loader: the walk that changes modes ended with an error and named no path\"; fi",
         "fi",
     ]
@@ -303,7 +305,7 @@ print("ok" if r["equal"] and (shape != "tiers" or r["stock"]) and not missing el
   g10="$(printf '%s' "$g2" | "$PY" -c '
 import sys, json
 r = json.load(sys.stdin)
-print("ok" if not r["loader"] else "the loader script is not the off script plus the seventeen typed lines in: " + ", ".join(r["loader"]))
+print("ok" if not r["loader"] else "the loader script is not the off script plus the eighteen typed lines in: " + ", ".join(r["loader"]))
 ')"
   if [ "$g10" = ok ] && [ "$g2ok" = ok ]; then pass "G10 $shape: the loader of each of $want pep pod(s) ends by making its three copies readable and stopping when one is not, and no other loader does"
   else fail "G10 $shape: ${g10:-not read} (G2: $g2ok)"; fi
