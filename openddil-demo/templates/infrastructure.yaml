@@ -271,15 +271,14 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/redpanda/data
+          # Was `rpk cluster health --exit-when-healthy`, run inside the broker
+          # image. The Admin API's ready endpoint needs no binary. It checks
+          # this broker's readiness, not cluster-wide leaderless partitions,
+          # which for a one-node broker is the same thing.
           readinessProbe:
-            exec:
-              command:
-                - rpk
-                - cluster
-                - health
-                - --exit-when-healthy
-                - -X
-                - brokers=localhost:{{ $.Values.redpandaEdge.internalPort }}
+            httpGet:
+              path: /v1/status/ready
+              port: admin
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3
@@ -401,8 +400,9 @@ spec:
 #
 # post-rollback stays on EVERY branch, unlike pre-upgrade/post-upgrade which
 # pick exactly one: re-creating an existing topic on a rollback is a no-op
-# (rpk topic create's || true swallows it), so there is no branch where
-# keeping it is wrong.
+# (a create that fails because the topic exists is accepted once `describe
+# topic` finds it; any other failed step fails the Job), so there is no branch
+# where keeping it is wrong.
 {{- $topicHook := "post-install" }}
 {{- if not $.Release.IsInstall }}
 {{- if lookup "v1" "Service" $.Release.Namespace $name }}
@@ -435,9 +435,16 @@ spec:
       {{- end }}
       restartPolicy: OnFailure
       containers:
-        - name: rpk
-          image: "{{ include "openddil.thirdPartyImage" $.Values.redpandaEdge.image }}"
-          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $.Values.redpandaEdge.image.pullPolicy "root" $) }}
+        - name: kafka-admin
+          image: "{{ include "openddil.thirdPartyImage" $.Values.kafkaTool.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $.Values.kafkaTool.image.pullPolicy "root" $) }}
+          env:
+            # kafkactl writes a config dir under $HOME.
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           resources:
             {{- toYaml $.Values.jobs.resources | nindent 12 }}
           command:
@@ -445,14 +452,14 @@ spec:
             - -c
             - |
               set -e
-              # Probe with `rpk topic list`, not `rpk cluster health` -- same
-              # reasoning as the hub Job below: health hits the Admin API and
-              # falls back to localhost with no -X admin.hosts, which never
-              # succeeds from this pod. Bounded at 300s (150 x 2s), matching
+              # Probe with `kafkactl get topics`, not a cluster-health call --
+              # same reasoning as the hub Job below: a health call needs the
+              # Admin API, which this pod has no address for, so it never
+              # succeeds from here (and kafkactl speaks only the Kafka API). Bounded at 300s (150 x 2s), matching
               # tier-schema-init-{{ $edge.id }}'s wait.
               echo "Waiting for {{ $brokerAddr }} (Kafka API)..."
               attempts=0
-              until rpk topic list -X brokers={{ $brokerAddr }} >/dev/null 2>&1; do
+              until BROKERS={{ $brokerAddr }} kafkactl get topics >/dev/null 2>&1; do
                 attempts=$((attempts + 1))
                 if [ "$attempts" -ge 150 ]; then
                   echo "TOPIC_INIT_REFUSED broker_unready {{ $edge.id }}"
@@ -461,6 +468,9 @@ spec:
                 sleep 2
               done
               {{- include "openddil.topicInitCreateLoop" (dict "broker" $brokerAddr "extra" (include "openddil.regionFanInSpecs" (dict "brokerId" $edge.id "root" $) | fromJsonArray)) | nindent 14 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 {{- end }}
 {{- end }}
@@ -480,6 +490,14 @@ spec:
 {{- range (include "openddil.uplinkLinks" . | fromYamlArray) }}
 {{- if eq .parentBrokerHost "hq" }}{{- $hqChildLinks = append $hqChildLinks . -}}{{- end }}
 {{- end }}
+{{- /* The port the hq broker's Admin API listens on. The hq broker's args set
+       no admin address, so Redpanda listens on its default 9644 -- NOT on the
+       container port named `admin` (adminPort, 19644, a compose host-port
+       mapping carried over). The readiness probe and the Service's `admin`
+       targetPort both use this value; scripts/check-chart-render.sh fails when
+       they differ, or when the args set an admin address while this is still
+       the default. */}}
+{{- $hqAdminListenPort := 9644 -}}
 {{- $hqExtraKafkaAddr := "" -}}
 {{- $hqExtraAdvertiseAddr := "" -}}
 {{- range $hqChildLinks }}
@@ -605,15 +623,14 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/redpanda/data
+          # The Admin API's ready endpoint needs no binary. It checks this
+          # broker's readiness, not cluster-wide leaderless partitions, which
+          # for a one-node broker is the same thing. It probes $hqAdminListenPort,
+          # not the container port named `admin` (see where it is defined).
           readinessProbe:
-            exec:
-              command:
-                - rpk
-                - cluster
-                - health
-                - --exit-when-healthy
-                - -X
-                - brokers=localhost:{{ .Values.redpandaHq.kafkaPort }}
+            httpGet:
+              path: /v1/status/ready
+              port: {{ $hqAdminListenPort }}
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3
@@ -661,15 +678,14 @@ spec:
     - name: kafka
       port: {{ .Values.redpandaHq.kafkaPort }}
       targetPort: kafka
-    # The hq broker's args set no admin address, so Redpanda listens on its
-    # default 9644 -- NOT on the container port named `admin` (adminPort,
-    # 19644, a compose host-port mapping carried over). targetPort: admin
-    # therefore hit a closed port: connection refused, measured 2026-09-29.
-    # Service port stays adminPort so callers keep one address per broker.
-    # Changing the containerPort instead would roll the broker.
+    # targetPort is $hqAdminListenPort, not `admin`: the container port named
+    # `admin` is adminPort, which nothing listens on (connection refused,
+    # measured 2026-09-29). Service port stays adminPort so callers keep one
+    # address per broker. Changing the containerPort instead would roll the
+    # broker.
     - name: admin
       port: {{ .Values.redpandaHq.adminPort }}
-      targetPort: 9644
+      targetPort: {{ $hqAdminListenPort }}
     {{- range $hqChildLinks }}
     - name: {{ .listenerName | replace "_" "-" }}
       port: {{ .port | int }}
@@ -837,9 +853,16 @@ spec:
 # release's spec, so a topic a new consumer expects exists before that
 # consumer's new pod starts -- otherwise the pod comes up first and the topic
 # it depends on isn't there yet. Topic creation stays idempotent either way
-# (rpk topic create returns nonzero if the topic exists — the || true
-# swallows it), which is also what makes it safe to still run post-rollback:
-# re-creating an existing topic on a rollback is a no-op.
+# (kafkactl create topic returns nonzero if the topic exists, and that is
+# accepted once `describe topic` finds the topic), which is also what makes it
+# safe to still run post-rollback: re-creating an existing topic on a rollback
+# is a no-op. Nothing else is swallowed: a failed create, alter or listing
+# fails the Job, and a failed pre-upgrade hook stops the upgrade.
+#
+# A tier added by the upgrade has no broker Service yet, so its own topic-init
+# Job (above) runs post-upgrade, not pre-upgrade: its failure fails the release
+# after the resources were applied, where a pre-upgrade failure stops the
+# upgrade before any change.
 #
 # The ordering constraint this creates: a topic's config changed here must be
 # additive for one release -- a partition/retention/compaction change a new
@@ -883,9 +906,16 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - name: rpk
-          image: "{{ include "openddil.thirdPartyImage" .Values.redpandaEdge.image }}"
-          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.redpandaEdge.image.pullPolicy "root" .) }}
+        - name: kafka-admin
+          image: "{{ include "openddil.thirdPartyImage" .Values.kafkaTool.image }}"
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.kafkaTool.image.pullPolicy "root" .) }}
+          env:
+            # kafkactl writes a config dir under $HOME.
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           resources:
             {{- toYaml .Values.jobs.resources | nindent 12 }}
           command:
@@ -895,19 +925,19 @@ spec:
               set -e
               # Wait for the hq broker's Kafka API, then create topics. The
               # Helm hook fires right after the StatefulSet is created, so the
-              # broker pod may still be warming. Probe with `rpk topic list` —
-              # a plain Kafka-API (9092) call, the same surface the
-              # topic-create calls below use. NOT `rpk cluster health`: that
-              # hits the Admin API (9644), and with no -X admin.hosts it falls
-              # back to localhost, never succeeds from this pod, and silently
-              # wedges the entire post-install hook chain. Bounded at 300s
+              # broker pod may still be warming. Probe with `kafkactl get topics`
+              # -- a plain Kafka-API call, the same surface the
+              # topic-create calls below use. NOT a cluster-health call: that
+              # needs the Admin API (the Redpanda Admin port), which this pod
+              # has no address for, so it never succeeds from here and
+              # silently wedges the entire post-install hook chain. Bounded at 300s
               # (150 x 2s), the same bound tier-schema-init-<tier> and each
               # topic-init-<tier> apply to their own waits, so a genuinely-down
               # broker fails the Job visibly instead of wedging the upgrade.
               HQB={{ .Release.Name }}-redpanda-hq:{{ .Values.redpandaHq.kafkaPort }}
               echo "Waiting for $HQB (Kafka API)..."
               attempts=0
-              until rpk topic list -X brokers=$HQB >/dev/null 2>&1; do
+              until BROKERS=$HQB kafkactl get topics >/dev/null 2>&1; do
                 attempts=$((attempts + 1))
                 if [ "$attempts" -ge 150 ]; then
                   echo "TOPIC_INIT_REFUSED broker_unready hq"
@@ -915,7 +945,7 @@ spec:
                 fi
                 sleep 2
               done
-              {{- include "openddil.topicInitCreateLoop" (dict "broker" "$HQB" "extra" (include "openddil.regionFanInSpecs" (dict "brokerId" "hq" "root" $) | fromJsonArray)) | nindent 14 }}
+              {{- include "openddil.topicInitCreateLoop" (dict "broker" "$HQB" "extra" (include "openddil.regionFanInSpecs" (dict "brokerId" "hq" "root" $) | fromJsonArray) "more" true) | nindent 14 }}
 
               # ---------------------------------------------------------
               # HQ-ONLY TOPICS -- the release boundary
@@ -943,10 +973,16 @@ spec:
               HQB={{ .Release.Name }}-redpanda-hq:{{ .Values.redpandaHq.kafkaPort }}
               echo "INFO: Initializing HQ-only egress topics on $HQB"
               drift=0
-              # Partition drift (spec -p N vs the live count) is logged after
-              # each topic. It is not fixed and not fatal: topic-init never
-              # alters partitions, and the hook's log is deleted on success, so
-              # scripts/check-topic-partitions.sh is the durable report.
+              # Each topic is created and its -c configs enforced by
+              # openddil.topicInitApply, the same steps as the loop above. The
+              # failure count carries on from that loop: a failed create, alter
+              # or listing counts in $fails, the loop still visits every topic,
+              # and the Job exits 1 after the drift summary when $fails is
+              # above zero. Partition drift (spec -p N vs the live count) is
+              # logged after each topic. It is not fixed and not fatal:
+              # topic-init never alters partitions, and the hook's log is
+              # deleted on success, so scripts/check-topic-partitions.sh is
+              # the durable report.
               {{- if .Values.releasability.enabled }}
               for spec in                 "egress-c2-status|-p 8 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" "parts-availability|-p 8 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1"{{- range .Values.egress.hubTopics }} "{{ . }}"{{- end }}               ; do
               {{- else }}
@@ -954,12 +990,11 @@ spec:
               {{- end }}
                 topic="${spec%%|*}"
                 args="${spec##*|}"
-                rpk -X brokers=$HQB topic create $topic $args || true
-                setargs=$(printf ' %s' "$args" | sed -E 's/ -p [0-9]+//; s/ -r [0-9]+//; s/ -c / --set /g')
-                if [ -n "$setargs" ]; then
-                  rpk -X brokers=$HQB topic alter-config $topic $setargs || true
-                fi
-                {{- include "openddil.topicInitDriftCheck" (dict "broker" "$HQB") | nindent 16 }}
+                {{- include "openddil.topicInitApply" (dict "broker" "$HQB") | nindent 16 }}
               done
               {{- include "openddil.topicInitDriftSummary" (dict "broker" "$HQB") | nindent 14 }}
+              {{- include "openddil.topicInitFailureExit" (dict "broker" "$HQB") | nindent 14 }}
               echo "INFO: HQ-only egress topics initialized on $HQB"
+      volumes:
+        - name: tmp
+          emptyDir: {}

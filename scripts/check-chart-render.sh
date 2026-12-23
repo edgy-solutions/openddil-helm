@@ -824,7 +824,7 @@ done
 #   1. the set of non-hq <rel>-redpanda-<id> StatefulSets equals the set of
 #      <rel>-topic-init-<id> Jobs -- same cardinality AND same ids, not just
 #      the same count (a swapped id would pass a count-only check);
-#   2. each such Job's `rpk ... -X brokers=` target names ITS OWN tier's
+#   2. each such Job's `BROKERS=` target names ITS OWN tier's
 #      broker Service, not another tier's or the hub's;
 #   3. the topic spec set (the quoted "name|args" strings fed to the create
 #      loop) is IDENTICAL across every per-broker Job, and that common set
@@ -890,8 +890,8 @@ def specs_of(d):
 
 for tid, d in job_by_id.items():
     text = script_text(d)
-    if f"brokers=t-redpanda-{tid}" not in text:
-        bad.append(f"FAIL: Job/t-topic-init-{tid} rpk broker does not target its own tier (t-redpanda-{tid})")
+    if f"BROKERS=t-redpanda-{tid}" not in text:
+        bad.append(f"FAIL: Job/t-topic-init-{tid} broker does not target its own tier (t-redpanda-{tid})")
 
 tier_spec_sets = {tid: specs_of(d) for tid, d in job_by_id.items()}
 distinct = set(frozenset(s) for s in tier_spec_sets.values())
@@ -2830,6 +2830,97 @@ if fail:
 print(f"  ok   : {len(decl)} region fan-in topic(s), each in its own broker Job and no other")
 ' || fail=1
 rm -f "$G29_VALUES"
+
+# --- guard 30: broker readiness probes, the hq admin port, no rpk ----------
+# The broker readiness probes are httpGet on the Admin API's /v1/status/ready,
+# not an exec into the broker image. The hq broker's args set no admin address,
+# so its Admin API listens on Redpanda's default 9644, not on the container
+# port named `admin`; the probe port and the hq Service's `admin` targetPort
+# are both the one template variable $hqAdminListenPort. This fails when
+#  (a) the hq readiness probe port differs from the hq Service's `admin`
+#      targetPort, or
+#  (b) the hq args carry an admin listen address while the probe port is still
+#      the default 9644 (the variable was not moved with the address).
+# It also asserts, over the default render: no container command, args or image
+# names rpk (bar the auto-create-off hook, which runs rpk on purpose); every container named kafka-admin mounts the `tmp` volume that the
+# pod declares; both broker readiness probes (edge and hq) are httpGet on
+# /v1/status/ready.
+echo
+echo "guard 30: broker readiness probes, the hq admin port, no rpk, kafka-admin has tmp"
+render | "$PY" -c '
+import sys, re, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+fail = False
+def bad(msg):
+    global fail
+    print("  FAIL: " + msg)
+    fail = True
+
+def pods(node, owner):
+    # every pod spec in a document: one with a `containers` list
+    if isinstance(node, dict):
+        if isinstance(node.get("containers"), list):
+            yield owner, node
+        for v in node.values():
+            yield from pods(v, owner)
+    elif isinstance(node, list):
+        for v in node:
+            yield from pods(v, owner)
+
+hq = hq_svc = None
+edge_probes = []
+nadmin = 0
+for d in docs:
+    name = (d.get("metadata") or {}).get("name", "")
+    if d.get("kind") == "StatefulSet" and name.endswith("-redpanda-hq"):
+        hq = d["spec"]["template"]["spec"]["containers"][0]
+    elif d.get("kind") == "StatefulSet" and "-redpanda-edge" in name:
+        edge_probes.append((name, d["spec"]["template"]["spec"]["containers"][0].get("readinessProbe")))
+    elif d.get("kind") == "Service" and name.endswith("-redpanda-hq"):
+        hq_svc = d
+    for owner, spec in pods(d, name):
+        vols = {v.get("name") for v in spec.get("volumes") or []}
+        for c in spec["containers"] + (spec.get("initContainers") or []):
+            words = " ".join([str(x) for x in (c.get("command") or []) + (c.get("args") or [])] + [str(c.get("image", ""))])
+            # The auto-create-off hook runs `rpk cluster config set` on the
+            # broker image on purpose (kafkactl cannot set cluster config), so
+            # it is the one object allowed to name rpk.
+            if name.endswith("-redpanda-auto-create-off"):
+                pass
+            elif re.search(r"(?<![A-Za-z0-9_-])rpk(?![A-Za-z0-9_-])", words) or "rpk" in str(c.get("image", "")):
+                cname = c.get("name")
+                bad(f"{owner}: container {cname} command, args or image names rpk")
+            if c.get("name") == "kafka-admin":
+                nadmin += 1
+                if "tmp" not in {m.get("name") for m in c.get("volumeMounts") or []}:
+                    bad(f"{owner}: kafka-admin does not mount the tmp volume")
+                if "tmp" not in vols:
+                    bad(f"{owner}: kafka-admin mounts tmp but the pod declares no tmp volume")
+if hq is None or hq_svc is None or not edge_probes:
+    print("  FAIL: render has no hq broker, hq Service or edge broker -- this guard proved nothing")
+    sys.exit(1)
+if nadmin == 0:
+    bad("no kafka-admin container in the default render -- the tmp check proved nothing")
+
+for who, probe in [("hq", hq.get("readinessProbe"))] + edge_probes:
+    g = (probe or {}).get("httpGet") or {}
+    if g.get("path") != "/v1/status/ready":
+        bad(f"{who} broker readiness probe is not httpGet /v1/status/ready: {probe}")
+
+probe = (hq.get("readinessProbe") or {}).get("httpGet") or {}
+pport = probe.get("port")
+tgt = [p.get("targetPort") for p in hq_svc["spec"]["ports"] if p.get("name") == "admin"]
+if len(tgt) != 1:
+    bad(f"hq Service has {len(tgt)} admin ports (want 1)")
+elif probe.get("port") != tgt[0]:
+    bad(f"hq readiness probe port {pport} differs from the hq Service admin targetPort {tgt[0]}")
+args = [str(a) for a in hq.get("args") or []]
+if any("admin" in a.lower() for a in args) and probe.get("port") == 9644:
+    bad("hq args carry an admin listen address but the readiness probe port is still the default 9644")
+if fail:
+    sys.exit(1)
+print(f"  ok   : hq probe port {pport} = hq Service admin targetPort; {len(edge_probes)} edge + hq readiness probes are httpGet /v1/status/ready; {nadmin} kafka-admin container(s) mount tmp; no rpk")
+' || fail=1
 # 15: redpandaConnect.entityKinds (ADR-0049). The defaults reach every edge
 # Connect container as the env pair; a kind in both sets, or a non-0-255
 # token, fails the render naming the key.

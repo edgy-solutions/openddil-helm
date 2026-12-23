@@ -2384,12 +2384,17 @@ be the same failure mode one level up.
 Takes .broker — the host:port string passed to `-X brokers=`, and an optional
 .extra — a list of further "name|args" spec strings for this broker only (the
 region fan-in topics, see openddil.regionFanInSpecs), emitted after the fixed
-entries.
+entries. Optional .more -- true when the caller runs further topics in the same
+script: the loop then omits the failure exit and the "Topics initialized"
+line, and the caller ends with openddil.topicInitFailureExit. The script
+counts failures in $fails and exits 1 after the last topic (see
+openddil.topicInitApply).
 */ -}}
 {{- define "openddil.topicInitCreateLoop" -}}
 {{- $B := .broker }}
 echo "INFO: Initializing topics on {{ $B }}"
 drift=0
+fails=0
 # ---------------------------------------------------------
 # compression.type=lz4 ON EVERY TOPIC RESTATE SUBSCRIBES TO
 # ---------------------------------------------------------
@@ -2470,48 +2475,88 @@ for spec in \
   ; do
   topic="${spec%%|*}"
   args="${spec##*|}"
-  # Create idempotently. BUT: if the topic was already auto-
-  # created by redpanda (a producer/consumer connected before
-  # this post-install hook completed), the create no-ops with
-  # `|| true` and the intended -c configs are NEVER applied --
-  # the topic silently keeps redpanda defaults (1MB
-  # max.message.bytes, cleanup.policy=delete). That breaks
-  # large-message topics like asset-element-telemetry (per-
-  # asset element snapshots run several MB): the sim's produce
-  # fails with MessageSizeTooLargeError and NO tiles ever land.
-  # Observed on openddil-test 2026-07-31.
-  #
-  # So ALSO enforce the -c configs via alter-config, which
-  # corrects a pre-existing/auto-created topic to the intended
-  # spec. Idempotent: re-setting a config to its current value
-  # is a no-op, so this is safe to run on every install/upgrade
-  # and self-heals a topic that lost the create race. -p/-r are
-  # stripped (partition/replica counts aren't config-altered
-  # here); each `-c k=v` becomes `--set k=v`.
-  rpk -X brokers={{ $B }} topic create $topic $args || true
-  setargs=$(printf ' %s' "$args" | sed -E 's/ -p [0-9]+//; s/ -r [0-9]+//; s/ -c / --set /g')
-  if [ -n "$setargs" ]; then
-    rpk -X brokers={{ $B }} topic alter-config $topic $setargs || true
-  fi
-  {{- include "openddil.topicInitDriftCheck" (dict "broker" $B) | nindent 2 }}
+  {{- include "openddil.topicInitApply" (dict "broker" $B) | nindent 2 }}
 done
 {{- include "openddil.topicInitDriftSummary" (dict "broker" $B) | nindent 0 }}
+{{- if not .more }}
+{{- include "openddil.topicInitFailureExit" (dict "broker" $B) | nindent 0 }}
 echo "INFO: Topics initialized on {{ $B }}"
+{{- end }}
+{{- end -}}
+
+{{/*
+openddil.topicInitApply -- the body of one topic-init loop iteration, shared by
+the hub, tier and HQ-only loops. Takes .broker -- the host:port string (or shell
+variable) used for `BROKERS=`. Expects $topic and $args in the shell, and the
+counters $fails and $drift set before the loop.
+ 1. Create the topic and keep kafkactl's output. `create topic` exits non-zero
+    when the topic already exists, so a failed create is accepted when
+    `describe topic` exits 0 afterwards (it exits 1 for a missing topic and
+    for an unreachable broker). Otherwise it prints TOPIC_INIT_FAILED
+    step=create with kafkactl's output and counts one failure.
+ 2. Enforce the -c configs with `alter topic`, so a topic that redpanda
+    auto-created before this hook ran, or that exists at other settings, ends
+    up at the spec. Re-setting a config to its current value is a no-op, so
+    it is safe on every install and upgrade; alter is incremental. -p and -r
+    are stripped (partition and replica counts are not altered). A failed
+    alter, such as an unknown config key, prints TOPIC_INIT_FAILED step=alter
+    with kafkactl's output and counts one failure. It is skipped for a topic
+    whose create already failed.
+ 3. The partition drift check (a report, never a failure).
+The loop visits every topic; openddil.topicInitFailureExit then fails the Job
+when any step failed.
+*/ -}}
+{{- define "openddil.topicInitApply" -}}
+create_failed=0
+if ! out=$(BROKERS={{ .broker }} kafkactl create topic $topic $args 2>&1); then
+  if ! BROKERS={{ .broker }} kafkactl describe topic $topic >/dev/null 2>&1; then
+    echo "TOPIC_INIT_FAILED topic=$topic step=create broker={{ .broker }}"
+    create_failed=1
+    fails=$((fails + 1))
+  fi
+fi
+printf '%s\n' "$out"
+setargs=$(printf ' %s' "$args" | sed -E 's/ -p [0-9]+//; s/ -r [0-9]+//')
+if [ -n "$setargs" ] && [ "$create_failed" -eq 0 ]; then
+  if ! out=$(BROKERS={{ .broker }} kafkactl alter topic $topic $setargs 2>&1); then
+    echo "TOPIC_INIT_FAILED topic=$topic step=alter broker={{ .broker }}"
+    printf '%s\n' "$out"
+    fails=$((fails + 1))
+  fi
+fi
+{{ include "openddil.topicInitDriftCheck" (dict "broker" .broker) }}
+{{- end -}}
+
+{{/*
+openddil.topicInitFailureExit -- after the loop and the drift summary, fails the
+Job when any topic step counted a failure in $fails. Takes .broker.
+*/ -}}
+{{- define "openddil.topicInitFailureExit" -}}
+if [ "$fails" -gt 0 ]; then
+  echo "TOPIC_INIT_FAILURES $fails broker={{ .broker }}"
+  exit 1
+fi
 {{- end -}}
 
 {{/*
 openddil.topicInitDriftCheck / openddil.topicInitDriftSummary -- partition
-drift is LOGGED here, never fixed and never fatal. `topic create` leaves an
+drift is LOGGED here, never fixed and never fatal. A failed topic listing is
+not drift: it prints TOPIC_INIT_FAILED step=list and counts one failure. `topic create` leaves an
 existing topic's partition count alone, so a spec that later said -p 8 over a
 topic created at 1 stays at 1 forever; raising it on a compacted keyed topic
 restarts offsets and needs a cold reset. The hook's log is deleted when the
 hook succeeds, so scripts/check-topic-partitions.sh is the durable report.
 Every command is safe under `set -e` when it matches nothing.
-Takes .broker -- the host:port string (or shell variable) used for `-X brokers=`.
+Takes .broker -- the host:port string (or shell variable) used for `BROKERS=`.
 */ -}}
 {{- define "openddil.topicInitDriftCheck" -}}
 want=$(printf '%s' "$args" | sed -n -E 's/.*-p ([0-9]+).*/\1/p')
-livelist=$(rpk -X brokers={{ .broker }} topic list 2>/dev/null) || livelist=""
+if ! livelist=$(BROKERS={{ .broker }} kafkactl get topics 2>&1); then
+  echo "TOPIC_INIT_FAILED topic=$topic step=list broker={{ .broker }}"
+  printf '%s\n' "$livelist"
+  fails=$((fails + 1))
+  livelist=""
+fi
 if [ -n "$want" ] && [ -n "$livelist" ]; then
   have=$(printf '%s\n' "$livelist" | awk -v t="$topic" '$1 == t { print $2; exit }')
   if [ "$have" != "$want" ]; then
@@ -2842,7 +2887,7 @@ hook probes are not the same set.
 {{- $i := (get $v $k).image -}}
 {{- $o = append $o (include "openddil.image" (dict "name" $i.name "tag" $i.tag "digest" $i.digest "root" $root)) -}}
 {{- end -}}
-{{- range $i := (list $v.redpandaEdge.image $v.redpandaHq.image $v.postgresHq.image $v.electric.image $v.restate.image $v.utilities.atlas $v.utilities.alpine $v.utilities.curl) -}}
+{{- range $i := (list $v.redpandaEdge.image $v.redpandaHq.image $v.kafkaTool.image $v.postgresHq.image $v.electric.image $v.restate.image $v.utilities.atlas $v.utilities.alpine $v.utilities.curl) -}}
 {{- $o = append $o (include "openddil.thirdPartyImage" $i) -}}
 {{- end -}}
 {{- if $v.edges -}}
