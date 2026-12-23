@@ -2055,7 +2055,9 @@ picture:
 # An edge id is a tier id: tiers.<edge>.policySet: false takes the set from that
 # edge's PEP and from that edge's ingest stamp together, so records ingested
 # there are stamped without it. Every switch is true or false: a string such
-# as "false", or a number, is refused at render and named.
+# as "false", or a number, is refused at render and named. In a values file
+# a bare yes or on is read as true and a bare no or off as false; given by
+# --set the same words are strings, and are refused.
 labelPolicy:
   policySet:
     index: ""            # the index's file name in `files`; "" = no set: nothing mounted, no env
