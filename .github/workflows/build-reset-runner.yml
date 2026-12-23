@@ -70,6 +70,14 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      - name: Check SBOM for reset-runner is valid CycloneDX
+        run: |
+          f=sbom-reset-runner.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
+
       - name: Upload SBOM for reset-runner
         uses: actions/upload-artifact@v4
         with:

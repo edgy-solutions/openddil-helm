@@ -222,6 +222,20 @@ jobs:
           fi
           echo "tags=$T" >> "$GITHUB_OUTPUT"
 
+      # Whether this run pushes an image, worked out once: the existence
+      # check, the build and the pin below all read it. A pull request from a
+      # fork does not push.
+      - name: Decide whether this run pushes an image
+        id: pushed
+        env:
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ "$FORK_PR" = "true" ]; then
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # A sha-<id> names five commits, and builds are not byte-reproducible:
       # a second build at the same commits would put a new digest under the
       # same tag and move :latest with it. If the tag exists, the build is
@@ -230,7 +244,7 @@ jobs:
       # "absent" and the build runs, as it did before this check existed.
       - name: Skip if this build already exists
         id: exists
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.pushed.outputs.pushed == 'true'
         env:
           ID: ${{ steps.src.outputs.id }}
           EXTRA: ${{ inputs.tag }}
@@ -260,8 +274,8 @@ jobs:
           # openddil-stack/schema, etc.) resolve relative to this context.
           context: .
           file: openddil-helm/bundle/Dockerfile
-          push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          load: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          push: ${{ steps.pushed.outputs.pushed }}
+          load: ${{ steps.pushed.outputs.pushed != 'true' }}
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.src.outputs.labels }}
           # No build-args — the bundle image has none.
@@ -270,7 +284,7 @@ jobs:
       # pushed image itself rather than from the build context. Files are
       # named by git blob hash, so any one can be held against a repo tree.
       - name: Pin and compare
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.pushed.outputs.pushed == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest || steps.exists.outputs.digest }}
           COMPARE_TO: ${{ inputs.compare_to }}
@@ -351,6 +365,14 @@ jobs:
           output-file: sbom-runtime-bundle.cdx.json
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Check SBOM for runtime-bundle is valid CycloneDX
+        run: |
+          f=sbom-runtime-bundle.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
 
       - name: Upload SBOM for runtime-bundle
         uses: actions/upload-artifact@v4
@@ -498,6 +520,15 @@ jobs:
           output-file: sbom-dis-sim.cdx.json
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Check SBOM for dis-sim is valid CycloneDX
+        if: steps.src.outputs.skip != 'true'
+        run: |
+          f=sbom-dis-sim.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
 
       - name: Upload SBOM for dis-sim
         if: steps.src.outputs.skip != 'true'
