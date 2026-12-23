@@ -308,6 +308,10 @@ refuses "topic spec with -p 0" 'topic spec "plain-topic|-p 0 -r 1" of broker hq 
 EOMSG='broker.kafka.entityOperator.topicOperator must be a mapping: the chart'"'"'s topics are KafkaTopic objects, which need the topic operator. To clear its resources, set broker.kafka.entityOperator.topicOperator.resources to null.'
 refuses "entityOperator=null" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator=null
 refuses "topicOperator=null" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator.topicOperator=null
+refuses "entityOperator a string" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator=none
+refuses "entityOperator a list" "$EOMSG" --set broker.kind=kafka --set-json 'broker.kafka.entityOperator=["topicOperator"]'
+refuses "topicOperator a string" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator.topicOperator=none
+refuses "topicOperator a list" "$EOMSG" --set broker.kind=kafka --set-json 'broker.kafka.entityOperator.topicOperator=["resources"]'
 if helm template t "$CHART" --set releasability.enabled=true --set-json 'egress.hubTopics=["plain-topic"]' >/dev/null 2>&1; then
   echo "PASS G redpanda render of a topic spec with no partition count still succeeds"
 else

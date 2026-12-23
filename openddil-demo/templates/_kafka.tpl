@@ -119,6 +119,8 @@ spec:
     {{- /* Cleared resources still leave the topic operator on: an empty
            `topicOperator:` key would read as "no topic operator". */}}
     {{- $eo := $k.entityOperator | default dict }}
+    {{- /* A string or a list has no topicOperator key to read: treat it as empty, so the refusal below names the key. */}}
+    {{- if not (kindIs "map" $eo) }}{{ $eo = dict }}{{ end }}
     {{- if ne (kindOf $eo.topicOperator) "map" }}
     {{- fail "broker.kafka.entityOperator.topicOperator must be a mapping: the chart's topics are KafkaTopic objects, which need the topic operator. To clear its resources, set broker.kafka.entityOperator.topicOperator.resources to null." }}
     {{- end }}
