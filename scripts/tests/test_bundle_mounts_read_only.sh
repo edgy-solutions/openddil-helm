@@ -12,8 +12,11 @@
 # written to disk -- the only files are the values set, which holds no render):
 #   1. default values.
 #   2. every component the defaults leave off: tiers, the hub read path
-#      (topaz, pep, policy-sync), exercise control and its stub adapter, and
-#      the failure-episodes backfill Job.
+#      (topaz, pep, policy-sync), exercise control and its stub adapter, the
+#      failure-episodes backfill Job, and the CM intakes (cmReports).
+#   3. the hub read path without tiers, with the CM reports on: the only way
+#      the hub's own declaration-intake and topaz-hq render (with tiers on,
+#      every edge is tier-managed, so the hub intake has no edge to serve).
 #
 # For every Deployment, StatefulSet, DaemonSet, Job and CronJob, every
 # bundle-shared mount of every main container must be readOnly: true unless it
@@ -64,6 +67,16 @@ exerciseControl:
 cmService:
   failureEpisodesBackfill:
     enabled: true
+cmReports:
+  enabled: true
+YAML
+
+# Values for case 3. Holds no secret and no render.
+cat > "$TMP/hub-read-path.yaml" <<'YAML'
+releasability:
+  enabled: true
+cmReports:
+  enabled: true
 YAML
 
 READER='
@@ -131,6 +144,7 @@ $(printf '%s\n' "$out" | sed -n 's/^USED //p')"
 
 run_case "1 default"
 run_case "2 all components on" -f "$TMP/all-on.yaml"
+run_case "3 hub read path, no tiers" -f "$TMP/hub-read-path.yaml"
 
 i=0
 while [ "$i" -lt "${ALLOWN:-0}" ]; do
