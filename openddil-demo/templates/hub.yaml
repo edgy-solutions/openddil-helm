@@ -381,6 +381,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/restate_hub.py
               subPath: restate_hub.py
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
