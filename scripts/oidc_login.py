@@ -94,6 +94,8 @@ def _origin(url: str) -> str:
     """scheme://host[:port] only: no user info, path or query."""
     host, port = _hostport(url)
     scheme = urllib.parse.urlsplit(url).scheme
+    if ":" in host:  # IPv6: brackets keep a following port unambiguous
+        host = f"[{host}]"
     return f"{scheme}://{host}" + (f":{port}" if port else "")
 
 

@@ -331,10 +331,9 @@ class NoAddressDetail(unittest.TestCase):
     def test_step1_unreachable_base_with_path_and_query(self):
         base = BASE + "/cb/base?code=MARKER-b"
         o = FakeOpener({base + "/auth/login": urllib.error.URLError("refused")})
-        try:
+        with self.assertRaises(SystemExit, msg="login() did not exit") as cm:
             oidc_login.login(base, "u", "pw", opener=o)
-        except SystemExit as e:
-            out = str(e.code)
+        out = str(cm.exception.code)
         self.assertEqual(out, f"step 1 /auth/login: cannot reach {BASE}: refused")
         self.assert_origin_only(out, BASE)
 
@@ -579,6 +578,82 @@ class CommandLine(unittest.TestCase):
                 oidc_login.main()
             self.assertEqual(cm.exception.code, oidc_login.__doc__, argv)
             lg.assert_not_called()
+
+
+class UserInfoAndIPv6(unittest.TestCase):
+    LINK = '<a id="social-parent" href="/b">P</a>'
+    UI = "https://user:secretpw@tier.example/p/q?x=1"
+    UI_ORIGIN = "https://tier.example"
+
+    def assert_no_userinfo(self, out):
+        self.assertNotIn("secretpw", out)
+        self.assertNotIn("user:", out)
+        self.assertNotIn("user@", out)
+        self.assertNotIn("@", out)
+
+    def test_userinfo_step1b_http_error(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": urllib.error.HTTPError(
+                            self.UI, 502, "err", {}, io.BytesIO(b""))})
+        out = run(o, broker="parent")
+        self.assertEqual(out, f"step 1b: HTTP 502 at {self.UI_ORIGIN}")
+        self.assert_no_userinfo(out)
+
+    def test_userinfo_step2_http_error(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: urllib.error.HTTPError(
+                            self.UI, 500, "err", {}, io.BytesIO(b""))})
+        out = run(o)
+        self.assertEqual(
+            out, f"step 2 credentials/callback: HTTP 500 at {self.UI_ORIGIN}")
+        self.assert_no_userinfo(out)
+
+    def test_userinfo_no_cookie_landed_at(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: (self.UI, "<p>hi</p>")})
+        out = run(o)
+        self.assertEqual(out, f"step 2: no {oidc_login.COOKIE} cookie; "
+                              f"landed at {self.UI_ORIGIN}")
+        self.assert_no_userinfo(out)
+
+    def test_origin_userinfo_and_ipv6(self):
+        self.assertEqual(oidc_login._origin(self.UI), self.UI_ORIGIN)
+        self.assertEqual(oidc_login._origin("https://[::1]:8443/x?y=1"),
+                         "https://[::1]:8443")
+        self.assertEqual(oidc_login._origin("https://[::1]/x"),
+                         "https://[::1]")
+        self.assertEqual(oidc_login._origin("http://u:p@[2001:DB8::1]:80/x"),
+                         "http://[2001:db8::1]:80")
+        self.assertEqual(oidc_login._origin("http://Host.Example:81/x"),
+                         "http://host.example:81")
+
+    def test_ipv6_in_error_line(self):
+        url = "https://[::1]:8443/cb?code=MARKER"
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: urllib.error.HTTPError(
+                            url, 500, "err", {}, io.BytesIO(b""))})
+        self.assertEqual(
+            run(o), "step 2 credentials/callback: HTTP 500 at https://[::1]:8443")
+
+    def test_hostport_stays_unbracketed(self):
+        self.assertEqual(oidc_login._hostport("https://[::1]:8443/x"),
+                         ("::1", 8443))
+        self.assertEqual(oidc_login._hostport("https://[::1]/x"), ("::1", None))
+
+    def test_ipv6_expected_host_still_matches_form_action(self):
+        # The comparison uses the unbracketed host on both sides.
+        action = "https://[::1]:8443/realms/p/login-actions/authenticate?s=2"
+        page = (PARENT_FORM, form(action))
+        for exp in ("[::1]", "[::1]:8443", "https://[::1]:8443"):
+            o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                            BASE + "/b": page, action: ""}, cookie_on_post=action)
+            self.assertEqual(run(o, broker="parent", expect_parent_host=exp),
+                             "SESSVAL", exp)
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": page})
+        out = run(o, broker="parent", expect_parent_host="[::2]")
+        self.assertIn("nothing was posted", out)
+        self.assertEqual(len(o.calls), 2)
 
 
 if __name__ == "__main__":
