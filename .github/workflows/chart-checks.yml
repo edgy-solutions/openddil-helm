@@ -177,9 +177,10 @@ jobs:
           PRODUCES_REPOS_ROOT: ${{ github.workspace }}/produces-repos
         run: ./scripts/check-chart-render.sh
 
-      # The guard's temp folder: one folder for the whole run, removed however the run ends. This runs the
-      # guard's own first lines with a stand-in body, not the guard, so it needs no render tool and shows
-      # nothing about any guard's verdict.
+      # The guard's temp folder: one folder for the whole run, removed however the run ends, and the Secret
+      # filter and end check that go with it. This runs the guard's own first lines with a stand-in body, not
+      # the guard, so it shows nothing about any guard's verdict. One case renders the chart once, piped, to
+      # check the filter against every Secret the chart can emit: it needs helm and PyYAML, set up above.
       - name: Render guard temp folder test
         run: bash scripts/tests/test_render_guard_temp_folder.sh
 
@@ -205,25 +206,33 @@ jobs:
             || { cat "$t/guard-two-traps.log"; echo "RED CHECK FAILED: failed, but without the H line"; exit 1; }
           echo "red-check green: FAIL A and FAIL H (no trap); FAIL H (two traps)"
 
-      # Three plants on the Secret filter, each of which must exit non-zero AND print its line:
-      # (1) one written render without drop_secrets: K; (2) the end check that finds nothing: L;
-      # (3) a filter that keeps every document: M.
+      # Eight plants on the Secret filter and its end check, each of which must exit non-zero AND print its
+      # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
+      # (3) the end check that finds nothing: L; (4) the end check with the line matcher only, no YAML
+      # reader: L; (5) gone that removes without reading: O; (6) a filter that keeps every document: M;
+      # (7) the filter's top-level kind line narrowed to its old form: M; (8) no count of dropped Secrets: N.
       - name: Render guard Secret filter red-check
         run: |
           t="${RUNNER_TEMP:-/tmp}"
-          sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' scripts/check-chart-render.sh > "$t/guard-raw-write.sh"
-          sed 's/^  left=\$(secret_files "\$1")$/  left=/' scripts/check-chart-render.sh > "$t/guard-no-sweep.sh"
-          sed 's/^drop_secrets() { awk -v mode=drop "\$_SECRET_DOC_AWK"; }$/drop_secrets() { cat; }/' scripts/check-chart-render.sh > "$t/guard-keep-all.sh"
-          for p in raw-write:K no-sweep:L keep-all:M; do
+          g=scripts/check-chart-render.sh
+          sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' "$g" > "$t/guard-raw-write.sh"
+          sed '0,/^gone "\$G15_VALUES"$/s//rm -f "$G15_VALUES"/' "$g" > "$t/guard-rm-not-gone.sh"
+          sed 's/^  left=\$(secret_left_run "\$1")$/  left=/' "$g" > "$t/guard-no-sweep.sh"
+          sed 's/ | "\$_SECRET_PY" -I -c "\$_SECRET_DOC_PY" "\$RUN_TMP" 2>\/dev\/null / | cat >\/dev\/null /' "$g" > "$t/guard-matcher-only.sh"
+          sed 's/^  secret_left "\$@" >> "\$RUN_TMP\/.secret-left"$/  :/' "$g" > "$t/guard-gone-unread.sh"
+          sed 's/^drop_secrets() { awk -v mode=drop -v cf="\$RUN_TMP\/.secret-drops" "\$_SECRET_DOC_AWK"; }$/drop_secrets() { cat; }/' "$g" > "$t/guard-keep-all.sh"
+          sed 's/^\/\^\["\\047\]?kind\["\\047\]?.*{ sec = 1 }$/\/^kind:[ \\t]*["\\047]?Secret["\\047]?[ \\t]*(#.*)?\\r?$\/ { sec = 1 }/' "$g" > "$t/guard-narrow.sh"
+          sed 's/; if (cf != "") print dropped + 0 >> cf }'"'"'$/ }'"'"'/' "$g" > "$t/guard-no-count.sh"
+          for p in raw-write:K rm-not-gone:K no-sweep:L matcher-only:L gone-unread:O keep-all:M narrow:M no-count:N; do
             n=${p%%:*}; c=${p#*:}
-            cmp -s scripts/check-chart-render.sh "$t/guard-$n.sh" \
+            cmp -s "$g" "$t/guard-$n.sh" \
               && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
             if GUARD="$t/guard-$n.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$n.log" 2>&1; then
               cat "$t/guard-$n.log"; echo "RED CHECK FAILED: the plant passed ($n)"; exit 1; fi
             grep -qF -- "FAIL $c " "$t/guard-$n.log" \
               || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but without the $c line ($n)"; exit 1; }
           done
-          echo "red-check green: FAIL K (raw write); FAIL L (no sweep); FAIL M (filter keeps all)"
+          echo "red-check green: eight plants, each failing its case (K K L L O M M N)"
 
       # A check nobody has watched fail is a check nobody has tested. Three plants, each of which must exit
       # non-zero AND print the name it should: (1) the chart before 0.1.135 (the aggregator's changelog and
