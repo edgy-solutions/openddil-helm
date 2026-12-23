@@ -389,6 +389,7 @@ spec:
           volumeMounts:
             - name: bundle-shared
               mountPath: /bundle
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
