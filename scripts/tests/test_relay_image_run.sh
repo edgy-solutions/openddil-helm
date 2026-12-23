@@ -72,6 +72,8 @@ chmod 755 "$T"
 
 if ! docker image inspect "$IMG" >/dev/null 2>&1; then
   [ "${RELAY_IMAGE_NO_PULL:-0}" = 1 ] && skip "the image is not local and RELAY_IMAGE_NO_PULL=1"
+  # A missing `timeout` program is its own message, not a failed pull.
+  command -v timeout >/dev/null 2>&1 || skip "no timeout program, so the image pull cannot be bounded"
   timeout "${RELAY_IMAGE_PULL_TIMEOUT:-300}" docker pull -q "$IMG" >/dev/null 2>"$T/pull.err"; prc=$?
   [ "$prc" -eq 124 ] && skip "the image pull did not finish in ${RELAY_IMAGE_PULL_TIMEOUT:-300} s"
   [ "$prc" -eq 0 ] || skip "the image could not be pulled: $(head -c 200 "$T/pull.err" | tr '\n' ' ')"

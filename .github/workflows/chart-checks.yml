@@ -514,6 +514,12 @@ jobs:
   # not a flag of the image, and the two metric names the stall probe reads
   # are served. The job pulls the image by digest and starts it with no
   # network. A skip fails here, so a green job means the image ran.
+  #
+  # Where this job's two action commits came from: each was read from the
+  # action's own repository by listing its tags with `git ls-remote`, checkout
+  # on 22 and 23 December 2026 and setup-python on 23 December 2026. Each has
+  # that one source; neither was compared with a second one. The version
+  # beside each commit is the tag that pointed at it on that day.
   relay-image-run:
     runs-on: ubuntu-latest
     permissions:
