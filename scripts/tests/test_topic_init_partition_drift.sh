@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ===========================================================================
 # test_topic_init_partition_drift.sh -- offline proof that topic-init LOGS a
-# partition-count mismatch and never fails on it.
+# partition-count mismatch and never fails on it. A failed listing does fail.
 #
 # Renders the chart, takes one tier topic-init script and the hub one (the hub
 # render carries the HQ-only egress loop too), and runs each under `sh` with a
@@ -14,7 +14,9 @@
 #      "4 topic(s)" summary, and exit 0.
 #   B. no drift: every spec topic at its spec count. Expect no drift line,
 #      "0 topic(s)", exit 0.
-#   C. `get topics` failing after the wait loop: no drift line, exit 0.
+#   C. `get topics` failing after the wait loop: no drift line, and exit 1
+#      (a failed listing is a topic-init failure, not drift; the failure
+#      cases themselves are in test_topic_init_failures.sh).
 # ===========================================================================
 set -u
 
@@ -102,8 +104,8 @@ make_table() {
   } > "$TMP/table.txt"
 }
 
-run_case() { # which mode expect_drift_lines
-  local which="$1" mode="$2" want="$3" out rc n
+run_case() { # which mode expect_drift_lines expect_exit
+  local which="$1" mode="$2" want="$3" wantrc="${4:-0}" out rc n
   RUNS=$((RUNS + 1))
   make_table "$which" "$mode"
   rm -f "$TMP/count"
@@ -112,14 +114,14 @@ run_case() { # which mode expect_drift_lines
   n=$(printf '%s\n' "$out" | grep -c '^TOPIC_INIT_PARTITION_DRIFT ')
   echo "--- $which/$mode: exit=$rc drift_lines=$n"
   printf '%s\n' "$out" | grep -E '^TOPIC_INIT_PARTITION_DRIFT |^INFO: partition drift' | sed 's/^/    /'
-  if [ "$rc" -ne 0 ]; then echo "FAIL: $which/$mode exited $rc"; FAIL=1; fi
+  if [ "$rc" -ne "$wantrc" ]; then echo "FAIL: $which/$mode exited $rc, expected $wantrc"; FAIL=1; fi
   if [ "$n" -ne "$want" ]; then echo "FAIL: $which/$mode expected $want drift lines, got $n"; FAIL=1; fi
 }
 
 for w in tier hub; do
   run_case "$w" drift 4
   run_case "$w" clean 0
-  run_case "$w" listfail 0
+  run_case "$w" listfail 0 1
 done
 
 # Vacuity floor: a harness that ran no case proves nothing.

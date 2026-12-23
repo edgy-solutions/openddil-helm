@@ -23,6 +23,7 @@ on:
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
+      - "scripts/tests/test_topic_init_failures.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
@@ -54,6 +55,7 @@ on:
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
+      - "scripts/tests/test_topic_init_failures.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
@@ -243,6 +245,12 @@ jobs:
       # is piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
       - name: Failure-episodes wiring render test
         run: bash scripts/tests/test_failure_episodes_wiring_render.sh
+
+      # The hub topic-init script, run against a stub kafkactl: a failed create, alter or listing exits 1 with
+      # TOPIC_INIT_FAILED markers, and every topic is still visited. Only that one script is written to disk.
+      # Exit 2 (no python with PyYAML) fails the step too.
+      - name: Topic-init failures test
+        run: bash scripts/tests/test_topic_init_failures.sh
 
       # The one-shot failure-episodes backfill Jobs: one per AssetCM, hook shape, broker and admin URL equal to
       # the matching cm Deployment and bootstrap Job, optional --file ConfigMap. The renders are piped, never saved.
