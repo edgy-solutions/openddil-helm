@@ -3,11 +3,11 @@
 session cookie.
 
     python oidc_login.py http://<ingress host> operator.atlantia [password]
-    python oidc_login.py [--broker <alias> [--expect-parent-host <host[:port]>]]
+    python oidc_login.py [--broker <alias> [--expect-parent-host <[scheme://]host[:port]>]]
                          http://<ingress host> <user> [password]
 
 (--broker=<alias> and --expect-parent-host=<host> also work. Any other option
-starting with -- is refused.)
+starting with -- is refused, and so is a value that starts with --.)
 
 With --broker, follows the sign-in page's "sign in through the parent tier"
 link (the anchor with id `social-<alias>`) to the parent's own sign-in form and
@@ -18,9 +18,12 @@ parent's answer) when it can.
 
 WHERE THE PASSWORD GOES. With --broker, the user name and password are posted to
 whatever host the tier's sign-in page links to; the script does not otherwise
-check that host. --expect-parent-host <host[:port]> (only with --broker) makes
-the script compare that host with the one the parent's form posts to, and post
-nothing on a mismatch. Over http:// the password crosses the network in clear.
+check that host. --expect-parent-host <[scheme://]host[:port]> (only with
+--broker) makes the script compare it with the host (and the port, when given)
+the parent's form posts to, and post nothing on a mismatch. When it names a
+scheme, the form's scheme must match too; without a scheme the scheme is not
+compared (so an http form passes). A value with a path, query or user info is
+refused. Over http:// the password crosses the network in clear.
 The script prints the session cookie. It is for test realms only.
 
 Walks /auth/login -> the identity provider's login form -> /auth/callback, and
@@ -38,6 +41,7 @@ other realm: pass the password as the third argument, never commit it.
 from __future__ import annotations
 
 import html
+import http.client
 import http.cookiejar
 import re
 import sys
@@ -72,6 +76,8 @@ def _follow_broker(opener, alias: str, page_url: str, page: str):
         # cannot reach the parent, the sign-in ends here.
         raise SystemExit(f"step 1b: cannot reach the parent's sign-in page "
                          f"from {url}: {e.reason}")
+    except _READ_ERRORS as e:
+        raise SystemExit(_unread("step 1b", url, e))
 
 
 def _hostport(url: str) -> tuple[str, int | None]:
@@ -90,12 +96,42 @@ def _origin(url: str) -> str:
     return f"{scheme}://{host}" + (f":{port}" if port else "")
 
 
+_READ_ERRORS = (OSError, http.client.HTTPException)
+
+
+def _unread(step: str, url: str, e: Exception) -> str:
+    """One line for an error raised while opening or reading an answer that is
+    neither an HTTPError nor a URLError. Class name only, never the message."""
+    return (f"{step}: the answer from {_origin(url)} could not be read: "
+            f"{type(e).__name__}")
+
+
+def _parse_expected(expected: str) -> tuple[str | None, str, int | None]:
+    """(scheme or None, host, port or None) from `[scheme://]host[:port]`.
+    A path, query, user info, empty host or bad port prints the usage."""
+    try:
+        p = urllib.parse.urlsplit(expected if "://" in expected
+                                  else "//" + expected)
+        host, port = p.hostname, p.port
+        bad = (p.path or p.query or p.fragment or p.username is not None
+               or p.password is not None or "@" in p.netloc or not host)
+    except ValueError:
+        bad = True
+    if bad:
+        raise SystemExit(__doc__)
+    return (p.scheme.lower() or None), host.lower(), port
+
+
 def _check_parent_host(action: str, expected: str) -> None:
+    want_scheme, want_host, want_port = _parse_expected(expected)
     host, port = _hostport(action)
-    actual = host + (f":{port}" if port else "")
-    want = expected.lower()
-    ok = actual == want if ":" in want else host == want
+    scheme = urllib.parse.urlsplit(action).scheme.lower()
+    ok = host == want_host and (want_port is None or port == want_port) \
+        and (want_scheme is None or scheme == want_scheme)
     if not ok:
+        actual = host + (f":{port}" if port else "")
+        if want_scheme is not None:
+            actual = f"{scheme}://{actual}"
         raise SystemExit(f"step 1b: the parent's sign-in form posts to "
                          f"{actual}, not the expected {expected}; "
                          "nothing was posted")
@@ -106,8 +142,14 @@ def login(base: str, user: str, password: str, opener=None,
           expect_parent_host: str | None = None) -> str:
     """Return the session cookie value. Pass `opener` to keep the identity
     provider's cookies across calls, the way one browser does. Pass `broker`
-    (an identity-provider alias) to sign in through that brokered provider. With `expect_parent_host` (host or
-    host:port), refuse to post unless the parent's form posts there."""
+    (an identity-provider alias) to sign in through that brokered provider.
+    With `expect_parent_host` ([scheme://]host[:port]), refuse to post unless
+    the parent's form posts there."""
+    if not base.lower().startswith(("http://", "https://")):
+        raise SystemExit("step 1 /auth/login: the base address must start "
+                         "with http:// or https://")
+    if broker is not None and expect_parent_host is not None:
+        _parse_expected(expect_parent_host)
     jar = http.cookiejar.CookieJar()
     if opener is None:
         opener = urllib.request.build_opener(
@@ -126,6 +168,8 @@ def login(base: str, user: str, password: str, opener=None,
         raise SystemExit(f"step 1 /auth/login: HTTP {e.code}")
     except urllib.error.URLError as e:
         raise SystemExit(f"step 1 /auth/login: cannot reach {base}: {e.reason}")
+    except _READ_ERRORS as e:
+        raise SystemExit(_unread("step 1 /auth/login", base, e))
     if broker is not None:
         form_url, page = _follow_broker(opener, broker, form_url, page)
     m = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', page) \
@@ -152,6 +196,8 @@ def login(base: str, user: str, password: str, opener=None,
     except urllib.error.URLError as e:
         raise SystemExit("step 2 credentials/callback: cannot reach "
                          f"{_origin(action)}: {e.reason}")
+    except _READ_ERRORS as e:
+        raise SystemExit(_unread("step 2 credentials/callback", action, e))
 
     for c in jar:
         if c.name == COOKIE and c.value:
@@ -169,13 +215,14 @@ def _take_option(args: list, name: str):
     while i < len(args):
         a = args[i]
         if a == name:
-            if i + 1 >= len(args) or not args[i + 1]:
+            if i + 1 >= len(args) or not args[i + 1] \
+                    or args[i + 1].startswith("--"):
                 raise SystemExit(__doc__)
             value = args[i + 1]
             del args[i:i + 2]
         elif a.startswith(name + "="):
             value = a[len(name) + 1:]
-            if not value:
+            if not value or value.startswith("--"):
                 raise SystemExit(__doc__)
             del args[i]
         else:
@@ -189,6 +236,8 @@ def main() -> None:
     expect = _take_option(args, "--expect-parent-host")
     if expect is not None and broker is None:
         raise SystemExit(__doc__)
+    if expect is not None:
+        _parse_expected(expect)
     if any(a.startswith("--") for a in args) or len(args) < 2:
         raise SystemExit(__doc__)
     base, user = args[0], args[1]

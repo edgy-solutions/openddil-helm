@@ -6,6 +6,7 @@ here ran against a real identity provider.
 """
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import io
 import sys
@@ -49,6 +50,22 @@ class Resp:
         return False
 
 
+class ReadFails:
+    """A route value: the request opens, then read() raises `exc`."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+
+class _BrokenResp(Resp):
+    def __init__(self, url, exc):
+        super().__init__(url)
+        self._exc = exc
+
+    def read(self):
+        raise self._exc
+
+
 class FakeOpener:
     """`routes` maps a URL to a page body, an HTTPError code (int), or, for a
     POST, a callable that returns the response. Records every request."""
@@ -67,6 +84,8 @@ class FakeOpener:
             raise urllib.error.HTTPError(url, hit, "err", {}, io.BytesIO(b""))
         if isinstance(hit, Exception):
             raise hit
+        if isinstance(hit, ReadFails):
+            return _BrokenResp(url, hit.exc)
         if data is not None and self.cookie_on_post == url:
             self.jar.set_cookie(http.cookiejar.Cookie(
                 0, oidc_login.COOKIE, "SESSVAL", None, False, "tier.example",
@@ -226,6 +245,92 @@ class NetworkErrors(unittest.TestCase):
         self.check(out, "step 2 credentials/callback: cannot reach")
 
 
+class ReadErrors(unittest.TestCase):
+    def check(self, out, step, origin, name):
+        self.assertEqual(
+            out, f"{step}: the answer from {origin} could not be read: {name}")
+        self.assertNotIn("\n", out)
+        for bad in ("s=1", "s=2", "x=1", "?", "pw", "timed out"):
+            self.assertNotIn(bad, out)
+
+    def test_step1_read_timeout(self):
+        o = FakeOpener({BASE + "/auth/login": ReadFails(TimeoutError("timed out"))})
+        self.check(run(o), "step 1 /auth/login", BASE, "TimeoutError")
+
+    def test_step1b_incomplete_read(self):
+        link = '<a id="social-parent" href="/b?q=1">P</a>'
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
+                        BASE + "/b?q=1": ReadFails(
+                            http.client.IncompleteRead(b"x"))})
+        self.check(run(o, broker="parent"), "step 1b", BASE, "IncompleteRead")
+
+    def test_step2_read_timeout(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: ReadFails(TimeoutError("timed out"))})
+        self.check(run(o), "step 2 credentials/callback", BASE, "TimeoutError")
+
+
+class BaseScheme(unittest.TestCase):
+    def test_no_scheme_or_other_scheme(self):
+        for base in ("host.example/", "ftp://host.example"):
+            o = FakeOpener({})
+            with self.assertRaises(SystemExit) as cm:
+                oidc_login.login(base, "u", "pw", opener=o)
+            self.assertEqual(
+                cm.exception.code, "step 1 /auth/login: the base address "
+                "must start with http:// or https://")
+            self.assertNotIn("host.example", cm.exception.code)
+            self.assertEqual(o.calls, [], base)
+
+
+class ExpectScheme(unittest.TestCase):
+    def opener(self, post):
+        link = '<a id="social-parent" href="/b">P</a>'
+        return FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
+                           BASE + "/b": (PARENT_FORM, form(post)),
+                           post: ""}, cookie_on_post=post)
+
+    def test_https_expected_matches_https(self):
+        o = self.opener("https://idp.example/p?s=2")
+        self.assertEqual(run(o, broker="parent",
+                             expect_parent_host="https://idp.example"),
+                         "SESSVAL")
+
+    def test_https_expected_refuses_http(self):
+        o = self.opener("http://idp.example/p?s=2")
+        out = run(o, broker="parent", expect_parent_host="https://idp.example")
+        self.assertEqual(
+            out, "step 1b: the parent's sign-in form posts to "
+                 "http://idp.example, not the expected https://idp.example; "
+                 "nothing was posted")
+        self.assertTrue(all(c[1] is None for c in o.calls))
+
+    def test_no_scheme_expected_passes_http(self):
+        o = self.opener("http://idp.example/p?s=2")
+        self.assertEqual(run(o, broker="parent",
+                             expect_parent_host="idp.example"), "SESSVAL")
+
+    def test_scheme_and_port(self):
+        o = self.opener("https://idp.example:8443/p")
+        self.assertEqual(run(o, broker="parent",
+                             expect_parent_host="https://idp.example:8443"),
+                         "SESSVAL")
+        o = self.opener("https://idp.example:9443/p")
+        out = run(o, broker="parent",
+                  expect_parent_host="https://idp.example:8443")
+        self.assertIn("https://idp.example:9443, not the expected", out)
+        self.assertTrue(all(c[1] is None for c in o.calls))
+
+    def test_path_query_userinfo_refused_with_usage(self):
+        for bad in ("https://idp.example/path", "https://idp.example/",
+                    "idp.example/x", "https://idp.example?a=1",
+                    "https://u:p@idp.example"):
+            o = self.opener("https://idp.example/p")
+            self.assertEqual(run(o, broker="parent", expect_parent_host=bad),
+                             oidc_login.__doc__, bad)
+            self.assertTrue(all(c[1] is None for c in o.calls), bad)
+
+
 class ExpectParentHost(unittest.TestCase):
     def opener(self, post=PARENT_POST):
         link = '<a id="social-parent" href="/b">P</a>'
@@ -335,6 +440,19 @@ class CommandLine(unittest.TestCase):
                      ["--broker=p", "http://h", "u", "--expect-parent-host"]):
             with self.assertRaises(SystemExit):
                 self.parse(argv)
+
+    def test_option_name_as_value_is_usage(self):
+        for argv in (["--broker", "--expect-parent-host", "h", "http://h", "u"],
+                     ["--broker=--x", "http://h", "u"],
+                     ["--broker=p", "http://h", "u", "--expect-parent-host",
+                      "--broker"],
+                     ["--broker=p", "--expect-parent-host=--x", "http://h", "u"]):
+            with mock.patch.object(sys, "argv", ["oidc_login.py"] + argv), \
+                    mock.patch.object(oidc_login, "login") as lg, \
+                    self.assertRaises(SystemExit) as cm:
+                oidc_login.main()
+            self.assertEqual(cm.exception.code, oidc_login.__doc__, argv)
+            lg.assert_not_called()
 
 
 if __name__ == "__main__":
