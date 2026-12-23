@@ -22,18 +22,29 @@
 #      B looks for the topic's literal name. A rule that carried topics by
 #      prefix or by pattern (region-.* for one) would pass it; the chart has
 #      no such rule today, and one that arrives needs its own case here.
-#      B sweeps two kinds of place and no other: every Deployment env
-#      variable whose name holds TOPICS, UPLINK, BRIDGE, RELAY or MIRROR,
-#      and the data of every ConfigMap whose name holds bridge, connect,
-#      relay, uplink or mirror. A topic list in a StatefulSet's or a Job's
-#      env, or in a ConfigMap named otherwise, is not swept.
+#      B sweeps two kinds of place and no other: every env variable of a
+#      Deployment's containers and init containers whose name holds TOPICS,
+#      UPLINK, BRIDGE, RELAY or MIRROR, each container's own (two containers
+#      with one variable name are two checks), and the data of every
+#      ConfigMap whose name holds bridge, connect, relay, uplink or mirror.
+#      Only a value written in the env entry is read: a value taken from a
+#      ConfigMap or Secret key by reference is not. A topic list in a
+#      StatefulSet's or a Job's env, or in a ConfigMap named otherwise, is
+#      not swept.
 #   C. nothing declares a writer or a reader for it: no produces-topics or
 #      consumer-groups annotation names it and no tier projector config maps
 #      it. A writer or reader is declared with the image that carries it, not
 #      before; the change that brings one replaces this case.
 #
-# The render goes from helm to the checker through a pipe. It is never
-# written to a file, on any exit path.
+# The render goes from helm to the checker through a pipe. The render is
+# never written to a file, on any exit path. Three other things are: the
+# values, the checker and helm's error output go to a temp folder that the
+# trap removes on exit (a kill that cannot be caught leaves it).
+#
+# Without a render there is one FAIL line and nothing else. When helm ends
+# non-zero: "FAIL render failed", then helm's first error lines. When helm
+# ends 0 and gives no document: "FAIL the render is empty". The checker's
+# lines are held until helm's exit is known, so the cause comes first.
 #
 # Exit 0 all ok, 1 a FAIL line, 2 not run (no python with PyYAML).
 # ===========================================================================
@@ -83,8 +94,8 @@ T = "region-withheld-tally"
 SIB = "region-top-factors"
 docs = [d for d in yaml.safe_load_all(sys.stdin.buffer.read()) if d]
 if not docs:
-    print("FAIL the render is empty")
-    sys.exit(1)
+    # Said by the shell below, which knows whether helm failed or gave nothing.
+    sys.exit(3)
 fail = 0
 def ok(cond, msg):
     global fail
@@ -92,10 +103,13 @@ def ok(cond, msg):
     if not cond: fail = 1
 
 def envof(d):
-    out = {}
-    for c in d["spec"]["template"]["spec"].get("containers", []):
-        for e in c.get("env", []):
-            out[e["name"]] = e.get("value")
+    """(name, value) of every env entry of a Deployment's containers and init
+    containers. A list, not a map: one name in two containers is two entries."""
+    out = []
+    spec = d["spec"]["template"]["spec"]
+    for c in (spec.get("initContainers") or []) + (spec.get("containers") or []):
+        for e in c.get("env") or []:
+            out.append((e["name"], e.get("value")))
     return out
 
 def spec_args(text, topic):
@@ -126,7 +140,7 @@ checked, sib_seen = [], []
 for d in docs:
     n = d["metadata"]["name"]
     if d["kind"] == "Deployment":
-        for k, v in envof(d).items():
+        for k, v in envof(d):
             if re.search(r"TOPICS|UPLINK|BRIDGE|RELAY|MIRROR", k):
                 checked.append("env " + k)
                 ok(T not in str(v), "B %s of %s lacks %s" % (k, n, T))
@@ -160,9 +174,17 @@ ok(cfgs > 0 and not cfg_hits, "C none of %d projector configs maps %s %s" % (cfg
 sys.exit(fail)
 PYEOF
 
-helm template t "$CHART" -f "$TMP/values.yaml" 2> "$TMP/err" | "$PY" "$TMP/check.py"
-st=("${PIPESTATUS[@]}")
-[ "${st[0]}" -eq 0 ] || { echo "FAIL render failed:"; head -5 "$TMP/err"; exit 1; }
-rc=${st[1]}
-[ $rc -eq 0 ] && echo "PASS test_region_withheld_tally_render" || echo "FAILED test_region_withheld_tally_render"
-exit $rc
+# The checker's lines (not the render) are held in a variable, with both exit
+# statuses on a last line of their own, so that a missing render is named
+# before anything the checker said about it.
+out="$(helm template t "$CHART" -f "$TMP/values.yaml" 2> "$TMP/err" | "$PY" "$TMP/check.py"
+       echo "exits ${PIPESTATUS[0]} ${PIPESTATUS[1]}")"
+last="${out##*$'\n'}"
+case "$last" in "exits "*) ;; *) echo "FAIL the test lost its own exit line"; exit 1;; esac
+read -r _ hrc rc <<<"$last"
+if [ "$out" = "$last" ]; then lines=""; else lines="${out%$'\n'*}"; fi
+if [ "$hrc" != 0 ]; then echo "FAIL render failed (helm ended $hrc):"; head -5 "$TMP/err"; exit 1; fi
+if [ "$rc" = 3 ]; then echo "FAIL the render is empty"; exit 1; fi
+[ -z "$lines" ] || printf '%s\n' "$lines"
+[ "$rc" -eq 0 ] && echo "PASS test_region_withheld_tally_render" || echo "FAILED test_region_withheld_tally_render"
+exit "$rc"

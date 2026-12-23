@@ -347,6 +347,27 @@ jobs:
             || { cat "$scratch/red.log"; echo "RED CHECK FAILED: failed, but without the uplink config line"; exit 1; }
           echo "red-check green: FAIL B a tier uplink config lacks region-withheld-tally"
 
+      # The test's two exits without a render: a chart path that names no folder (helm fails), and a chart
+      # with no template (helm ends 0 and gives nothing). Each must exit non-zero with its own FAIL line
+      # and without the other's, so the cause of a missing render is never printed second.
+      - name: Withheld tally red-check, no render
+        run: |
+          scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+          if CHART="$scratch/no-such-chart" bash scripts/tests/test_region_withheld_tally_render.sh > "$scratch/a.log" 2>&1; then
+            cat "$scratch/a.log"; echo "RED CHECK FAILED: a chart path that names no folder passed"; exit 1; fi
+          head -n 1 "$scratch/a.log" | grep -q -- "^FAIL render failed" \
+            || { cat "$scratch/a.log"; echo "RED CHECK FAILED: failed, but the first line is not the failed render"; exit 1; }
+          if grep -q -- "render is empty" "$scratch/a.log"; then
+            cat "$scratch/a.log"; echo "RED CHECK FAILED: a failed render was also called empty"; exit 1; fi
+          echo "red-check green: FAIL render failed, alone"
+          mkdir "$scratch/empty-chart"
+          printf 'apiVersion: v2\nname: empty-chart\nversion: 0.0.1\n' > "$scratch/empty-chart/Chart.yaml"
+          if CHART="$scratch/empty-chart" bash scripts/tests/test_region_withheld_tally_render.sh > "$scratch/b.log" 2>&1; then
+            cat "$scratch/b.log"; echo "RED CHECK FAILED: a chart with no template passed"; exit 1; fi
+          [ "$(cat "$scratch/b.log")" = "FAIL the render is empty" ] \
+            || { cat "$scratch/b.log"; echo "RED CHECK FAILED: failed, but not with the empty render's line alone"; exit 1; }
+          echo "red-check green: FAIL the render is empty, alone"
+
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
       - name: Algorithms render test
