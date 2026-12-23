@@ -743,6 +743,7 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             {{- if .Values.edgeAssignment.configMap }}
             {{- include "openddil.edgeAssignmentBackendMount" . | nindent 12 }}
             {{- end }}
