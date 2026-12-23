@@ -24,6 +24,8 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_topic_init_failures.sh"
+      - "scripts/tests/test_topic_init_precheck.sh"
+      - "scripts/topic-init-precheck.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
@@ -56,6 +58,8 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_topic_init_failures.sh"
+      - "scripts/tests/test_topic_init_precheck.sh"
+      - "scripts/topic-init-precheck.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
@@ -252,6 +256,11 @@ jobs:
       # Exit 2 (no python with PyYAML) fails the step too.
       - name: Topic-init failures test
         run: bash scripts/tests/test_topic_init_failures.sh
+
+      # The read-only topic-init pre-check against a recording stub kafkactl: output lines, exit codes, and
+      # the proof that only get and describe are ever called (with a control that must trip it).
+      - name: Topic-init pre-check test
+        run: bash scripts/tests/test_topic_init_precheck.sh
 
       # The one-shot failure-episodes backfill Jobs: one per AssetCM, hook shape, broker and admin URL equal to
       # the matching cm Deployment and bootstrap Job, optional --file ConfigMap. The renders are piped, never saved.

@@ -316,6 +316,31 @@ with no redeploy:
 rpk topic alter-config asset-element-telemetry --set max.message.bytes=16777216 …
 ```
 
+#### f.3 Ask the broker beforehand which topic-init step would fail
+
+A topic-init Job that fails a create, alter or listing now stops the upgrade, so
+`scripts/topic-init-precheck.sh <broker host:port> <rendered-topic-init-script>`
+tells you beforehand what it can. Extract the Job's script from the render the
+way `scripts/tests/test_topic_init_failures.sh` does: pipe `helm template`
+through a filter that keeps only the container command of the topic-init Job,
+and never save the whole render (it holds Secrets). The script makes only read
+calls (`get topics` and `describe topic --all-configs`, through `$KAFKACTL`,
+default `kafkactl`) and changes nothing on the broker. It reports
+`PRECHECK_WOULD_FAIL` for a wanted config key the broker does not know, and
+`PRECHECK_WOULD_CHANGE` for a topic whose live value differs from the spec. It
+cannot tell whether a missing topic's create would succeed
+(`PRECHECK_NOT_CHECKED ... reason=broker_does_not_validate`: the broker's
+`--validate-only` accepts bad keys and values, so it is not used), nor whether
+a changed value would be accepted; both count as not checked. The last line is
+`PRECHECK_RESULT`. Exit codes: 0 nothing would fail and nothing is unchecked; 1
+at least one step would fail; 2 usage error or broker unreachable; 3 nothing
+would fail but something is not checked; 4 internal (a write verb was asked
+for). Partition counts are not part of it: `scripts/check-topic-partitions.sh`
+reports them. It has been run against a local broker only, and "would not fail"
+is the broker's listing at that moment, not a promise about the upgrade. Run it
+against a lab broker only on the owner's word, like any other access to that
+broker.
+
 #### g. Verify — and do not accept "pods are Running" as verification
 
 ```bash
