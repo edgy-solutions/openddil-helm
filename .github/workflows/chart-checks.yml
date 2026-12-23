@@ -16,6 +16,8 @@ on:
   push:
     branches: [ "main", "master" ]
     paths:
+      - ".github/workflows/**"
+      - "scripts/tests/test_workflow_permissions.sh"
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
       - "scripts/check-entity-assignment.sh"
@@ -47,6 +49,8 @@ on:
       - ".github/workflows/chart-checks.yml"
   pull_request:
     paths:
+      - ".github/workflows/**"
+      - "scripts/tests/test_workflow_permissions.sh"
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
       - "scripts/check-entity-assignment.sh"
@@ -77,6 +81,11 @@ on:
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
   workflow_dispatch:
+
+# This job only reads: this repository and public sibling repositories. It writes nothing to the
+# repository, to packages or to a pull request, so its token is read-only.
+permissions:
+  contents: read
 
 jobs:
   render-guards:
@@ -165,6 +174,23 @@ jobs:
           python-version: "3.11"
 
       - run: pip install pyyaml
+
+      # Every workflow declares what its token may do, and the grants equal the test's table.
+      - name: Workflow permissions
+        run: bash scripts/tests/test_workflow_permissions.sh
+
+      # A workflow with its block removed must make that test exit non-zero AND name the file.
+      - name: Workflow permissions red-check
+        run: |
+          mkdir -p /tmp/wf-red && cp .github/workflows/*.yml /tmp/wf-red/
+          sed -i '/^permissions:$/,/^$/d' /tmp/wf-red/chart-checks.yml
+          cmp -s .github/workflows/chart-checks.yml /tmp/wf-red/chart-checks.yml \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if WORKFLOWS=/tmp/wf-red bash scripts/tests/test_workflow_permissions.sh > /tmp/wf-red.log 2>&1; then
+            cat /tmp/wf-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL W1 chart-checks.yml: no permissions block" /tmp/wf-red.log \
+            || { cat /tmp/wf-red.log; echo "RED CHECK FAILED: failed, but without the named line"; exit 1; }
+          echo "red-check green: FAIL W1 chart-checks.yml: no permissions block"
 
       - name: helm lint
         run: helm lint ./openddil-demo

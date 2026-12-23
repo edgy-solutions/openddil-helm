@@ -10,6 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The called check reads this repository and the one that holds the checker. It writes nothing.
+permissions:
+  contents: read
+
 jobs:
   check:
     uses: edgy-solutions/openddil-contracts/.github/workflows/asset-id-opaque.yml@main
