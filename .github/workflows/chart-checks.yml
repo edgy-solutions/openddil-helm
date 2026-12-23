@@ -250,6 +250,8 @@ jobs:
 
       # Red-check: the edge projector's PYTHONPATH typed back to the old literal, in a copy of the chart. The
       # test must exit non-zero AND print the case it breaks. A plant that changes nothing fails the step.
+      # The sed pattern is in single quotes on purpose: it is the template's own text, braces and `$root`
+      # included, and must reach sed as written.
       - name: Projector contracts library red-check
         run: |
           rm -rf /tmp/pcl && cp -r openddil-demo /tmp/pcl
