@@ -12,6 +12,7 @@ import io
 import sys
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,24 @@ PARENT = "http://parent.example"
 PARENT_FORM = PARENT + "/realms/p/protocol/openid-connect/auth?y=2"
 PARENT_POST = PARENT + "/realms/p/login-actions/authenticate?s=2"
 CALLBACK = BASE + "/auth/callback?code=abc"
+
+
+def refused():
+    """The reason a refused connection carries: an exception, as the system
+    gives it. A cannot-reach line prints its class name."""
+    return ConnectionRefusedError(111, "Connection refused")
+
+
+def parser_refuses(url):
+    """Whether this Python's URL parser refuses the address. Brackets around
+    something that is not an IP address are refused only by newer parsers
+    (and by older ones that carry the fix), so the cases that use such a
+    value ask the parser and do not go by a version number."""
+    try:
+        urllib.parse.urlsplit(url)
+    except ValueError:
+        return True
+    return False
 
 
 def form(action):
@@ -166,10 +185,10 @@ class Brokered(unittest.TestCase):
         link = BASE + "/realms/r/broker/parent/login?c=1"
         page = form(TIER_POST) + f'<a id="social-parent" href="{link}">parent</a>'
         o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, page),
-                        link: urllib.error.URLError("connection refused")})
+                        link: urllib.error.URLError(refused())})
         out = run(o, broker="parent")
         self.assertIn("step 1b: cannot reach the parent's sign-in page", out)
-        self.assertIn("connection refused", out)
+        self.assertIn(": ConnectionRefusedError", out)
 
     def test_no_form_at_parent(self):
         link = '<a id="social-parent" href="/b">P</a>'
@@ -217,31 +236,31 @@ class NetworkErrors(unittest.TestCase):
         self.assertNotIn("\n", out)
         for bad in ("s=1", "s=2", "x=1", "?", "pw"):
             self.assertNotIn(bad, out)
-        self.assertIn("refused", out)
+        self.assertIn(": ConnectionRefusedError", out)
 
     def test_step1_unreachable(self):
-        o = FakeOpener({BASE + "/auth/login": urllib.error.URLError("refused")})
+        o = FakeOpener({BASE + "/auth/login": urllib.error.URLError(refused())})
         out = run(o)
         self.assertEqual(
-            out, f"step 1 /auth/login: cannot reach {BASE}: refused")
+            out, f"step 1 /auth/login: cannot reach {BASE}: ConnectionRefusedError")
         self.check(out, "step 1 /auth/login: cannot reach")
 
     def test_step2_unreachable_local(self):
         o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
-                        TIER_POST: urllib.error.URLError("refused")})
+                        TIER_POST: urllib.error.URLError(refused())})
         out = run(o)
         self.assertEqual(out, "step 2 credentials/callback: cannot reach "
-                              f"{BASE}: refused")
+                              f"{BASE}: ConnectionRefusedError")
         self.check(out, "step 2 credentials/callback: cannot reach")
 
     def test_step2_unreachable_brokered(self):
         link = '<a id="social-parent" href="/b">P</a>'
         o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
                         BASE + "/b": (PARENT_FORM, form(PARENT_POST)),
-                        PARENT_POST: urllib.error.URLError("refused")})
+                        PARENT_POST: urllib.error.URLError(refused())})
         out = run(o, broker="parent")
         self.assertEqual(out, "step 2 credentials/callback: cannot reach "
-                              f"{PARENT}: refused")
+                              f"{PARENT}: ConnectionRefusedError")
         self.check(out, "step 2 credentials/callback: cannot reach")
 
 
@@ -271,9 +290,9 @@ class NoAddressDetail(unittest.TestCase):
         link = BASE + "/cb/link?code=MARKER-1b-link"
         page = form(TIER_POST) + f'<a id="social-parent" href="{link}">p</a>'
         o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, page),
-                        link: urllib.error.URLError("refused")})
+                        link: urllib.error.URLError(refused())})
         out = run(o, broker="parent")
-        self.assertIn("refused", out)
+        self.assertIn(": ConnectionRefusedError", out)
         self.assert_origin_only(out, f"from {BASE}:")
 
     def test_step2_http_error_with_query(self):
@@ -330,11 +349,11 @@ class NoAddressDetail(unittest.TestCase):
 
     def test_step1_unreachable_base_with_path_and_query(self):
         base = BASE + "/cb/base?code=MARKER-b"
-        o = FakeOpener({base + "/auth/login": urllib.error.URLError("refused")})
+        o = FakeOpener({base + "/auth/login": urllib.error.URLError(refused())})
         with self.assertRaises(SystemExit, msg="login() did not exit") as cm:
             oidc_login.login(base, "u", "pw", opener=o)
         out = str(cm.exception.code)
-        self.assertEqual(out, f"step 1 /auth/login: cannot reach {BASE}: refused")
+        self.assertEqual(out, f"step 1 /auth/login: cannot reach {BASE}: ConnectionRefusedError")
         self.assert_origin_only(out, BASE)
 
     def test_every_message_is_origin_only(self):
@@ -351,7 +370,7 @@ class NoAddressDetail(unittest.TestCase):
               BASE + "/b": err(u, 502, "e", {}, io.BytesIO(b""))},
              {"broker": "parent"}),
             ({login_url: (TIER_LOGIN, tier_page(self.LINK)),
-              BASE + "/b": urllib.error.URLError("refused")},
+              BASE + "/b": urllib.error.URLError(refused())},
              {"broker": "parent"}),
             ({login_url: (TIER_LOGIN, tier_page(self.LINK)),
               BASE + "/b": (pu, "<html>error</html>")}, {"broker": "parent"}),
@@ -666,10 +685,24 @@ class UnparsedAddress(unittest.TestCase):
     LINK = '<a id="social-parent" href="/b">P</a>'
 
     def test_origin_and_hostport_do_not_raise(self):
-        for bad in (self.BAD, self.BAD2, None, b"https://h/x"):
+        for bad in (self.BAD, None, b"https://h/x"):
             self.assertEqual(oidc_login._origin(bad), self.PHRASE, bad)
             self.assertEqual(oidc_login._hostport(bad), ("", None), bad)
         self.assertEqual(oidc_login._UNPARSED, self.PHRASE)
+        self.assertTrue(parser_refuses(self.BAD))
+
+    def test_brackets_round_a_name_never_print_path_or_query(self):
+        """BAD2 is refused only where the parser checks what the brackets
+        hold. Where it does, the fixed phrase is printed. Where it does not,
+        the value parses, and the line still holds scheme and host only."""
+        shown = oidc_login._origin(self.BAD2)
+        if parser_refuses(self.BAD2):
+            self.assertEqual(shown, self.PHRASE)
+            self.assertEqual(oidc_login._hostport(self.BAD2), ("", None))
+        else:
+            self.assertEqual(shown, "https://zz")
+        for part in ("MARKER", "/cb", "?"):
+            self.assertNotIn(part, shown)
 
     def test_http_error_at_unparsed_address(self):
         for bad in (self.BAD, self.BAD2):
@@ -677,8 +710,9 @@ class UnparsedAddress(unittest.TestCase):
                             TIER_POST: urllib.error.HTTPError(
                                 bad, 500, "err", {}, io.BytesIO(b""))})
             out = run(o)
+            at = self.PHRASE if parser_refuses(bad) else "https://zz"
             self.assertEqual(
-                out, f"step 2 credentials/callback: HTTP 500 at {self.PHRASE}")
+                out, f"step 2 credentials/callback: HTTP 500 at {at}")
             self.assertNotIn("MARKER", out)
 
     def test_landed_at_unparsed_address(self):
@@ -694,7 +728,7 @@ class UnparsedAddress(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             oidc_login.login(base, "u", "pw", opener=o)
         self.assertEqual(str(cm.exception.code),
-                         f"step 1 /auth/login: cannot reach {self.PHRASE}: down")
+                         f"step 1 /auth/login: cannot reach {self.PHRASE}: URLError")
 
     def test_broker_link_unparsed(self):
         link = f'<a id="social-parent" href="{self.BAD}">P</a>'
@@ -745,6 +779,50 @@ class UnparsedAddress(unittest.TestCase):
             run(o, broker="parent", expect_parent_host="[::2]"),
             "step 1b: the parent's sign-in form posts to [::1], "
             "not the expected [::2]; nothing was posted")
+
+
+class CannotReachReason(unittest.TestCase):
+    """A cannot-reach line prints the class name of the reason and never its
+    text. The text is not ours: it can quote the address it was given."""
+    QUOTED = "https://u:PW-MARKER@h.example/p/ath?code=Q-MARKER"
+    LINK = '<a id="social-parent" href="/b">P</a>'
+
+    def reasons(self):
+        import ssl
+        return (
+            (ssl.SSLCertVerificationError(
+                1, f"certificate is not valid for {self.QUOTED}"),
+             "SSLCertVerificationError"),
+            (OSError(f"cannot connect to {self.QUOTED}"), "OSError"),
+            (f"unknown url type: {self.QUOTED}", "URLError"),
+        )
+
+    def check(self, out, expected):
+        self.assertEqual(out, expected)
+        for part in ("MARKER", "h.example", "/p/ath", "@", "?", "\n"):
+            self.assertNotIn(part, out)
+
+    def test_step1(self):
+        for reason, name in self.reasons():
+            o = FakeOpener({BASE + "/auth/login": urllib.error.URLError(reason)})
+            self.check(run(o),
+                       f"step 1 /auth/login: cannot reach {BASE}: {name}")
+
+    def test_step1b(self):
+        for reason, name in self.reasons():
+            o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                            BASE + "/b": urllib.error.URLError(reason)})
+            self.check(run(o, broker="parent"),
+                       "step 1b: cannot reach the parent's sign-in page "
+                       f"from {BASE}: {name}")
+
+    def test_step2(self):
+        for reason, name in self.reasons():
+            o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                            TIER_POST: urllib.error.URLError(reason)})
+            self.check(run(o),
+                       "step 2 credentials/callback: cannot reach "
+                       f"{BASE}: {name}")
 
 
 if __name__ == "__main__":

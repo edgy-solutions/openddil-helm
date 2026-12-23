@@ -80,7 +80,7 @@ def _follow_broker(opener, alias: str, page_url: str, page: str):
         # The link redirects to the parent's own origin. From a place that
         # cannot reach the parent, the sign-in ends here.
         raise SystemExit(f"step 1b: cannot reach the parent's sign-in page "
-                         f"from {_origin(url)}: {e.reason}")
+                         f"from {_origin(url)}: {_why(e)}")
     except _READ_ERRORS as e:
         raise SystemExit(_unread("step 1b", url, e))
 
@@ -134,6 +134,18 @@ def _unread(step: str, url: str, e: Exception) -> str:
     neither an HTTPError nor a URLError. Class name only, never the message."""
     return (f"{step}: the answer from {_origin(url)} could not be read: "
             f"{type(e).__name__}")
+
+
+def _why(e: urllib.error.URLError) -> str:
+    """Why an address could not be reached: the class name of the reason,
+    never its text. The text is the system's or a library's, and it can quote
+    the address (a certificate error names the host; "unknown url type"
+    quotes what it was given). A reason that is plain text has no class to
+    name, so it prints as URLError."""
+    reason = e.reason
+    if isinstance(reason, BaseException):
+        return type(reason).__name__
+    return "URLError"
 
 
 def _parse_expected(expected: str) -> tuple[str | None, str, int | None]:
@@ -202,7 +214,7 @@ def login(base: str, user: str, password: str, opener=None,
         raise SystemExit(f"step 1 /auth/login: HTTP {e.code}")
     except urllib.error.URLError as e:
         raise SystemExit(f"step 1 /auth/login: cannot reach {_origin(base)}: "
-                         f"{e.reason}")
+                         f"{_why(e)}")
     except _READ_ERRORS as e:
         raise SystemExit(_unread("step 1 /auth/login", base, e))
     if broker is not None:
@@ -237,7 +249,7 @@ def login(base: str, user: str, password: str, opener=None,
                          f"{_origin(e.url or action)}")
     except urllib.error.URLError as e:
         raise SystemExit("step 2 credentials/callback: cannot reach "
-                         f"{_origin(action)}: {e.reason}")
+                         f"{_origin(action)}: {_why(e)}")
     except _READ_ERRORS as e:
         raise SystemExit(_unread("step 2 credentials/callback", action, e))
 
