@@ -760,6 +760,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil
               subPath: app-openddil
+              readOnly: true
             # The runner loads units from here. Units are data plus guarded
             # code shipped in the bundle, not in the image.
             - name: bundle-shared
