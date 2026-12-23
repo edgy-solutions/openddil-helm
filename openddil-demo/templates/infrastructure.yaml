@@ -204,6 +204,17 @@ spec:
             - --reserve-memory
             - "0M"
             - --overprovisioned
+            {{- /* fsync. The image's redpanda.yaml sets developer_mode: true, and with it
+                   rpk passes --unsafe-bypass-fsync=true: the broker acknowledges writes
+                   it has not flushed. An explicit flag wins over rpk's developer-mode
+                   default (rpk applies each default only to a flag not given).
+                   Developer mode itself stays on: without it the broker refuses to
+                   start below 1 GiB per shard, and --memory here is less.
+                   redpandaEdge.fsync=false renders no flag, so the pod spec is
+                   unchanged from before this value existed (no broker restart). */}}
+            {{- if include "openddil.brokerFsync" (dict "value" $.Values.redpandaEdge.fsync "key" "redpandaEdge.fsync") }}
+            - --unsafe-bypass-fsync=false
+            {{- end }}
             - --node-id
             - "0"
             - --kafka-addr
@@ -553,6 +564,17 @@ spec:
             - --reserve-memory
             - "0M"
             - --overprovisioned
+            {{- /* fsync. The image's redpanda.yaml sets developer_mode: true, and with it
+                   rpk passes --unsafe-bypass-fsync=true: the broker acknowledges writes
+                   it has not flushed. An explicit flag wins over rpk's developer-mode
+                   default (rpk applies each default only to a flag not given).
+                   Developer mode itself stays on: without it the broker refuses to
+                   start below 1 GiB per shard, and --memory here is less.
+                   redpandaHq.fsync=false renders no flag, so the pod spec is
+                   unchanged from before this value existed (no broker restart). */}}
+            {{- if include "openddil.brokerFsync" (dict "value" $.Values.redpandaHq.fsync "key" "redpandaHq.fsync") }}
+            - --unsafe-bypass-fsync=false
+            {{- end }}
             - --node-id
             - "0"
             - --kafka-addr

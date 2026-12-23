@@ -25,10 +25,18 @@
 #   F. every Redpanda broker starts with its own usage reporter off. Connect's
 #      flag does not reach it. Each also carries the two balancing args that
 #      stay off without a licence.
-#   G. the auto-create hook Job passes exactly the four cluster settings.
+#   F2. every broker starts with fsync on (--unsafe-bypass-fsync=false, once),
+#      overriding the image's developer-mode default; with fsync=false on both
+#      broker kinds the flag is gone and every broker's args are otherwise the same.
+#   F3. fsync is true, false or unset. A string or a number, on either broker
+#      kind, fails the render with a message naming the value and what it got;
+#      unset (null) renders the flag. No template reads the value except
+#      through the one helper that checks it.
+#   G. the auto-create hook Job passes exactly the five cluster settings.
 #   H. (no cluster) the hook's script, run against a fake rpk: every setting is
 #      set then read on every broker, a wrong read-back fails, ASSERT_ONLY sets
 #      nothing, and an unset SETTINGS touches only auto_create_topics_enabled.
+#      A string property read back quoted, as rpk prints it, still matches.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -132,9 +140,57 @@ bad = [n for n, a in brokers
 report(not bad and len(brokers) >= 6, "F %d brokers, usage reporter off and balancing args on all; wrong: %s"
        % (len(brokers), " ".join(bad) or "none"))
 
+# F2: fsync on. rpk adds --unsafe-bypass-fsync=true in developer mode only to a flag not given.
+FS = "--unsafe-bypass-fsync=false"
+bad = [n for n, a in brokers if a.count(FS) != 1 or any(x.startswith("--unsafe-bypass-fsync") and x != FS for x in a)]
+r0 = subprocess.run(["helm", "template", "t", CHART, "--set", "tierNode.enabled=true",
+                     "--set", "redpandaEdge.fsync=false", "--set", "redpandaHq.fsync=false"], capture_output=True, text=True)
+off = {d["metadata"]["name"]: c.get("args") or []
+       for d in yaml.safe_load_all(r0.stdout) if d and d.get("kind") == "StatefulSet"
+       for c in d["spec"]["template"]["spec"]["containers"]
+       if (c.get("args") or [])[:2] == ["redpanda", "start"]}
+same = all(n in off and off[n] == [x for x in a if x != FS] for n, a in brokers) and len(off) == len(brokers)
+report(not bad and same and len(brokers) >= 6,
+       "F2 %d brokers with fsync on once; wrong: %s; fsync=false drops only that flag: %s"
+       % (len(brokers), " ".join(bad) or "none", same))
+
+# F3: true, false or unset. Measured before the check existed: a string or a number failed
+# with "error calling ne: incompatible types for comparison", which says nothing of what to write.
+def fsync_render(*sets):
+    cmd = ["helm", "template", "t", CHART, "--set", "tierNode.enabled=true"]
+    for flag, kv in sets:
+        cmd += [flag, kv]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+for key in ("redpandaEdge.fsync", "redpandaHq.fsync"):
+    for flag, raw, kind, shown in (("--set-string", "false", "string", '"false"'), ("--set-string", "true", "string", '"true"'),
+                                   ("--set-string", "", "string", '""'), ("--set", "0", "int64", "0")):
+        r3 = fsync_render((flag, "%s=%s" % (key, raw)))
+        want = "%s must be true or false, got the %s %s" % (key, kind, shown)
+        report(r3.returncode != 0 and want in r3.stderr,
+               "F3 %s %s %r refused by name: rc=%d, message %s" % (key, kind, raw, r3.returncode, "found" if want in r3.stderr else "missing"))
+r3 = fsync_render(("--set", "redpandaEdge.fsync=null"), ("--set", "redpandaHq.fsync=null"))
+unset = [a for d in yaml.safe_load_all(r3.stdout) if d and d.get("kind") == "StatefulSet"
+         for c in d["spec"]["template"]["spec"]["containers"]
+         for a in [c.get("args") or []] if a[:2] == ["redpanda", "start"]] if r3.returncode == 0 else []
+report(len(unset) == len(brokers) and all(a.count(FS) == 1 for a in unset),
+       "F3 unset renders the flag: rc=%d, %d of %d brokers" % (r3.returncode, sum(a.count(FS) == 1 for a in unset), len(brokers)))
+raw_reads, calls = [], 0
+tdir = os.path.join(CHART, "templates")
+for fn in sorted(glob.glob(os.path.join(tdir, "**", "*"), recursive=True)):
+    if not os.path.isfile(fn):
+        continue
+    with open(fn) as fh:
+        for no, line in enumerate(fh, 1):
+            calls += line.count('include "openddil.brokerFsync"')
+            if re.search(r"\.Values\.[A-Za-z]+\.fsync\b", line) and "openddil.brokerFsync" not in line:
+                raw_reads.append("%s:%d" % (os.path.relpath(fn, tdir), no))
+report(not raw_reads and calls == 2, "F3 fsync read only through the helper: %d calls, raw reads: %s" % (calls, " ".join(raw_reads) or "none"))
+
 # G: the hook Job's SETTINGS env.
 WANT_SET = ("auto_create_topics_enabled=false core_balancing_continuous=false "
-            "enable_metrics_reporter=false partition_autobalancing_mode=node_add")
+            "enable_metrics_reporter=false partition_autobalancing_mode=node_add "
+            "write_caching_default=false")
 got = [e.get("value") for d in yaml.safe_load_all(r.stdout)
        if d and d.get("kind") == "Job" and d["metadata"]["name"].endswith("-redpanda-auto-create-off")
        for c in d["spec"]["template"]["spec"]["containers"] for e in (c.get("env") or [])
@@ -201,6 +257,14 @@ p, calls = run_h(good, assert_only=True, settings=S3)
 report(p.returncode == 0 and not any(c.startswith("cluster config set") for c in calls)
        and any(c.startswith("cluster config get") for c in calls),
        "H ASSERT_ONLY: rc=%d, set calls=%d" % (p.returncode, sum(c.startswith("cluster config set") for c in calls)))
+
+# rpk prints a string-typed property quoted: `rpk cluster config get write_caching_default` gave "true"
+# on all ten live brokers of both labs (read 2026-12-20). A quoted read-back matches; a quoted wrong one fails.
+q = [(h, "write_caching_default", '"false"') for h in ("a:1", "b:2")]
+p, calls = run_h(q, settings="write_caching_default=false")
+report(p.returncode == 0 and p.stdout.count("OK:") == 2, "H quoted read-back matches: rc=%d" % p.returncode)
+p, calls = run_h([(h, n, '"true"' if h == "b:2" else v) for h, n, v in q], settings="write_caching_default=false")
+report(p.returncode == 1 and p.stdout.count("FAIL:") == 1, "H quoted wrong read-back fails: rc=%d" % p.returncode)
 
 p, calls = run_h(good)
 touched = {c.split()[3] for c in calls if c.startswith("cluster config set") or c.startswith("cluster config get")}

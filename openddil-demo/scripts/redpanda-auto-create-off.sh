@@ -103,7 +103,8 @@ for B in $BROKERS; do
     # and never infer it from the broker start arg being present (that arg is
     # a no-op on a cluster old enough to have formed before it shipped — the
     # whole reason this script exists).
-    val=$(rpk cluster config get "$name" -X admin.hosts="$B" 2>/dev/null | tr -d '[:space:]')
+    # String-typed properties come back quoted ("false"); strip the quotes too.
+    val=$(rpk cluster config get "$name" -X admin.hosts="$B" 2>/dev/null | tr -d '[:space:]"')
     if [ "$val" = "$want" ]; then
       echo "OK:   $B $name=$want"
       eval "ok_$i=\$((\${ok_$i:-0} + 1))"
