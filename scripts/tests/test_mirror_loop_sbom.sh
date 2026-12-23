@@ -228,5 +228,18 @@ if grep -qE "^ *sbom +: dry-run $N\$" "$TMP/L9.out"; then ok "L9 dry-run $N"; el
 if grep -qE '^(Wrote |Kept |No index written)' "$TMP/L9.out"; then bad "L9 printed an index line"; else ok "L9 no Wrote/Kept/No-index line"; fi
 has L9 "No SBOM was made" && bad "L9 printed No SBOM was made" || ok "L9 no No-SBOM-was-made line"
 
+# ---- L10: SBOMs off -----------------------------------------------------------
+# An empty -SbomDir is the parameter's default, so this is a run that asks for
+# no SBOM. The syft stub is set to fail every call: if the run made any, the
+# no-SBOM exit would fire.
+REG10="$TMP/reg10"
+SALT=a SYFT_FAILS=all run L10 "$REG10" ""
+got="mirrored=$(field L10 mirrored) failed=$(field L10 failed) rc=$RC"
+[ "$got" = "mirrored=$N failed=0 rc=0" ] && ok "L10 all mirrored, exit 0" || bad "L10 counts: $got"
+[ ! -s "$TMP/L10.syft.log" ] && ok "L10 no syft call" || bad "L10 syft calls: $(wc -l < "$TMP/L10.syft.log")"
+has L10 "No SBOM was made" && bad "L10 printed No SBOM was made" || ok "L10 no No-SBOM-was-made line"
+has L10 "Exit 1:" && bad "L10 printed the closing exit line" || ok "L10 no closing exit line"
+if grep -qE '^(Wrote .*index\.tsv|Kept |No index written)|^ *sbom +:' "$TMP/L10.out"; then bad "L10 printed an SBOM or index line"; else ok "L10 no sbom, Wrote, Kept or No-index line"; fi
+
 [ "$fail" = 0 ] && echo "PASS" || echo "FAILED"
 exit "$fail"
