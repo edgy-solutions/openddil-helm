@@ -101,6 +101,7 @@ spec:
             - name: bundle-shared
               mountPath: /app
               subPath: app
+              readOnly: true
             - name: sim-src
               mountPath: /src
       volumes:
