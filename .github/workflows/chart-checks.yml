@@ -496,3 +496,7 @@ jobs:
       # The renders are piped, never saved.
       - name: Label policy render test
         run: bash scripts/tests/test_label_policy_render.sh
+
+      # labelPolicy.regionalAggregator: off leaves the faust-regional Deployments alone; on wires only them.
+      - name: Label policy regional aggregator render test
+        run: bash scripts/tests/test_label_policy_regional_render.sh
