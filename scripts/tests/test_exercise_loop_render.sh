@@ -24,7 +24,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="${CHART:-$HERE/../../openddil-demo}"
 command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
 PY=$(command -v python3 || command -v python || echo py)
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 BASE=(--set releasability.enabled=true --set exerciseControl.enabled=true
@@ -69,19 +70,19 @@ failcase "F6 stub enabled, no simSourceConfigMap" "exerciseControl.stubAdapter.s
 failcase "F6b message says the image has no script" "carries no simulator script"   "${BASE[@]}" --set exerciseControl.stubAdapter.enabled=true
 
 # P4: stub disabled, exercise-control on.
-helm template t "$CHART" "${BASE[@]}" > "$TMP/p4.yaml" 2>/dev/null
+write_render "$TMP/p4.yaml" helm template t "$CHART" "${BASE[@]}" 2>/dev/null
 if grep -q "exercise-stub-adapter" "$TMP/p4.yaml"; then
   echo "FAIL P4 stub disabled still renders stub objects"; FAIL=1
 else echo "PASS P4 stub disabled renders no stub objects"; fi
 
 # P0: default render has none of it.
-helm template t "$CHART" > "$TMP/p0.yaml" 2>/dev/null
+write_render "$TMP/p0.yaml" helm template t "$CHART" 2>/dev/null
 if grep -q "exercise-loop-record\|exercise-stub-adapter\|EXERCISE_LOOP" "$TMP/p0.yaml"; then
   echo "FAIL P0 default render carries loop/stub objects"; FAIL=1
 else echo "PASS P0 default render carries no loop/stub objects"; fi
 
 # P1/P2: loop enabled.
-helm template t "$CHART" "${BASE[@]}" "${LOOP[@]}" "${RESET[@]}" > "$TMP/p1.yaml" 2>"$TMP/p1.err" \
+write_render "$TMP/p1.yaml" helm template t "$CHART" "${BASE[@]}" "${LOOP[@]}" "${RESET[@]}" 2>"$TMP/p1.err" \
   || { echo "FAIL P1 render: $(tail -1 "$TMP/p1.err")"; FAIL=1; }
 "$PY" - "$TMP/p1.yaml" <<'PYEOF' || FAIL=1
 import json, sys, yaml
@@ -126,11 +127,11 @@ sys.exit(1 if bad else 0)
 PYEOF
 
 # P3: stub adapter.
-helm template t "$CHART" "${BASE[@]}" --set exerciseControl.stubAdapter.enabled=true \
+write_render "$TMP/p3.yaml" helm template t "$CHART" "${BASE[@]}" --set exerciseControl.stubAdapter.enabled=true \
   --set exerciseControl.stubAdapter.simSourceConfigMap=my-sim-src \
   --set exerciseControl.stubAdapter.simArgs="--rate 2" \
   --set-json 'exerciseControl.stubAdapter.simArgsCycle=["--a","--b"]' \
-  --set exerciseControl.stubAdapter.env.DIS_TARGET_HOST=h > "$TMP/p3.yaml" 2>"$TMP/p3.err" \
+  --set exerciseControl.stubAdapter.env.DIS_TARGET_HOST=h 2>"$TMP/p3.err" \
   || { echo "FAIL P3 render: $(tail -1 "$TMP/p3.err")"; FAIL=1; }
 "$PY" - "$TMP/p3.yaml" <<'PYEOF' || FAIL=1
 import json, sys, yaml

@@ -35,7 +35,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 if command -v cygpath >/dev/null 2>&1; then TMPW="$(cygpath -m "$TMP")"; else TMPW="$TMP"; fi
 FAIL=0
 
@@ -47,7 +48,7 @@ BASE="--set tierNode.enabled=true --set releasability.enabled=true --set releasa
 render() {  # $1 = out file, rest = extra helm flags
   local out="$1"; shift
   # shellcheck disable=SC2086
-  helm template t "$CHART" $BASE "$@" > "$out" 2> "$out.err" \
+  write_render "$out" helm template t "$CHART" $BASE "$@" 2> "$out.err" \
     || { echo "render failed:"; cat "$out.err"; return 1; }
 }
 

@@ -25,7 +25,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 BASE=(--set releasability.enabled=true --set releasability.oidc.enabled=true --set releasability.keycloak.enabled=true)
@@ -37,7 +38,7 @@ URI_B='https://idp.example.org/realms/other/broker/openddil/endpoint'
 
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
-  helm template t "$CHART" "${BASE[@]}" "$@" > "$out" 2> "$out.err"
+  write_render "$out" helm template t "$CHART" "${BASE[@]}" "$@" 2> "$out.err"
 }
 
 # pick <file> <what>: print one extracted fact from a render.

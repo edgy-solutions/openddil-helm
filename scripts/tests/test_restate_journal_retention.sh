@@ -20,7 +20,8 @@ CHART="${CHART:-$HERE/../../openddil-demo}"
 command -v python >/dev/null 2>&1 && python -c 'import yaml, tomllib' >/dev/null 2>&1 \
   || { echo "SKIP: need python with PyYAML and tomllib (3.11+)"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 cat > "$TMP/values.yaml" <<'YAML'
@@ -42,7 +43,7 @@ YAML
 
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
-  helm template t "$CHART" -f "$TMP/values.yaml" "$@" > "$out" 2> "$out.err" \
+  write_render "$out" helm template t "$CHART" -f "$TMP/values.yaml" "$@" 2> "$out.err" \
     || { echo "render failed:"; cat "$out.err"; return 1; }
 }
 

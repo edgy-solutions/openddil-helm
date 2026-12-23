@@ -19,13 +19,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="${CHART:-$HERE/../../openddil-demo}"
 command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
 
-TMP="${KEEP_TMP:-$(mktemp -d)}"; [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 # Every fan-in spec line carries exactly the expected cap.
 check_cap() {
   local label="$1" want="$2"; shift 2
-  if ! helm template t "$CHART" "$@" > "$TMP/r.yaml" 2>"$TMP/r.err"; then
+  if ! write_render "$TMP/r.yaml" helm template t "$CHART" "$@" 2>"$TMP/r.err"; then
     echo "FAIL $label: render: $(tail -1 "$TMP/r.err")"; FAIL=1; return
   fi
   local all bad

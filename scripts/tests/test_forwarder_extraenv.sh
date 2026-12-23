@@ -20,12 +20,13 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
-  helm template t "$CHART" --set releasability.enabled=true --set egress.forwarder.enabled=true "$@" > "$out" 2> "$out.err" \
+  write_render "$out" helm template t "$CHART" --set releasability.enabled=true --set egress.forwarder.enabled=true "$@" 2> "$out.err" \
     || { echo "render failed:"; cat "$out.err"; return 1; }
 }
 

@@ -33,7 +33,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 if command -v cygpath >/dev/null 2>&1; then TMPW="$(cygpath -m "$TMP")"; CHARTW="$(cygpath -m "$CHART")"; REALMW="$(cygpath -m "$REALM")"; else TMPW="$TMP"; CHARTW="$CHART"; REALMW="$REALM"; fi
 FAIL=0
 
@@ -52,13 +53,13 @@ BASE="--set tierNode.enabled=true --set releasability.enabled=true --set releasa
 render() {  # $1 = out file, rest = extra helm flags
   local out="$1"; shift
   # shellcheck disable=SC2086
-  helm template t "$CHART" $BASE "$@" > "$out" 2> "$out.err" \
+  write_render "$out" helm template t "$CHART" $BASE "$@" 2> "$out.err" \
     || { echo "render failed:"; cat "$out.err"; return 1; }
 }
 refuses() {  # $1 = name, $2 = expected message fragment, rest = helm flags
   local name="$1" frag="$2"; shift 2
   # shellcheck disable=SC2086
-  if helm template t "$CHART" $BASE "$@" > "$TMP/r.out" 2> "$TMP/r.err"; then
+  if write_render "$TMP/r.out" helm template t "$CHART" $BASE "$@" 2> "$TMP/r.err"; then
     echo "FAIL $name  rendered but should be refused"; FAIL=1
   elif grep -q -- "$frag" "$TMP/r.err"; then echo "PASS $name"
   else echo "FAIL $name  refused with the wrong message: $(head -c 300 "$TMP/r.err")"; FAIL=1; fi

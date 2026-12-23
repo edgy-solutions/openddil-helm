@@ -28,7 +28,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 mkdir -p "$TMP/base"
@@ -56,7 +57,7 @@ YEOF
 
 render() {  # $1 chart $2 out, rest = helm args
   local chart="$1" out="$2"; shift 2
-  helm template t "$chart" "$@" > "$out" 2> "$out.err" \
+  write_render "$out" helm template t "$chart" "$@" 2> "$out.err" \
     || { echo "FAIL render: $(tail -n 1 "$out.err")"; FAIL=1; return 1; }
 }
 

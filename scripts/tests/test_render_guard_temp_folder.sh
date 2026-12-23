@@ -217,56 +217,7 @@ else bad "J exit $RC, reached=$([ -e "$WORK/J/seen/reached" ] && echo yes || ech
 # sends it to a file by `>`, `>>`, `&>` or `| tee` (not /dev/null, not another stream).
 # It reads the text only: a render written by a command K does not name (`cp`, a `dd`, a function
 # whose name it does not know) is not seen. The end check and L to P are the run-time side.
-cat > "$WORK/k.py" <<'KPY'
-import re, sys
-src = open(sys.argv[1], encoding="utf-8").read().split("\n")
-if src and src[-1] == "":
-    src.pop()
-begin, end = sys.argv[2], sys.argv[3]
-renderish = re.compile(r"(^|[^A-Za-z0-9_])(render|helm template|g[0-9]+_render)( |$)")
-target = r"(\"[^\"]*\"|[^\s;)|&]+)"
-redirect = re.compile(r"(\|\s*drop_secrets\s*)?(?<![0-9<>&])&?>>?(?![&>])\s*" + target)
-tee = re.compile(r"(\|\s*drop_secrets\s*)?\|\s*tee\s+(?:-a\s+)?" + target)
-assign = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=[\"']?\$\((.*)")
-remove = re.compile(r"(^|[;&|({]\s*|\s)rm\s")
-goneuse = re.compile(r"(^|[;&|({]\s*|\s)gone\s")
-held, writes, raw, gones, rms = set(), 0, [], 0, []
-i, heredoc, inhead = 0, None, False
-while i < len(src):
-    first, line = i + 1, src[i]
-    if line == begin:
-        inhead = True
-    if line == end:
-        inhead = False
-    if heredoc:
-        heredoc = None if line.strip() == heredoc else heredoc
-        i += 1
-        continue
-    if line.lstrip().startswith("#"): i += 1; continue  # comment-skip
-    while line.endswith("\\") and i + 1 < len(src):
-        i += 1
-        line = line[:-1] + " " + src[i].strip()
-    i += 1
-    m = re.search(r"(?<![0-9] )(?<![<0-9])<<(?!<)-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
-    if m:
-        heredoc = m.group(1)
-    a = assign.match(line)
-    if a and renderish.search(a.group(2)):
-        held.add(a.group(1))
-    if not inhead:
-        rms += [str(first)] * len(remove.findall(line))
-        gones += len(goneuse.findall(line))
-    printsheld = held and re.search(r"(\bprintf\b|\becho\b|<<<).*\$\{?(" + "|".join(sorted(held)) + r")\b", line)
-    if not (renderish.search(line) or printsheld):
-        continue
-    for piped, tgt in redirect.findall(line) + tee.findall(line):
-        if tgt == "/dev/null":
-            continue
-        writes += 1
-        if not piped:
-            raw.append(str(first))
-print(writes, ",".join(raw) or "-", gones, ",".join(rms) or "-", i, 1 if heredoc else 0)
-KPY
+# The reader is scripts/tests/render_writes.py, shared with the sweep of the other render tests.
 # K's own faults first: a reader that cannot fail proves nothing. Lines 1, 3, 5, 10 and 12 write a
 # render raw (tee, &>, a held render printed, redirects); 2 and 6 go through the filter; 7 removes
 # without gone; 9 is a shift (`1 << 30`, in Python the guard carries), not a heredoc, so 10 is read;
@@ -277,12 +228,12 @@ printf '%s\n' 'render --set a=1 | tee "$D/a.yaml"' 'render --set a=2 | drop_secr
   "printf '%s\\n' \"\$out\" | drop_secrets > \"\$D/e.yaml\"" 'rm -f "$D/a.yaml"' 'gone "$D/b.yaml"' \
   '    b = 1 << 30' 'render --set a=5 > "$D/f.yaml"' '# a note << word' 'render --set a=6 > "$D/g.yaml"' > "$WORK/k-plants.sh"
 k_want="7 1,3,5,10,12 1 7 12 0"
-k_self=$("$PY" "$WORK/k.py" "$WORK/k-plants.sh" "$BEGIN_MARK" "$END_MARK")
+k_self=$("$PY" -I "$here/render_writes.py" "$WORK/k-plants.sh" "$BEGIN_MARK" "$END_MARK")
 # The same reader with its comment skip removed must read the plants differently (the comment opens
 # a heredoc that hides line 12 to the end).
-sed '/# comment-skip$/d' "$WORK/k.py" > "$WORK/k-nocomment.py"
-k_self_no=$("$PY" "$WORK/k-nocomment.py" "$WORK/k-plants.sh" "$BEGIN_MARK" "$END_MARK" 2>&1)
-k_out=$("$PY" "$WORK/k.py" "$GUARD" "$BEGIN_MARK" "$END_MARK")
+sed '/# comment-skip$/d' "$here/render_writes.py" > "$WORK/k-nocomment.py"
+k_self_no=$("$PY" -I "$WORK/k-nocomment.py" "$WORK/k-plants.sh" "$BEGIN_MARK" "$END_MARK" 2>&1)
+k_out=$("$PY" -I "$here/render_writes.py" "$GUARD" "$BEGIN_MARK" "$END_MARK")
 read -r k_writes k_raw k_gones k_rms k_lines k_hd <<< "$k_out"
 g_lines=$(wc -l < "$GUARD" | tr -d ' ')
 if [ "$k_self" != "$k_want" ]; then

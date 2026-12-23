@@ -30,7 +30,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 
 cat > "$TMP/values.yaml" <<'YAML'
 tierNode:
@@ -58,7 +59,7 @@ tiers:
   - {id: edge-d, kind: edge, parent: "", hasChildren: false, label: edge-d, publicOrigin: "", directIngest: true, region: ""}
 YAML
 
-helm template t "$CHART" -f "$TMP/values.yaml" > "$TMP/out.yaml" 2> "$TMP/err" \
+write_render "$TMP/out.yaml" helm template t "$CHART" -f "$TMP/values.yaml" 2> "$TMP/err" \
   || { echo "FAIL render failed:"; head -5 "$TMP/err"; exit 1; }
 
 "$PY" - "$TMP/out.yaml" <<'PYEOF'

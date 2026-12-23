@@ -28,11 +28,12 @@ done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
 
-TMP="${KEEP_TMP:-$(mktemp -d)}"; [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0; RUNS=0
 mkdir -p "$TMP/bin"
 
-helm template t "$CHART" --set releasability.enabled=true > "$TMP/render.yaml" 2>/dev/null \
+write_render "$TMP/render.yaml" helm template t "$CHART" --set releasability.enabled=true 2>/dev/null \
   || { echo "FAIL: render"; exit 1; }
 
 # Extract the scripts and the spec table (topic -> -p N) of each.
