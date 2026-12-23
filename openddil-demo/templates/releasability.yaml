@@ -304,6 +304,7 @@ spec:
             - name: bundle-shared
               mountPath: /policy
               subPath: policy
+              readOnly: true
             - name: db
               mountPath: /db
         {{- if $root.Values.releasability.liveReload.enabled }}

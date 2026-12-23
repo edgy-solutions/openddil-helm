@@ -2348,6 +2348,7 @@ spec:
             - name: bundle-shared
               mountPath: /policy
               subPath: policy
+              readOnly: true
             {{- else }}
             # subPath -> a REAL FILE. A whole-ConfigMap mount produces a
             # symlink farm (..data -> ..<timestamp>/) and OPA's bundle loader
