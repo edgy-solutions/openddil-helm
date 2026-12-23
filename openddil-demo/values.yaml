@@ -198,12 +198,18 @@ persistence:
   # path it replaces. An escape hatch that silently drops a constraint is a
   # second failure mode hiding inside a workaround for the first.
   #
-  # SCOPE, stated rather than left implicit: only these two data volumes are
-  # bounded. The chart's other emptyDirs are bundle-asset and config copies
+  # SCOPE, stated rather than left implicit: every emptyDir a component
+  # writes its own data into is bounded -- these two, and the tier node's
+  # Postgres and Restate (tierNode.*.useEmptyDir, bounded by their
+  # storageSize) and the egress stand-in (egress.stubSink.dataSizeLimit).
+  # The chart's other unbounded emptyDirs are bundle-asset and config copies
   # whose contents are fixed by the image, so their size is bounded by
-  # construction rather than by policy. They were reviewed and deliberately
-  # left alone -- not missed. If one ever becomes a destination for
-  # component-generated data, it needs a sizeLimit at that moment.
+  # construction rather than by policy. They are named, each with its
+  # reason, in scripts/scratch-volumes-without-limit.txt, and
+  # scripts/tests/test_scratch_volumes_bounded.sh fails on an unbounded
+  # emptyDir that is not on that list. If a listed one ever becomes a
+  # destination for component-generated data, it needs a sizeLimit at that
+  # moment and comes off the list.
   redpandaUseEmptyDir: false
   restateUseEmptyDir: false
 
@@ -1629,6 +1635,13 @@ egress:
   stubSink:
     enabled: false
     port: 8099
+    # Bound on the stand-in's scratch data volume. It appends one line per
+    # event received (a body is at most 1 MiB), so the volume grows with
+    # traffic. Past this the stand-in's pod is evicted and starts empty,
+    # where an unbounded volume would fill the node and evict a neighbour
+    # (ADR-0036 UD-7). A chosen figure, not a measured one. The render
+    # fails if this is emptied while the stand-in is on.
+    dataSizeLimit: 1Gi
     kindField: kind
     idField: id
     # Artifacts the stub serves at GET /artifacts as {"items": [...]}, for an

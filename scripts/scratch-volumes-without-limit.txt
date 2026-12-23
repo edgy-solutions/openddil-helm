@@ -1,0 +1,18 @@
+# Scratch volumes (emptyDir) the chart leaves without a size limit, by volume
+# name, each with its reason. Read by scripts/tests/test_scratch_volumes_bounded.sh:
+# a scratch volume with no sizeLimit whose name is not here fails that test, and
+# so does a line here that nothing uses.
+#
+# One line per name:   name | reason
+#
+# A name belongs here only if what fills the volume is fixed before the
+# component starts. A volume a component writes its own data into gets a
+# sizeLimit instead (ADR-0036 UD-7): without one, the node pays for it and
+# another pod is evicted.
+#
+# What this list does NOT prove: that nothing else writes there. Most
+# containers mount bundle-shared writable. The reason is a statement about
+# what the components do, not something the chart enforces.
+
+bundle-shared | Copies from the bundle image, made by init containers before the component starts; the image sets the size, not the component's work.
+egress-trust | One CA bundle file, written once by an init container from the image's trust store and one ConfigMap.

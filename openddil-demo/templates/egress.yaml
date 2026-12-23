@@ -878,8 +878,12 @@ spec:
               mountPath: {{ $stubArtifactsMountPath }}
               readOnly: true
       volumes:
+        # The stand-in appends one line per event it receives and never
+        # trims, so this volume is bounded (ADR-0036 UD-7): past the limit
+        # this pod is evicted, not a neighbour on the same node.
         - name: data
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ required "egress.stubSink.dataSizeLimit is needed when egress.stubSink.enabled is true: it bounds the stand-in's scratch data volume" .Values.egress.stubSink.dataSizeLimit | quote }}
         - name: egress-stub-artifacts
           configMap:
             name: {{ .Release.Name }}-egress-stub-artifacts

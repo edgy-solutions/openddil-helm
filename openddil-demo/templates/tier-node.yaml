@@ -191,9 +191,14 @@ spec:
             - name: data
               mountPath: /var/lib/postgresql/data
       {{- if $tn.postgres.useEmptyDir }}
+      # The scratch volume carries the bound the claim below would have
+      # carried (ADR-0036 UD-7; see persistence.redpandaUseEmptyDir in
+      # values.yaml). Without it the node pays for a full disk and another
+      # pod is evicted; with it, this pod is, and the reason names it.
       volumes:
         - name: data
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ required "tierNode.postgres.storageSize is needed when tierNode.postgres.useEmptyDir is true: it bounds the scratch data volume" $tn.postgres.storageSize | quote }}
       {{- end }}
   {{- if not $tn.postgres.useEmptyDir }}
   volumeClaimTemplates:
@@ -565,8 +570,11 @@ spec:
           configMap:
             name: {{ $root.Release.Name }}-tier-restate-config-{{ $tier.id }}
         {{- if $tn.restate.useEmptyDir }}
+        # Bounded like the tier Postgres scratch volume above, by the size the
+        # claim below would have asked for (ADR-0036 UD-7).
         - name: data
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ required "tierNode.restate.storageSize is needed when tierNode.restate.useEmptyDir is true: it bounds the scratch data volume" $tn.restate.storageSize | quote }}
         {{- end }}
   {{- if not $tn.restate.useEmptyDir }}
   volumeClaimTemplates:
