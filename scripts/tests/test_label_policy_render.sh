@@ -320,6 +320,39 @@ refuse_set() { # $1 label, $2 a --set argument, $3 expected text
 refuse_set "yes by --set is a string" 'labelPolicy.keyFilter=yes' 'labelPolicy.keyFilter must be true or false, got the string "yes"'
 refuse_set "on by --set is a string" 'labelPolicy.tiers.hq.projectorAppend=on' 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the string "on"'
 refuse_set "0 by --set is a number" 'labelPolicy.keyFilter=0' 'labelPolicy.keyFilter must be true or false, got the int64 0'
+# Every other spelling a values document reads as a boolean, at one top-level
+# switch: the single letters and the capitalised forms included.
+for w in Yes YES on On ON y Y True TRUE; do
+  same_as "a bare $w in a values document is true" "$SET_ON
+  keyFilter: $w" "$SET_ON
+  keyFilter: true"
+done
+for w in no No NO Off OFF n N False FALSE; do
+  same_as "a bare $w in a values document is false" "$SET_ON
+  keyFilter: $w" "$SET_ON
+  keyFilter: false"
+done
+# A spelling outside that list stays a string, and is refused.
+refuse "a mixed-case yEs in a values document stays a string" "$SET_ON
+  keyFilter: yEs" 'labelPolicy.keyFilter must be true or false, got the string "yEs"'
+# By --set every one of these words is a string.
+for w in off no y n Yes; do
+  refuse_set "$w by --set is a string" "labelPolicy.keyFilter=$w" "labelPolicy.keyFilter must be true or false, got the string \"$w\""
+done
+# A tier's policySet takes the bare words the same way.
+same_as "a bare yes at a tier's policySet is true" "$SET_ON
+  tiers: {edge-01: {policySet: yes}}" "$SET_ON
+  tiers: {edge-01: {policySet: true}}"
+same_as "a bare no at a tier's policySet is false" "$SET_ON
+  tiers: {edge-01: {policySet: no}}" "$SET_ON
+  tiers: {edge-01: {policySet: false}}"
+if [ "$(render "$SET_ON
+  tiers: {edge-01: {policySet: yes}}" "${BASE[@]}" | sha256sum)" != "$(render "$SET_ON
+  tiers: {edge-01: {policySet: no}}" "${BASE[@]}" | sha256sum)" ]; then
+  echo "PASS N yes and no at a tier's policySet render differently"
+else
+  echo "FAIL N yes and no at a tier's policySet render the same: the comparison cannot tell true from false"; FAIL=1
+fi
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: all PASS"
