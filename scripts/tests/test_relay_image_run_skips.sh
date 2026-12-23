@@ -41,12 +41,19 @@ if PATH="$T/bin" command -v timeout >/dev/null 2>&1; then
   echo "SKIP: timeout is a shell builtin here"; exit 2
 fi
 
+# Each case starts from the image test's own defaults: a caller that has set one
+# of its settings (the CI job sets RELAY_IMAGE_REQUIRED for the image test's own
+# step) must not change what a case sees.
+CLEAR="-u RELAY_IMAGE_REQUIRED -u RELAY_IMAGE_NO_PULL -u RELAY_IMAGE_PULL_TIMEOUT"
+
 run() { # extra env assignment or "-" -> stdout in $T/out, exit status in rc
   : > "$T/docker.calls"
   if [ "$1" = "-" ]; then
-    PATH="$T/bin" bash "$HERE/test_relay_image_run.sh" > "$T/out" 2>&1; rc=$?
+    # shellcheck disable=SC2086
+    PATH="$T/bin" env $CLEAR bash "$HERE/test_relay_image_run.sh" > "$T/out" 2>&1; rc=$?
   else
-    PATH="$T/bin" env "$1" bash "$HERE/test_relay_image_run.sh" > "$T/out" 2>&1; rc=$?
+    # shellcheck disable=SC2086
+    PATH="$T/bin" env $CLEAR "$1" bash "$HERE/test_relay_image_run.sh" > "$T/out" 2>&1; rc=$?
   fi
 }
 
