@@ -59,6 +59,7 @@ printf 'echo no specs here\n' > "$TMP/empty.sh"
 cat > "$TMP/bin/kafkactl" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
+cat > /dev/null   # a client that reads stdin, as a container wrapper with -i does
 if [ -n "${STUB_DOWN:-}" ]; then
   echo "failed to create cluster admin: kafka: client has run out of available brokers"; exit 1
 fi
@@ -99,7 +100,7 @@ run() {
   RUNS=$((RUNS + 1))
   : > "$TMP/calls.log"
   LAST=$(env PATH="$TMP/bin:$PATH" STUB_LOG="$TMP/calls.log" STUB_SPECS="$TMP/hub.sh" "$@" \
-    KAFKACTL="$TMP/bin/kafkactl" bash "${PRECHECK_UNDER_TEST:-$PRECHECK}" brk.example:9093 "$script" 2>&1); RC=$?
+    KAFKACTL="$TMP/bin/kafkactl" bash "${PRECHECK_UNDER_TEST:-$PRECHECK}" brk.example:9093 "$script" 2>&1 < /dev/null); RC=$?
   # the read-only proof, per case: only get and describe appear in the record
   CALLS=$((CALLS + $(wc -l < "$TMP/calls.log")))
   VIOLATIONS=$((VIOLATIONS + $(grep -cvE '^(get|describe) ' "$TMP/calls.log")))

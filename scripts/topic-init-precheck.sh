@@ -48,7 +48,9 @@ kc() {
     get|describe) ;;
     *) echo "internal: a write verb was asked for: ${1:-}" >&2; exit 4 ;;
   esac
-  BROKERS="$BROKER" "${KAFKACTL:-kafkactl}" "$@"
+  # stdin from /dev/null: a wrapper that runs the client in a container with -i
+  # would otherwise read the spec list this script is looping over.
+  BROKERS="$BROKER" "${KAFKACTL:-kafkactl}" "$@" < /dev/null
 }
 
 specs=$(grep -oE '"[a-z0-9._-]+\|-p [0-9]+ [^"]*"' "$SCRIPT" | tr -d '"')
