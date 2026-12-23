@@ -24,19 +24,21 @@
 #   E. the script run as a program with the switch (and --dry-run) says in
 #      one line of its own why it stops, and ends 2 before any phase, with 0
 #      calls: the switch is no way around the cluster assertion. The shell's
-#      complaint about `return` is not what ends it.
+#      complaint about `return` is not what ends it, and neither is main's
+#      first check: its refusal of the value this case plants does not print.
 #   F. the function that answers nothing is defined once, under the switch
 #      and only when the reader has no function of its own. This pins the
 #      script's text.
 #   G. the real-run half: without the switch the discovery asks the program.
-#      A copy of the script sits beside a copy of its library folder in which
-#      the file that asserts the cluster is empty, so the copy runs with no
-#      cluster named. It is run with nothing inherited from the caller: its
-#      search path is the counting program's folder and the base tool
-#      folders, and the client's settings variable names nothing. The case is
-#      NOT RUN, and this test then ends 2, unless the name kubectl resolves
-#      to the counting program. An invalid declarations value stops the run
-#      at the first check of main, so no phase starts. The program must have
+#      A copy of the script sits beside a library folder that holds one file,
+#      the one that asserts the cluster, and that file is empty, so the copy
+#      runs with no cluster named. It is run with nothing inherited from the
+#      caller: its search path is the counting program's folder and the base
+#      tool folders, and the client's settings variable names nothing. The
+#      case is NOT RUN, and this test then ends 2, unless the name kubectl
+#      resolves to the counting program and `bash` and `timeout` are found
+#      on that search path. An invalid declarations value stops the run at
+#      the first check of main, so no phase starts. The program must have
 #      been asked ten times or more, and the "discovered" line has no note.
 # Flip: take the guard before the discovery block out of reset-scenario.sh
 # and A and E count ten calls each (and F finds no definition); take the line
@@ -44,7 +46,8 @@
 # function whether or not the caller has one and C and F fail; turn the test
 # on the switch round, so that a real run would get the function, and F and G
 # fail (G counts no call); take the note off the "discovered" line and B
-# fails; take the script's own stop line out and E fails.
+# fails; take the script's own stop line out and E fails; take only the exit
+# after that line out and E fails too, on main's refusal.
 # ===========================================================================
 set -u
 
@@ -133,18 +136,23 @@ fi
 # --- E: run as a program with the switch -------------------------------------
 # The time limit and the value main refuses are for a script that no longer
 # stops: such a run then ends at main's first check and not in a phase.
+# That check ends 2 as well, with no call and no phase, so a script that
+# printed its stop line and then ran on would look the same by its exit
+# code: the case also asserts that main's refusal did not print.
 PATH="$T/bin:$PATH" COUNT_LOG="$T/e.calls" RESET_SCENARIO_SOURCE_ONLY=1 NS=ns RELEASE=rel \
   RESET_CLEAR_DECLARATIONS=not-a-value \
   timeout 60 bash "$SCRIPT" --dry-run > "$T/e.out" 2>&1
 erc=$?
 n="$(calls "$T/e.calls")"
 stop_line='reset-scenario: stopped: RESET_SCENARIO_SOURCE_ONLY=1 is for a test that reads this file'
+main_refusal='RESET_CLEAR_DECLARATIONS has the invalid value'
 if [ "$erc" = 2 ] && [ "$n" = 0 ] && ! grep -q '=== PHASE' "$T/e.out" \
    && [ "$(grep -c "^$stop_line" "$T/e.out")" = 1 ] \
+   && ! grep -q "$main_refusal" "$T/e.out" \
    && ! grep -q "can only .return. from a function or sourced script" "$T/e.out"; then
-  pass "E: run as a program with the switch it said why it stops and ended 2 before any phase, with 0 calls"
+  pass "E: run as a program with the switch it said why it stops and ended 2 before any phase, with 0 calls, and main's first check was not reached"
 else
-  fail "E: run as a program with the switch: rc $erc, $n call(s), phase banners $(grep -c '=== PHASE' "$T/e.out"), its own stop line $(grep -c "^$stop_line" "$T/e.out") time(s)"
+  fail "E: run as a program with the switch: rc $erc, $n call(s), phase banners $(grep -c '=== PHASE' "$T/e.out"), its own stop line $(grep -c "^$stop_line" "$T/e.out") time(s), main's refusal $(grep -c "$main_refusal" "$T/e.out") time(s)"
   tail -n 3 "$T/e.out" | sed 's/^/     said: /'
 fi
 
@@ -170,8 +178,14 @@ cp "$SCRIPT" "$T/real/reset-scenario.sh"
 : > "$T/real/lib/require-cluster.sh"
 GPATH="$T/bin:/usr/bin:/bin"
 gk="$(PATH="$GPATH" command -v kubectl 2>/dev/null || true)"
+gmiss=""
+for tool in bash timeout; do
+  PATH="$GPATH" command -v "$tool" >/dev/null 2>&1 || gmiss="$gmiss $tool"
+done
 if [ "$gk" != "$T/bin/kubectl" ]; then
   not_run "G: the name kubectl resolves to '${gk:-nothing}', not to the counting program, so the run was not made"
+elif [ -n "$gmiss" ]; then
+  not_run "G: not found on the search path the case hands its run:$gmiss, so the run was not made"
 else
   env -i PATH="$GPATH" HOME="$T" KUBECONFIG=/dev/null COUNT_LOG="$T/g.calls" NS=ns RELEASE=rel \
       RESET_CLEAR_DECLARATIONS=not-a-value \
