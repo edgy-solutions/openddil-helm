@@ -205,9 +205,16 @@ regionFanIn:
 # free room then depends on the node, not on redpandaSize.
 #
 # topic-init turns an enforced share into retention.bytes and segment.bytes
-# per partition, on every install and upgrade. ON A LIVE BROKER THAT DELETES
-# what is already above the share, for good: compare
-# `rpk cluster logdirs describe` with the shares before the first upgrade.
+# per partition, on every install and upgrade: the segment is a quarter of
+# the share divided by the partition count, and retention.bytes is the other
+# three quarters. ON A LIVE BROKER THAT DELETES what is already above the
+# limit, for good. Before the first upgrade, compare each partition's size
+# (`rpk cluster logdirs describe`, a read, run by whoever does the upgrade:
+# it needs an exec into a broker pod or rpk pointed at that broker) with the
+# limits the new render carries:
+#     helm template <release> <chart> -f <values> | grep retention.bytes
+# Compare partition by partition, not topic by topic: partitions are not
+# even, and a topic under its share can still have partitions over the limit.
 #
 # MEASURED on two lab edges (78 GiB volumes; 24 h time limits on the P1
 # and P2 topics, and the broker's default 128 MiB segments, so those limits
@@ -226,8 +233,20 @@ regionFanIn:
 # why the sizes swing by a segment between reads. This chart's smaller
 # segment (a quarter of the share) is what makes their limits bite.
 # At those rates one day of each enforced topic fits its share at the
-# default 10Gi, except ingress-dis-raw (up to 498 MiB against 440 MiB): its
-# oldest tenth is trimmed, as P2 may be. Seven days of P1 do not fit at
+# default 10Gi, except ingress-dis-raw, and by more than those three reads
+# of whole topics show. Its limit at 10Gi is 41 MiB for each of its eight
+# partitions, 330 MiB in all. Five later reads over four days, partition by
+# partition: the topic held 533-642 MiB on edge A and 377-591 MiB on edge B,
+# its largest partition 123-155 and 53-79 MiB, and 285-394 and 46-261 MiB
+# sat above the limits. What sits above a limit is the most the first
+# upgrade can remove: at 10Gi up to three fifths of what this topic holds
+# on such an edge, as P2 may be, and not a tenth. Two more topics were
+# above their limit at some of those reads, by less: link-heartbeat on
+# edge A (4-16 MiB of 37-49) and derived-sustainment on edge B (up to
+# 10 MiB of 175). With volumeSize stated at 23Gi or more nothing was above
+# a limit at any of the five reads; that figure rose from 20Gi to 23Gi
+# across them, as the largest partition grew, so it is a reading and not
+# a rule. Seven days of P1 do not fit at
 # 10Gi (derived-sustainment needs about 1.3 GiB against 220 MiB); they fit
 # from about 35Gi. P0 at seven days needs under 30 MiB. The compacted
 # room levels off: over the last 24 hours it fell on both edges (by 33 and
