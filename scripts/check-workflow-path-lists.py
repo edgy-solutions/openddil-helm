@@ -21,10 +21,14 @@ Exit 0: both rules hold. Exit 1: a finding, one FAIL line each.
 Exit 2: the check did not run (no workflow, no tracked files, a path pattern
 it cannot read, a workflow whose steps name no file). Never a pass.
 
-What it does not read: a file a script opens by itself, a path built from a
-variable, `paths-ignore`, a `!` entry, the pattern forms `?`, `+` and `[ ]`
-(any of the last four ends it with exit 2), and a job that calls another
-workflow.
+What it does not read: a file a script opens by itself (one outside this
+repository included), a path built from a variable, `paths-ignore`, a `!`
+entry, the pattern forms `?`, `+` and `[ ]` (any of the last four ends it with
+exit 2), and a job that calls another workflow.
+
+What it takes for more than it is: a step whose run text names a file counts
+as running it, and a comment inside that text is text like any other. A line
+on the tests list counts as run whatever its kind, a `first-run` line too.
 """
 import argparse
 import glob
@@ -113,6 +117,8 @@ def read_list(path):
             if not line:
                 continue
             words = line.split()
+            if words[0] == "expect" and len(words) > 1:
+                continue  # belongs to the known-failing line above it; the runner reads it
             if words[0] not in ("run", "known-failing", "first-run") or len(words) < 2:
                 not_run(f"{rel} line {n}: expected run, known-failing or first-run, then a file")
             out.append(words[1])
@@ -157,19 +163,25 @@ def main():
     if not isinstance(on, dict):
         not_run(f"{wf} has no trigger block this check can read")
     entries = {}
+    hints = []
     for ev in ("push", "pull_request"):
         if ev not in on:
             continue
         block = on[ev] or {}
+        if not isinstance(block, dict):
+            not_run(f"the {ev} block of {wf} is not one this check can read")
         if "paths-ignore" in block:
             not_run(f"{ev} has a paths-ignore list, which this check does not read")
         if "paths" not in block:
-            continue  # no list: every change starts the workflow
+            entries[ev] = "has no list, so every change starts it"
+            continue
         pats = [glob_re(p) for p in block["paths"]]
-        entries[ev] = len(pats)
+        entries[ev] = str(len(pats))
         for f in sorted(named):
             if not any(rx.match(f) for rx in pats):
                 fails.append(f'FAIL {ev}: {f} is named by step "{named[f]}" and matched by no path entry')
+                hints.append("  to mend a path finding: add an entry that matches the file to the "
+                             "push list and to the pull_request list of the workflow.")
 
     # Rule 2: every file at the top of the tests folder is run, listed or marked.
     in_steps = set()
@@ -203,10 +215,16 @@ def main():
         else:
             fails.append(f'FAIL {f}: no workflow step names it, it is not on {LIST}, '
                          f'and it does not say "{MARK}"')
+            hints.append(f"  to mend a test nothing runs: one `run` line for it on {LIST} (or a step that "
+                         f'names it, or "{MARK}" and the reason in its first 30 lines). A branch that '
+                         "brought a test and merged after this check came needs that line; the branch "
+                         "that merges second adds it.")
 
     for line in fails:
         print(line)
-    lists = ", ".join(f"{ev} {n}" for ev, n in entries.items()) or "none"
+    for line in dict.fromkeys(hints):
+        print(line)
+    lists = ", ".join(f"{ev} {n}" for ev, n in entries.items()) or "none (no push or pull_request trigger)"
     print(f"{len(named)} files named by steps; path entries: {lists}; "
           f"{len(tests)} files at the top of {TESTS_DIR}: {counts['step']} in a step, "
           f"{counts['list']} on the list, {counts['marked']} marked")

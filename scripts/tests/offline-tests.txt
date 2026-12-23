@@ -1,15 +1,30 @@
 # The tests that scripts/run-offline-tests.sh runs, one a line:
 #
 #   run <file>                   must pass
-#   known-failing <file> <why>   is run and must fail; a pass fails the run
-#   first-run <file> <why>       is run and reported; cannot fail the run yet
+#   known-failing <file> <why>   is run and must fail as its `expect` lines say;
+#     expect <text>              a pass fails the run, and so does a failure of
+#                                another kind. Each <text> begins a line of the
+#                                test's output, and every output line that
+#                                begins with FAIL, FAILED or ERROR begins with
+#                                one of them. At least one `expect` line.
+#   first-run <file> <YYYY-MM-DD> <why>
+#                                is run and reported; cannot fail the run
+#                                through that date. After it the line fails
+#                                the run until it is a `run` or a
+#                                `known-failing` line.
 #
 # Every file at the top of scripts/tests/ is named by a workflow step of its
 # own, is on this list, or says "Not run by a workflow:" in its header.
 # scripts/check-workflow-path-lists.py fails when one is none of the three.
 #
-# A new test goes on a `run` line. A `first-run` line becomes `run` or
-# `known-failing` once its first run in the workflow has been read.
+# A new test goes on a `run` line. That holds for a test another branch adds
+# as well: once this list is on the default branch, a branch that brings a test
+# and gives it no step, no line here and no header mark turns that check red
+# when it merges, and the mend is one `run` line here.
+#
+# A `first-run` line becomes `run` or `known-failing` once the test has been
+# seen to run under this list. Its date is the day after which nobody may
+# leave it as it is.
 
 # Renders that stay in memory, or of which only a summary of fields is kept.
 run scripts/tests/telemetry_change_only_render.py
@@ -33,7 +48,7 @@ run scripts/tests/test_tier_feed_profiled.py
 # The reset script's tests. Sixteen files read reset-scenario.sh for its
 # functions. test_reset_simulator_discovery.sh defines its kubectl stand-in
 # before the read. The other fifteen (the twelve after it here and the three
-# that start a listener) read it before a stand-in of their own is on the
+# after those) read it before a stand-in of their own is on the
 # path, and the script's top level asks for pods and deployments in that
 # read. Since the script's sourced-read guard, that read asks an empty
 # function of the script's own; the first test below holds it to that.
@@ -53,29 +68,33 @@ run scripts/tests/test_reset_restate_backlog.sh
 run scripts/tests/test_reset_restate_halt.sh
 run scripts/tests/test_reset_restate_kill.sh
 run scripts/tests/test_reset_writer_census.sh
-# These three start a listener on a loopback port.
-first-run scripts/tests/test_restart_exercise.sh not yet run under this list
-first-run scripts/tests/test_reset_quick.sh not yet run under this list
-first-run scripts/tests/test_reset_quick_fast.sh not yet run under this list
+# The first of these three starts a small HTTP server on a loopback port for
+# its own requests. The other two start nothing that listens.
+run scripts/tests/test_restart_exercise.sh
+run scripts/tests/test_reset_quick.sh
+run scripts/tests/test_reset_quick_fast.sh
 
 # Failed on their first run under this list. Reported, not mended here.
 known-failing scripts/tests/electric_secure_render.py case T12 puts three templates of an old commit into the present chart, and that mix no longer renders
+  expect FAIL T12 byte-identity with flag off
 known-failing scripts/tests/test_tier_feed_scope.py test_real_file expects no tiers key in declared-idle-topics.yaml, and one entry has had one since the band-events route
+  expect FAIL: test_real_file (
+  expect FAILED (failures=1)
 
 # Render tests that keep a render in their temp folder. Not yet run under
-# this list by anyone: their first run is the workflow's.
-first-run scripts/tests/test_electric_max_shapes_render.sh not yet run under this list
-first-run scripts/tests/test_element_state_render.sh not yet run under this list
-first-run scripts/tests/test_exercise_loop_render.sh not yet run under this list
-first-run scripts/tests/test_external_clients_render.sh not yet run under this list
-first-run scripts/tests/test_forwarder_extraenv.sh not yet run under this list
-first-run scripts/tests/test_forwarder_kinds.sh not yet run under this list
-first-run scripts/tests/test_ontology_deployment_layer.sh not yet run under this list
-first-run scripts/tests/test_pep_compaction_render.sh not yet run under this list
-first-run scripts/tests/test_pep_element_shapes_render.sh not yet run under this list
-first-run scripts/tests/test_pep_handle_state_render.sh not yet run under this list
-first-run scripts/tests/test_picture_render.sh not yet run under this list
-first-run scripts/tests/test_region_fan_in_cap.sh not yet run under this list
-first-run scripts/tests/test_relay_gate.sh not yet run under this list
-first-run scripts/tests/test_restate_journal_retention.sh not yet run under this list
-first-run scripts/tests/test_topic_init_partition_drift.sh not yet run under this list
+# this list by anyone: their first run is the workflow's. One date for all.
+first-run scripts/tests/test_electric_max_shapes_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_element_state_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_exercise_loop_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_external_clients_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_forwarder_extraenv.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_forwarder_kinds.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_ontology_deployment_layer.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_pep_compaction_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_pep_element_shapes_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_pep_handle_state_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_picture_render.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_region_fan_in_cap.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_relay_gate.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_restate_journal_retention.sh 2027-01-31 not yet run under this list
+first-run scripts/tests/test_topic_init_partition_drift.sh 2027-01-31 not yet run under this list
