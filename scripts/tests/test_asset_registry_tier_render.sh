@@ -26,7 +26,14 @@
 #      called once, and the variable name is rendered by one template line.
 #   H. with BASE_CHART set (a checkout of the chart before this change): the
 #      default render and the tier-node render hash equal to the base's. Not
-#      run without BASE_CHART, and said so: C is the proof that runs anywhere.
+#      run without BASE_CHART, and said so: C and I are the proofs that run
+#      anywhere.
+#   I. the call taken out: a copy of the chart with the helper's one call (its
+#      four template lines) removed renders, value unset, to the same hash as
+#      the chart itself, on both shapes. With G (one read, one call, one name
+#      line) this says the unset value adds no byte to the render, with no
+#      earlier chart to compare with. Its limit: a line this change added
+#      outside the call's block is in the copy too, and only H sees it.
 #
 # CHART points the test at another chart copy (the red checks use it).
 # ===========================================================================
@@ -214,6 +221,39 @@ PYEOF
 echo "$got" | sed -n 2p | /usr/bin/env grep -q '^calls 1 templates/hub.yaml:' && pass "G the helper is called once, from the hub template" || fail "G calls: $(echo "$got" | sed -n 2p)"
 echo "$got" | sed -n 3p | /usr/bin/env grep -q '^names 1 templates/hub.yaml:' && pass "G one template line renders the variable's name" || fail "G names: $(echo "$got" | sed -n 3p)"
 
+# ---- I ---------------------------------------------------------------------
+# A chart copy holds templates and values, never a render; it goes with $TMP.
+cp -r "$CHART" "$TMP/nocall"
+cut="$("$PY" - "$TMP/nocall/templates/hub.yaml" "$VAR" <<'PYEOF'
+import re, sys
+path, var = sys.argv[1], sys.argv[2]
+lines = open(path, encoding="utf-8").read().split("\n")
+starts = [i for i, l in enumerate(lines) if re.search(r'\{\{-?\s*with\s+\(include\s+"openddil\.assetRegistryTier"', l)]
+if len(starts) != 1:
+    print("the call was found %d times" % len(starts)); sys.exit(0)
+i = starts[0]
+block = lines[i:i + 4]
+ok = (len(block) == 4
+      and re.match(r'^\s*- name:\s*' + var + r'\s*$', block[1])
+      and re.match(r'^\s*value:\s*\{\{ \. \| quote \}\}\s*$', block[2])
+      and re.match(r'^\s*\{\{-?\s*end\s*-?\}\}\s*$', block[3]))
+if not ok:
+    print("the call is not the four lines expected (with, name, value, end) at line %d" % (i + 1)); sys.exit(0)
+open(path, "w", encoding="utf-8", newline="\n").write("\n".join(lines[:i] + lines[i + 4:]))
+print("cut 4")
+PYEOF
+)"
+if [ "$cut" = "cut 4" ]; then
+  for shape in "" "--set tierNode.enabled=true"; do
+    label="${shape:-default shape}"
+    # shellcheck disable=SC2086
+    w="$(sha "$TMP/nocall" $shape)"; n="$(sha "$CHART" $shape)"
+    [ "$w" != "RENDER-FAILED" ] && [ "$w" = "$n" ] && pass "I ($label): equal to the chart with the call taken out, ${n:0:16}" || fail "I ($label): with the call taken out $w, this chart $n: the unset value changes the render"
+  done
+else
+  fail "I: ${cut:-the copy was not edited}"
+fi
+
 # ---- H ---------------------------------------------------------------------
 if [ -n "${BASE_CHART:-}" ]; then
   for shape in "" "--set tierNode.enabled=true"; do
@@ -223,7 +263,7 @@ if [ -n "${BASE_CHART:-}" ]; then
     [ "$b" != "RENDER-FAILED" ] && [ "$b" = "$n" ] && pass "H ($label): equal to the base chart, ${n:0:16}" || fail "H ($label): base $b, this $n"
   done
 else
-  echo "NOT RUN H: BASE_CHART is unset (the comparison with the chart before this change is a local proof; C runs everywhere)"
+  echo "NOT RUN H: BASE_CHART is unset (the comparison with the chart before this change is a local proof; C and I run everywhere)"
 fi
 
 echo "$PASS passed, $FAIL failed"
