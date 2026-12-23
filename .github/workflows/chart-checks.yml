@@ -286,7 +286,8 @@ jobs:
 
       # One plant: the hub PEP's image put back to the stock-image expression. The test must exit non-zero
       # AND print the G1 line it breaks. The plant is applied to a copy of the chart (no render is saved) and
-      # confirmed applied with cmp.
+      # confirmed applied with cmp. The sed pattern is in single quotes on purpose: it is the template's own
+      # text, braces and `$root` included, and must reach sed as written.
       - name: PEP gateway image red-check
         run: |
           cp -r openddil-demo /tmp/pep-gw-plant
@@ -300,6 +301,7 @@ jobs:
 
       # A second plant, on its own copy: the pre-flight hook's image list without the gateway image (the three
       # lines that add it in openddil.renderedImages removed). The test must exit non-zero AND print the G9 line.
+      # The sed pattern is in single quotes on purpose: template text with `$gw`, to reach sed as written.
       - name: PEP gateway image red-check, the hook's image list
         run: |
           cp -r openddil-demo /tmp/pep-gw-plant2
@@ -315,7 +317,8 @@ jobs:
 
       # A third plant, on its own copy: the hub PEP's bundle loader call without its "readable" argument, so
       # the loader no longer ends by making its copies readable to the gateway image's user. The test must exit
-      # non-zero AND print the G10 line.
+      # non-zero AND print the G10 line. The sed pattern is in single quotes on purpose: template text with
+      # `$root`, to reach sed as written.
       - name: PEP gateway image red-check, the loader's readable step
         run: |
           cp -r openddil-demo /tmp/pep-gw-plant3
