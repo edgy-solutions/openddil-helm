@@ -38,6 +38,9 @@
 # exit 5 with no result line means the listing was not read. A notice the
 # client prints on stdout before the header stops the pre-check the same way
 # (reason=no_header).
+# Carriage returns are removed from every answer before it is read: a client run
+# behind a terminal wrapper ends each line with one, and a live value that kept
+# it would be reported as a change that is not there.
 # Partition counts are not reported here: scripts/check-topic-partitions.sh does.
 #
 # The script passes no sign-in settings to the client, so it reaches only a
@@ -82,6 +85,7 @@ if ! listing=$(kc get topics 2>/dev/null); then
   echo "PRECHECK_BROKER_UNREACHABLE_OR_REFUSED broker=$BROKER"
   exit 2
 fi
+listing=${listing//$'\r'/}
 # The header row is recognised by its words, never dropped by position. With
 # no such row the answer is not a listing: stop, and judge nothing from it.
 header=$(printf '%s\n' "$listing" | awk 'NF {print; exit}')
@@ -103,7 +107,7 @@ D_RC=0; D_ERR=""; D_OUT=""; D_CFG=""
 describe_one() {
   local res rest out
   res=$( { e=$(kc describe topic "$1" --all-configs 2>&1 1>&3 3>&-); printf '\036%s\036%s' "$?" "$e"; } 3>&1 )
-  out="${res%%$'\036'*}"; rest="${res#*$'\036'}"; D_OUT="$out"
+  out="${res%%$'\036'*}"; rest="${res#*$'\036'}"; out=${out//$'\r'/}; D_OUT="$out"
   D_RC="${rest%%$'\036'*}"; D_ERR="${rest#*$'\036'}"
   D_CFG=$(printf '%s\n' "$out" | awk '/^CONFIG[ \t]/ {on=1; next} on && NF==0 {exit} on {print $1, $2}')
 }

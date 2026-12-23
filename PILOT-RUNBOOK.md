@@ -340,7 +340,8 @@ without it is `PRECHECK_LISTING_UNREAD ... reason=empty_answer|no_header` and
 exit 5, and nothing is judged from it: no `PRECHECK_RESULT` line is printed, so
 exit 5 with no result line means the listing was not read. A notice the client
 prints on stdout before the header stops the pre-check the same way
-(`reason=no_header`). It cannot tell whether a missing topic's create would succeed
+(`reason=no_header`). Carriage returns are removed from every answer before it
+is read, so a client run behind a terminal wrapper gives the same result. It cannot tell whether a missing topic's create would succeed
 (`PRECHECK_NOT_CHECKED ... reason=broker_does_not_validate`: the broker's
 `--validate-only` accepts bad keys and values, so it is not used), nor whether
 a changed value would be accepted; both count as not checked. The last line is

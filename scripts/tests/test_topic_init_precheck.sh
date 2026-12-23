@@ -66,14 +66,20 @@ grep -q 'x.extra.key' "$TMP/hub-extrakey.sh" && [ "$(grep -o 'no.such.key' "$TMP
 #   STUB_READ_FAIL="t.."   the listing names these, describe exits 1 with $STUB_ERR on stderr
 #   STUB_EXTRA=topic:key   that topic lists one more key than the others
 #   STUB_LIST=empty|noheader   the listing exits 0 with no output, or with its rows and no header row
-#   STUB_LIST=noticefirst|blankfirst|crlf|headerword|topicrowfirst
-#                          a notice line before the header; a blank line before it; every line ending
-#                          in a carriage return; a topic named TOPIC in a row after the header; no header
-#                          and a first row for a topic named TOPIC
+#   STUB_LIST=noticefirst|blankfirst|headerword|topicrowfirst
+#                          a notice line before the header; a blank line before it; a topic named
+#                          TOPIC in a row after the header; no header and a first row for a topic
+#                          named TOPIC
+#   STUB_CR=1              every line of every answer, listing and describe, ends in a carriage return
 #   STUB_READ_NOKEYS="t.."     the listing names these, describe exits 0 with a CONFIG header and no key under it
 #   STUB_READ_NOCONFIG="t.."   the listing names these, describe exits 0 with partition rows and no CONFIG section
 cat > "$TMP/bin/kafkactl" <<'STUB'
 #!/bin/sh
+if [ -n "${STUB_CR:-}" ]; then
+  out=$(STUB_CR= "$0" "$@"); rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" | sed 's/$/\r/'
+  exit $rc
+fi
 echo "$*" >> "$STUB_LOG"
 cat > /dev/null   # a client that reads stdin, as a container wrapper with -i does
 if [ -n "${STUB_DOWN:-}" ]; then
@@ -96,7 +102,7 @@ case "$1 $2" in
         none) ;;
         *) for n in $STUB_EXISTING; do echo "$n"; done ;;
       esac | awk '{print $1, 1, 1}'
-    } | if [ "${STUB_LIST:-}" = "crlf" ]; then sed 's/$/\r/'; else cat; fi ;;
+    } ;;
   "describe topic")
     t="$3"
     case "${STUB_EXISTING:-all}" in
@@ -228,16 +234,25 @@ suite() {
   expect_rc 5; expect_line "PRECHECK_READ_FAILED topic=$T1 step=describe reason=no_config_section detail=\"\""
   expect_none "step=create"
   # I. where the header may stand. A notice before it: not read (the safe side).
-  # A blank line before it, or carriage returns at every line end: read as usual.
-  # A topic named like a header word is a row, never a header.
+  # A blank line before it: read as usual.
+  # Carriage returns at every line end of every answer, as a terminal wrapper
+  # adds them: removed before reading. Without that, each live value carries
+  # one and every key is reported as a change.
+  # A row whose first word is TOPIC, after the header, does not stop the read.
+  # It cannot show whether that row was kept as a name: spec names are lower
+  # case, so no spec topic can be called TOPIC and the result is the same.
   run listing-notice-before-header "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=noticefirst
   expect_rc 5; expect_line "PRECHECK_LISTING_UNREAD broker=$B step=list reason=no_header"
   expect_none '^PRECHECK_NOT_CHECKED\|^PRECHECK_RESULT\|^PRECHECK_WOULD'
   run listing-blank-line-before-header "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=blankfirst
   expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
-  run listing-carriage-returns "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=crlf
+  run every-answer-carriage-returns "$TMP/hub.sh" STUB_EXISTING=all STUB_CR=1
   expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
-  run listing-topic-named-like-the-header "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=headerword
+  expect_none '^PRECHECK_WOULD'
+  run carriage-returns-and-one-real-change "$TMP/hub.sh" STUB_EXISTING=all STUB_CR=1 STUB_DIFF="$T1:retention.ms"
+  expect_rc 3; expect_line "PRECHECK_WOULD_CHANGE topic=$T1 key=retention.ms live=changed wanted=-1"
+  expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=1 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
+  run listing-row-starting-with-a-header-word-is-read-past "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=headerword
   expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
   run listing-no-header-first-row-a-header-word "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=topicrowfirst
   expect_rc 5; expect_line "PRECHECK_LISTING_UNREAD broker=$B step=list reason=no_header"
@@ -252,7 +267,7 @@ suite
 echo "read-only proof: calls=$CALLS non-read=$VIOLATIONS runs=$RUNS"
 [ "$VIOLATIONS" -eq 0 ] || { echo "FAIL: $VIOLATIONS call(s) other than get/describe"; FAIL=1; }
 [ "$CALLS" -gt 100 ] || { echo "FAIL: only $CALLS calls recorded; the proof would be vacuous"; FAIL=1; }
-[ "$RUNS" -eq 26 ] || { echo "FAIL: ran $RUNS of 26 cases"; FAIL=1; }
+[ "$RUNS" -eq 27 ] || { echo "FAIL: ran $RUNS of 27 cases"; FAIL=1; }
 
 # Control 1: a copy that issues one alter (bypassing the call builder) must make the proof fail.
 awk '{print} /^if ! listing=/ && !d {getline; print; getline; print; getline; print; print "BROKERS=\"$BROKER\" \"${KAFKACTL:-kafkactl}\" alter topic probe -c a=b >/dev/null 2>&1"; d=1}' "$PRECHECK" > "$TMP/control-alter.sh"
