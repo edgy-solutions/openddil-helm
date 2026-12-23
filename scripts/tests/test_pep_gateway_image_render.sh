@@ -32,10 +32,11 @@
 #   G6  refusals: no pin, a string for the switch, no name, a digest that is
 #       not sha256: and 64 lowercase hex characters (eight forms, two of them
 #       a good digest with a blank in front or a line end after it), and an
-#       fsGroup that is not a whole number from 1 to 2147483647 (twelve
-#       forms with handle state off, and one with it on). The forms cover the
-#       three types a value arrives as: an integer from --set, a float from a
-#       values file or --set-json, and text
+#       fsGroup that is not a whole number from 1 to 2147483647 (eighteen
+#       forms with handle state off, six of them from a values file, and one
+#       with it on). The forms cover the three types a value arrives as: an
+#       integer from --set, a float from a values file or --set-json, and
+#       text; and a map
 #   G7  off is off: with a digest set, with handle state and an fsGroup set,
 #       and with an fsGroup the on render would refuse
 #   G8  defaults: the switch does nothing where no PEP renders
@@ -43,20 +44,25 @@
 #       makes the workloads run: the gateway image is probed; the stock image
 #       is probed exactly when a container still runs it; and the hook's list
 #       differs from the off render's by those two images and nothing else
-#   G10 the bundle loader of every pep pod ends with eight lines, after the
-#       script the off render has, unchanged: six that give every user read
-#       access to its three copies (folders: read and search), then two that
-#       list what still lacks it and stop the loader when the list is not
-#       empty; no other loader has them (that half is G2's equality). The
-#       gateway image runs as its own user. What the eight lines DO is not
-#       shown by a render.
+#   G10 the bundle loader of every pep pod ends with twelve lines, after the
+#       script the off render has, unchanged: one that starts a count, six
+#       that give every user read access to its three copies (folders: read
+#       and search) and count a mode change that failed, then five that list
+#       what still lacks it, stop the loader when the list is not empty or
+#       the listing failed, and warn when only a mode change failed; no
+#       other loader has them (that half is G2's equality). The gateway
+#       image runs as its own user. What the twelve lines DO is not shown by
+#       a render: test_pep_gateway_loader_run.sh runs them.
 #   G11 the pod-level group: with handle state on, every pep pod sets fsGroup
 #       and nothing else at pod level (the handle volume has to be writable by
 #       the image's user); with it off, no pep pod sets a pod-level
 #       securityContext; off with handle state on sets none either. The
 #       group is rendered as the same number whether it came as an integer,
 #       as a whole float (a values file's number, also from 1000000 up, where
-#       a float's text is in exponent form) or as text
+#       a float's text is in exponent form) or as text. Two forms from a
+#       values file give a number nobody typed, and are held here so a
+#       change shows: null gives the default, and a number written with a
+#       leading zero and no quotes is read as octal before the chart sees it
 #
 # Exit: 0 all pass, 1 a failure, 2 not run (no helm, or no PyYAML).
 # Env: CHART (default ../../openddil-demo), BASE_CHART (optional).
@@ -174,13 +180,19 @@ elif mode == "g2":
             if c.get("name") == "bundle-loader":
                 return c
         return {"command": ["", "", ""]}
-    # the eight lines G10 expects after the off script, comment lines aside:
-    # six that set the modes, then the list of what stayed unreadable and the stop
-    FIND = ["find \"/shared/%s\" -type %s -exec chmod %s {} \\;" % (dst, kind, mode)
-            for dst in ("app", "ontology", "baselines") for kind, mode in (("d", "a+rx"), ("f", "a+r"))]
+    # the twelve lines G10 expects after the off script, comment lines aside:
+    # one that starts the count of failed mode changes, six that set the
+    # modes, then the list of what stayed unreadable, the two lines said
+    # about it, the stop and the warning
+    FIND = ["modefail=0"]
+    FIND += ["m=\"$(find \"/shared/%s\" -type %s ! -exec chmod %s {} \\; -print)\" || modefail=1; [ -z \"$m\" ] || modefail=1" % (dst, kind, mode)
+             for dst in ("app", "ontology", "baselines") for kind, mode in (("d", "a+rx"), ("f", "a+r"))]
     FIND += [
-        "left=\"$(find \"/shared/app\" \"/shared/ontology\" \"/shared/baselines\" \\( \\( -type d ! -perm -555 \\) -o \\( -type f ! -perm -444 \\) \\) -print)\"",
-        "if [ -n \"$left\" ]; then echo \"bundle-loader: not readable by every user after the mode step, first five:\"; echo \"$left\" | head -n 5; exit 1; fi",
+        "lrc=0; left=\"$(find \"/shared/app\" \"/shared/ontology\" \"/shared/baselines\" \\( \\( -type d ! -perm -555 \\) -o \\( -type f ! -perm -444 \\) \\) -print)\" || lrc=$?",
+        "if [ \"$lrc\" != 0 ]; then echo \"bundle-loader: could not list every copy (find ended $lrc), so cannot tell that every user can read them\"; fi",
+        "if [ -n \"$left\" ]; then echo \"bundle-loader: not readable by every user after the mode step, first five:\"; echo \"$left\" | head -n 5; fi",
+        "if [ \"$lrc\" != 0 ] || [ -n \"$left\" ]; then exit 1; fi",
+        "if [ \"$modefail\" != 0 ]; then echo \"bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on\"; fi",
     ]
     loader_bad, group_bad = [], []
     for d, c in peps(docs):
@@ -400,6 +412,16 @@ bad_group "true for fsGroup is refused" --set-json releasability.pep.gatewayImag
 bad_group "an empty text fsGroup is refused" --set-string releasability.pep.gatewayImage.fsGroup=
 bad_group "an fsGroup of 0 is refused with handle state on too" --set releasability.pep.gatewayImage.fsGroup=0 \
   --set releasability.pep.handleState.enabled=true
+# The same refusals when the value comes in a values file. The file comes on
+# standard input and never through a pipe: a function at the end of a pipe
+# runs in a subshell, where a FAIL is printed and not counted.
+group_file() { printf 'releasability:\n  pep:\n    gatewayImage:\n      fsGroup: %s\n' "$1"; }
+bad_group "a values file's 2147483648 is refused" -f - < <(group_file 2147483648)
+bad_group "a values file's 10001.5 is refused" -f - < <(group_file 10001.5)
+bad_group "a values file's map is refused" -f - < <(group_file '{a: 1}')
+bad_group "a values file's text with a blank in front is refused" -f - < <(group_file '" 10001"')
+bad_group "a values file's text of 11 digits is refused" -f - < <(group_file '"12345678901"')
+bad_group "a values file's text with a leading zero is refused" -f - < <(group_file '"010001"')
 
 # G7
 g7="$(render "$CHART" "${HUB[@]}" --set releasability.pep.gatewayImage.enabled=false --set "releasability.pep.gatewayImage.digest=$DIGEST")"
@@ -426,15 +448,21 @@ group_is() { # label, the number wanted, helm args... (a values file may come on
   s="$(render "$CHART" "${HUB[@]}" "${ON_ARGS[@]}" "${HANDLE[@]}" "$@" | "$PY" -c "$READER" sc)"
   if [ "$s" = "[{\"fsGroup\": $want}]" ]; then pass "G11 hub: $label sets fsGroup $want"; else fail "G11 hub: $label gave ${s:-nothing}, wanted fsGroup $want"; fi
 }
-group_file() { printf 'releasability:\n  pep:\n    gatewayImage:\n      fsGroup: %s\n' "$1"; }
 group_is "the text 10001" 10001 --set-string releasability.pep.gatewayImage.fsGroup=10001 </dev/null
 group_is "the float 10001.0" 10001 --set-json releasability.pep.gatewayImage.fsGroup=10001.0 </dev/null
 group_is "the float 1e4" 10000 --set-json releasability.pep.gatewayImage.fsGroup=1e4 </dev/null
 group_is "the float 2000000" 2000000 --set-json releasability.pep.gatewayImage.fsGroup=2000000 </dev/null
 group_is "the float 2147483647" 2147483647 --set-json releasability.pep.gatewayImage.fsGroup=2147483647 </dev/null
 group_is "the integer 2147483647" 2147483647 --set releasability.pep.gatewayImage.fsGroup=2147483647 </dev/null
-group_file 2000000 | group_is "a values file's 2000000" 2000000 -f -
-group_file 10001.0 | group_is "a values file's 10001.0" 10001 -f -
+group_is "a values file's 2000000" 2000000 -f - < <(group_file 2000000)
+group_is "a values file's 10001.0" 10001 -f - < <(group_file 10001.0)
+group_is "a values file's 2000000.0" 2000000 -f - < <(group_file 2000000.0)
+# Two forms that give a number nobody typed. Neither is the chart's doing, and
+# the chart cannot see either: a null takes the key away, so the default
+# applies; and the values reader takes a number with a leading zero and no
+# quotes as octal, so 010001 arrives as 4097. In quotes it is refused (G6).
+group_is "a values file's null (the default applies)" 10001 -f - < <(group_file null)
+group_is "a values file's 010001 without quotes (read as octal)" 4097 -f - < <(group_file 010001)
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "test_pep_gateway_image_render.sh: ALL PASS"; else echo "test_pep_gateway_image_render.sh: $FAIL FAILED"; fi

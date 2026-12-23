@@ -2478,14 +2478,28 @@ releasability:
     # The image runs as its own user, not as root. Two things follow when the
     # switch is on. The bundle loader of the two PEP pods ends by giving every
     # user read access to its copies, and stops with exit 1 when a copy stays
-    # unreadable. And with handleState on, the pod sets fsGroup below, so the
+    # unreadable, or when it cannot list its copies to tell. A mode change
+    # that fails while every copy is readable is one warning line and no stop.
+    # Only folders and plain files are listed: a link is not, so a link in
+    # the bundle to a file the image's user cannot read is not caught here.
+    # After a stop the pod does not start. The loader is retried with a
+    # growing wait and stops the same way each time, until the bundle or
+    # these values change. With handleState on, the PEP is replaced and not
+    # rolled, so the earlier pod is already gone by then and that PEP is
+    # down. With it off, the update is a rolling one, which keeps the earlier
+    # pod while the new one is not ready.
+    # And with handleState on, the pod sets fsGroup below, so the
     # handle volume is writable by that user; a storage driver that cannot
     # change a volume's owner leaves that to the folder's own mode.
     # fsGroup is a pod-level setting, not a setting of the handle volume: the
     # group is added to every container of the pod, the loader included, and
     # asked of every volume of the pod, the bundle copy included.
     # fsGroup is a whole number from 1 to 2147483647, given as a number or as
-    # its digits in quotes, and need not name a group the image knows.
+    # its digits in quotes, and need not name a group the image knows. Any
+    # other form refuses at render. Write it without a leading zero: in a
+    # values file, 010001 without quotes is read as octal before the chart
+    # sees it and sets 4097, and the chart cannot tell; in quotes it refuses.
+    # A null here sets the default, 10001.
     gatewayImage:
       enabled: false
       name: gateway

@@ -28,6 +28,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_pep_gateway_image_render.sh"
+      - "scripts/tests/test_pep_gateway_loader_run.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -60,6 +61,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_pep_gateway_image_render.sh"
+      - "scripts/tests/test_pep_gateway_loader_run.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -324,6 +326,27 @@ jobs:
             cat /tmp/pep-gw-red3.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qF -- "FAIL G10 hub" /tmp/pep-gw-red3.log || { cat /tmp/pep-gw-red3.log; echo "RED CHECK FAILED: failed, but without the G10 line"; exit 1; }
           echo "red-check green: FAIL G10 hub"
+
+      # What the loader's last step DOES, where the render test above holds only its text: the script is read
+      # from a piped render (never saved) and run by sh over a made-up bundle in a temp folder, with stand-ins
+      # for chmod and find where a case says so. Not the bundle image's own shell and find: that is a run in a
+      # container, and no step here. Exit 2 (no python with PyYAML) fails the step too.
+      - name: PEP gateway loader run test
+        run: bash scripts/tests/test_pep_gateway_loader_run.sh
+
+      # One plant, on its own copy: the listing's mask for files asks for the owner's read bit only (-400 for
+      # -444), so a file its group or others cannot read is no longer listed. The test must exit non-zero AND
+      # print the mask case it breaks.
+      - name: PEP gateway loader run red-check, the listing's mask
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant4
+          sed -i 's|-type f ! -perm -444|-type f ! -perm -400|' /tmp/pep-gw-plant4/templates/_helpers.tpl
+          if cmp -s openddil-demo/templates/_helpers.tpl /tmp/pep-gw-plant4/templates/_helpers.tpl; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant4 bash scripts/tests/test_pep_gateway_loader_run.sh > /tmp/pep-gw-red4.log 2>&1; then
+            cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL M file 640" /tmp/pep-gw-red4.log || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
+          echo "red-check green: FAIL M file 640"
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
