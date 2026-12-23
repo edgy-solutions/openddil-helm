@@ -230,16 +230,31 @@ regionFanIn:
 #     keeps its newest closed segment until writes bring it up to the limit.
 #   - The segment that is open at the change keeps the size it was opened
 #     with. It fills to the old segment size (128 MiB, give or take the
-#     broker's 5 percent) before it closes, and only segments opened after
-#     it are the small size. Until that segment has closed and gone, a
-#     partition can hold the old segment size plus its limit (by that rule
-#     up to about 175 MiB; the test reached 141), not its limit plus one
-#     small segment. The shares are reached only after that, partition by
-#     partition.
-#   Not tested: a segment closing by its time limit (segment.ms, which
-#   read 14 days on the tested broker and which this chart does not set on
-#   these topics) or going by age, more than one partition or broker, and a
-#   broker under load. One segment of the small size was seen to close.
+#     broker's jitter, a little over 5 percent) before it closes, and only
+#     segments opened after it are the small size. Until that segment has
+#     closed and gone, a partition can hold one old-size segment, plus its
+#     limit, plus what is written between two of the broker's passes: not
+#     its limit plus one small segment. The shares are reached only after
+#     that, partition by partition.
+#   UNTIL THEN THE BUDGET DOES NOT HOLD THE VOLUME. Every partition of every
+#   enforced topic can be in that state, and nothing tested says they cannot
+#   all be in it at once. By arithmetic, with an old segment at 135 MiB: at
+#   the default 10Gi, ingress-dis-raw's eight partitions can hold 1.4 GiB
+#   against a share of 0.43, and the ten enforced topics' 48 partitions at
+#   an edge 7.8 GiB against 2.0 GiB of shares. That is 5.8 GiB more than
+#   the shares, above the 5 GiB that minFreeBytes keeps free. The excess
+#   shrinks as the stated size grows, because the small segment grows with
+#   the share: 5.1 GiB at 20Gi, under 5 from 22Gi. Whether a real edge gets
+#   there is not known: it takes every partition filling an old-size
+#   segment after the upgrade, and only one partition a topic has been
+#   tested. The same partitions had no size limit before the upgrade, so
+#   this is the budget not holding yet, not a new way to fill the disk.
+#   Read the sizes again after the upgrade before counting on the budget.
+#   Not tested: a segment closing by its time limit (segment.ms: a setting
+#   read on the tested broker as 14 days, not a time that was waited out,
+#   and not set by this chart on these topics) or going by age, more than
+#   one partition or broker, and a broker under load. One segment of the
+#   small size was seen to close.
 #
 # MEASURED on two lab edges (78 GiB volumes; 24 h time limits on the P1
 # and P2 topics, and the broker's default 128 MiB segments, so those limits
