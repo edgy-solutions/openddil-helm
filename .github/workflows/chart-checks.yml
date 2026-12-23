@@ -18,6 +18,7 @@ on:
     paths:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
+      - "scripts/tests/test_render_guard_temp_folder.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
@@ -49,6 +50,7 @@ on:
     paths:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
+      - "scripts/tests/test_render_guard_temp_folder.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
@@ -174,6 +176,32 @@ jobs:
         env:
           PRODUCES_REPOS_ROOT: ${{ github.workspace }}/produces-repos
         run: ./scripts/check-chart-render.sh
+
+      # The guard's temp folder: one folder for the whole run, removed however the run ends. This runs the
+      # guard's own first lines with a stand-in body, not the guard, so it needs no render tool and shows
+      # nothing about any guard's verdict.
+      - name: Render guard temp folder test
+        run: bash scripts/tests/test_render_guard_temp_folder.sh
+
+      # Two plants on a copy of the guard. (1) The run's trap taken out: every way out leaves the folder, so
+      # the test must exit non-zero AND print the A line and the H line. (2) A second trap put back where one
+      # used to be: it would replace the run's, so the test must exit non-zero AND print the H line.
+      - name: Render guard temp folder red-check
+        run: |
+          t="${RUNNER_TEMP:-/tmp}"
+          sed '/^trap .*RUN_TMP.* EXIT$/d' scripts/check-chart-render.sh > "$t/guard-no-trap.sh"
+          sed "/^g18_vals=\$(mktemp)\$/a trap 'rm -f \"\$g18_vals\"' EXIT" scripts/check-chart-render.sh > "$t/guard-two-traps.sh"
+          for p in no-trap two-traps; do
+            cmp -s scripts/check-chart-render.sh "$t/guard-$p.sh" \
+              && { echo "plant target not found ($p): the red-check would test nothing"; exit 1; }
+            if GUARD="$t/guard-$p.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$p.log" 2>&1; then
+              cat "$t/guard-$p.log"; echo "RED CHECK FAILED: the plant passed ($p)"; exit 1; fi
+          done
+          grep -qF -- "FAIL A " "$t/guard-no-trap.log" && grep -qF -- "FAIL H the guard holds 0 trap line(s)" "$t/guard-no-trap.log" \
+            || { cat "$t/guard-no-trap.log"; echo "RED CHECK FAILED: failed, but without the A and H lines"; exit 1; }
+          grep -qF -- "FAIL H the guard holds 2 trap line(s)" "$t/guard-two-traps.log" \
+            || { cat "$t/guard-two-traps.log"; echo "RED CHECK FAILED: failed, but without the H line"; exit 1; }
+          echo "red-check green: FAIL A and FAIL H (no trap); FAIL H (two traps)"
 
       # A check nobody has watched fail is a check nobody has tested. Three plants, each of which must exit
       # non-zero AND print the name it should: (1) the chart before 0.1.135 (the aggregator's changelog and

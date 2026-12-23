@@ -14,6 +14,24 @@
 # Exit 0 = clean. Exit 1 = a guard fired, naming what and why.
 set -uo pipefail
 
+# --- the run's temp folder: begin ---
+# Everything this run writes to disk goes into one folder of its own, and that folder is removed
+# when the script ends, however it ends: a pass, a failed guard, an `exit` inside a function, an
+# unset variable, a stop signal or an interrupt. Before this, each guard removed its own temp
+# files only when it reached its last line, so a run that stopped early left values files and
+# whole renders behind.
+#   - TMPDIR points the render tool and any child process at the folder.
+#   - The `mktemp` function puts this script's own calls there on a system whose `mktemp` does
+#     not read TMPDIR. Call it bare or with -d only: it supplies the path.
+#   - This is the ONLY trap in this file. A second `trap ... EXIT` anywhere below would replace
+#     it; scripts/tests/test_render_guard_temp_folder.sh fails when it finds one.
+# A kill that cannot be caught leaves the folder. Nothing in here can remove it then.
+RUN_TMP="$(mktemp -d)" && [ -d "$RUN_TMP" ] || { echo "FAIL: cannot make this run's temp folder" >&2; exit 1; }
+trap 'rm -rf "$RUN_TMP"' EXIT
+export TMPDIR="$RUN_TMP"
+mktemp() { command mktemp "$@" "$RUN_TMP/tmp.XXXXXXXXXX"; }
+# --- the run's temp folder: end ---
+
 CHART="$(cd "$(dirname "$0")/.." && pwd)/openddil-demo"
 fail=0
 PY=$(command -v python3 || command -v python || echo py)
@@ -3093,7 +3111,6 @@ if mode != "none" and n < 2:
 print("  ok   [18]: " + mode + " holds in " + str(n) + " deployment.json(s)")' "$1"
 }
 g18_vals=$(mktemp)
-trap 'rm -f "$g18_vals"' EXIT
 # (a) unset: no deployment.json carries terrain.
 helm template t "$CHART" --set tierNode.enabled=true 2>/dev/null | g18_check none || { echo "  FAIL [18]: unset terrain appears in a deployment.json"; fail=1; }
 # (b) the example, network true: every deployment.json carries exactly it.
