@@ -387,6 +387,11 @@ done
 # A spelling outside that list stays a string, and is refused.
 refuse "a mixed-case yEs in a values document stays a string" "$SET_ON
   keyFilter: yEs" 'labelPolicy.keyFilter must be true or false, got the string "yEs"'
+# A quoted word is a string whatever it spells, in double or single quotes, and is refused.
+refuse "a quoted yes in a values document is a string" "$SET_ON
+  keyFilter: \"yes\"" 'labelPolicy.keyFilter must be true or false, got the string "yes"'
+refuse "a single-quoted on at a tier in a values document is a string" "$SET_ON
+  tiers: {hq: {projectorAppend: 'on'}}" 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the string "on"'
 # By --set every one of these words is a string.
 for w in off no y n Yes; do
   refuse_set "$w by --set is a string" "labelPolicy.keyFilter=$w" "labelPolicy.keyFilter must be true or false, got the string \"$w\""
@@ -422,6 +427,18 @@ else
   echo "FAIL N yes and no at the inventory switch render the same: the comparison cannot tell true from false"; FAIL=1
 fi
 refuse_set "yes by --set at the inventory switch is a string" 'labelPolicy.projectorInventoryFromRecord=yes' 'labelPolicy.projectorInventoryFromRecord must be true or false, got the string "yes"'
+# shellcheck disable=SC2059
+same_as "a bare no at a tier's inventory switch is false" "$(printf "$INV_TIER" no)" "$(printf "$INV_TIER" false)"
+# By --set the words for false are strings too, everywhere and at a tier.
+for w in off no; do
+  refuse_set "$w by --set at the inventory switch is a string" "labelPolicy.projectorInventoryFromRecord=$w" "labelPolicy.projectorInventoryFromRecord must be true or false, got the string \"$w\""
+  refuse_set "$w by --set at a tier's inventory switch is a string" "labelPolicy.tiers.hq.projectorInventoryFromRecord=$w" "labelPolicy.tiers.hq.projectorInventoryFromRecord must be true or false, got the string \"$w\""
+done
+# A quoted word is a string here as at the other switches.
+# shellcheck disable=SC2059
+refuse "a quoted yes at the inventory switch is a string" "$(printf "$INV" '"yes"')" 'labelPolicy.projectorInventoryFromRecord must be true or false, got the string "yes"'
+# shellcheck disable=SC2059
+refuse "a quoted yes at a tier's inventory switch is a string" "$(printf "$INV_TIER" '"yes"')" 'labelPolicy.tiers.hq.projectorInventoryFromRecord must be true or false, got the string "yes"'
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: all PASS"
