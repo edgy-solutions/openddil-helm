@@ -263,6 +263,11 @@ redpandaHq:
 # postgres: the value below is the multi-platform index the v5.22.0 tag named
 # when it was read from the registry, so a moved tag cannot change what runs.
 # The mirror script's values-path mapping writes the mirror's own digest.
+# The digest below is the upstream index digest. A mirror holds its own copy
+# with its own digest, and values-artifactory.yaml changes only the repository,
+# so a roll through a mirror needs the mirror script run first and the
+# values-pinned.yaml it writes passed in the roll; the upstream digest does
+# not name the mirror's copy.
 kafkaTool:
   image:
     repository: deviceinsight/kafkactl

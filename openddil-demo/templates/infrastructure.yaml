@@ -859,6 +859,11 @@ spec:
 # is a no-op. Nothing else is swallowed: a failed create, alter or listing
 # fails the Job, and a failed pre-upgrade hook stops the upgrade.
 #
+# A tier added by the upgrade has no broker Service yet, so its own topic-init
+# Job (above) runs post-upgrade, not pre-upgrade: its failure fails the release
+# after the resources were applied, where a pre-upgrade failure stops the
+# upgrade before any change.
+#
 # The ordering constraint this creates: a topic's config changed here must be
 # additive for one release -- a partition/retention/compaction change a new
 # consumer depends on is fine, but deleting a topic a release-old consumer

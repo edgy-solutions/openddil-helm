@@ -25,6 +25,7 @@ on:
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_topic_init_failures.sh"
       - "scripts/tests/test_topic_init_precheck.sh"
+      - "scripts/tests/test_admin_client_image_pin.sh"
       - "scripts/topic-init-precheck.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -59,6 +60,7 @@ on:
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_topic_init_failures.sh"
       - "scripts/tests/test_topic_init_precheck.sh"
+      - "scripts/tests/test_admin_client_image_pin.sh"
       - "scripts/topic-init-precheck.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -261,6 +263,11 @@ jobs:
       # the proof that only get and describe are ever called (with a control that must trip it).
       - name: Topic-init pre-check test
         run: bash scripts/tests/test_topic_init_precheck.sh
+
+      # Every rendered reference to the admin client image carries the digest from values.yaml, for the default
+      # values, tiers with link control, and the mirror values; a control copy with one tag-form site must fail.
+      - name: Admin client image pin test
+        run: bash scripts/tests/test_admin_client_image_pin.sh
 
       # The one-shot failure-episodes backfill Jobs: one per AssetCM, hook shape, broker and admin URL equal to
       # the matching cm Deployment and bootstrap Job, optional --file ConfigMap. The renders are piped, never saved.
