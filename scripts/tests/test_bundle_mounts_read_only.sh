@@ -22,6 +22,9 @@
 # bundle-shared mount of every main container must be readOnly: true unless it
 # is on the allow list below. Also failing: an allow-list entry that matches no
 # mount in any case, and a case that renders no bundle-shared mount at all.
+# The test also fails on a template that names bundle-shared and that no case
+# renders; a template that gets its bundle mount only through an included
+# helper (a .tpl file) is not on the required list.
 # Override the chart with CHART=<dir>.
 # ===========================================================================
 set -u
@@ -92,9 +95,26 @@ ALLOW = [
     (r"logistics-fusion", "/ontology", "source not available to check"),
     (r"policy-sync",     "/shared",   "writes policy data into the volume"),
 ]
-docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+# Split the text into documents ourselves: safe_load_all drops the
+# "# Source:" comment that says which template a document came from.
+docs = []
+cur, src = [], None
+def flush():
+    if "".join(cur).strip():
+        d = yaml.safe_load("".join(cur))
+        if d:
+            docs.append((src, d))
+for line in sys.stdin.read().splitlines(True):
+    if line.rstrip("\r\n") == "---":
+        flush(); cur, src = [], None
+        continue
+    m = re.match(r"# Source: (.*)", line)
+    if m and src is None:
+        src = m.group(1).strip()
+    cur.append(line)
+flush()
 total = ro = bad = 0
-for d in docs:
+for src, d in docs:
     kind = d.get("kind")
     spec = d.get("spec") or {}
     if kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
@@ -103,6 +123,8 @@ for d in docs:
         pod = spec["jobTemplate"]["spec"]["template"]["spec"]
     else:
         continue
+    if any(v.get("name") == "bundle-shared" for v in pod.get("volumes") or []):
+        print("SRC %s" % (src or "").split("/templates/", 1)[-1])
     for c in pod.get("containers") or []:
         for m in c.get("volumeMounts") or []:
             if m.get("name") != "bundle-shared":
@@ -127,7 +149,7 @@ if bad == 0:
 print("ALLOWN %d" % len(ALLOW))
 '
 
-USED=""; ALLOWN=0
+USED=""; ALLOWN=0; SEEN=""
 run_case() {  # $1 = case name, rest = helm flags
   local name="$1"; shift
   local out
@@ -139,6 +161,8 @@ run_case() {  # $1 = case name, rest = helm flags
   printf '%s\n' "$out" | grep -q '^FAIL ' && FAIL=1
   USED="$USED
 $(printf '%s\n' "$out" | sed -n 's/^USED //p')"
+  SEEN="$SEEN
+$(printf '%s\n' "$out" | sed -n 's/^SRC //p')"
   ALLOWN="$(printf '%s\n' "$out" | sed -n 's/^ALLOWN //p')"
 }
 
@@ -152,6 +176,12 @@ while [ "$i" -lt "${ALLOWN:-0}" ]; do
     echo "FAIL 3: allow-list entry $i matched no mount in any case"; FAIL=1
   fi
   i=$((i + 1))
+done
+for f in "$CHART"/templates/*.yaml; do
+  b="$(basename "$f")"
+  case "$b" in _*) continue ;; esac
+  grep -q 'bundle-shared' "$f" || continue
+  printf '%s\n' "$SEEN" | grep -qxF "$b" || { echo "FAIL 3: template $b mounts bundle-shared and no case renders it"; FAIL=1; }
 done
 [ "${ALLOWN:-0}" -gt 0 ] || { echo "FAIL 3: allow list not read"; FAIL=1; }
 
