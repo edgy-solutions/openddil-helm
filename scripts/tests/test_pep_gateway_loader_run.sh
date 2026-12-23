@@ -11,8 +11,15 @@
 # render is written to a file). Its comment lines are dropped, its paths
 # under /shared and /bundle are pointed at a scratch folder, and it is run by
 # `sh` over a made-up bundle, once per case, each case in its own folder. A
-# stand-in for chmod or find comes first in the path where a case says so.
+# stand-in for chmod, find or cp comes first in the path where a case says so.
 # The script is not run unless every path in it lies under the scratch folder.
+#
+# That guard is a check of the script's text, made against a change to the
+# chart's template: it swaps the two path prefixes for the case folder and
+# refuses when a quote, a blank or an equals sign is still followed by a
+# slash. It is not a guard against a script meant to get out. A path built
+# while the script runs, a `..` after the case folder, a link, or a path
+# after `>`, `(`, `;` or `|` all pass it. Run this test as a plain user.
 #
 # What this does NOT show: the same lines in the bundle image. There the shell
 # and find are the image's own, not this machine's; a run in a container is a
@@ -26,24 +33,43 @@
 #   R3  the same tree, chmod always fails: exit 1, the stop line, the two
 #       paths and nothing else
 #   R4  the same tree, chmod exits 0 and changes nothing: the same
-#   R5  a readable bundle, chmod always fails: exit 0 and ONE warning line
-#       (a failed mode change is not a stop when nothing is left unreadable)
+#   R5  a readable bundle, chmod always fails: exit 0, the warning line,
+#       the line that names what follows, and five paths, no more (a failed
+#       mode change is not a stop when nothing is left unreadable)
 #   R6  a readable bundle, find refuses -perm: exit 1 and the loader's own
 #       line that it could not list, and no list
 #   R7  seven files of mode 600, chmod changes nothing: exit 1, the stop
 #       line and five paths, no more
 #   R8  a link to a file no one can read: exit 0, nothing said. A link is
 #       not listed. That is a limit, pinned here so a change to it shows.
+#   R9  a readable bundle, chmod fails on one file only: exit 0, the warning
+#       line, the line that names what follows, and that one path
+#   R10 a readable bundle, find refuses -exec, so no mode change is tried
+#       and no path is named: exit 0, the warning line and the loader's
+#       line that the walk named no path (unknown is not shown as none)
+#   R11 cp makes its copy and then exits 1: exit 1, nothing said. The
+#       loader stops at the first command that fails. Take `set -e` out of
+#       the loader and this case goes on to exit 0.
+#   R12 the same with the real cp: a bundle file no one can read, so cp
+#       copies the rest and exits 1. Run as root it prints NOT RUN, because
+#       root can read it.
 #   M   the listing's mask, one run per mode, on one file or one folder set
 #       to that mode by a chmod stand-in after the copy. Listed means exit 1,
 #       the stop line and that path. A file must be readable by its owner,
 #       its group and others; a folder readable and searchable by all three.
-#       The folder of mode 355 cannot be entered by its own owner, so find
-#       fails on it: the could-not-list line comes as well. Run as root,
-#       that one case prints NOT RUN, because root can enter it.
+#       Each of a folder's six bits is left out alone in one case: 355 and
+#       655 (the owner's), 715 and 745 (the group's), 751 and 754 (others').
+#       The folders of mode 355 and 655 cannot be walked by their own owner,
+#       so find fails on them: the could-not-list line comes as well. In the
+#       folder of 355 find reads no name. In the folder of 655 it reads the
+#       file's name and cannot read its mode, and lists that file too: a
+#       mode that cannot be read is not taken as a good one. Run as root,
+#       those two cases print NOT RUN, because root can walk them.
 #
-# Exit: 0 all pass, 1 a failure, 2 not run (no helm, no PyYAML, or a temp
-# folder whose name this test will not put into a script).
+# Exit: 0 no case failed, 1 a failure, 2 not run (no helm, no PyYAML, or a
+# temp folder whose name this test will not put into a script). The last
+# line is ALL PASS only when every case ran. A run as root leaves three cases
+# out, and its last line says NOT RUN and how many.
 # Env: CHART (default ../../openddil-demo), LOADER_SH (default sh).
 # ===========================================================================
 set -u
@@ -63,14 +89,20 @@ done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 REAL_CHMOD="$(command -v chmod)"
 REAL_FIND="$(command -v find)"
-export REAL_CHMOD REAL_FIND
+REAL_CP="$(command -v cp)"
+export REAL_CHMOD REAL_FIND REAL_CP
+IS_ROOT=0; if [ "$(id -u)" = 0 ]; then IS_ROOT=1; fi
 
-FAIL=0
+FAIL=0; NOTRUN=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAIL=$((FAIL + 1)); }
+notrun() { echo "NOT RUN $1"; NOTRUN=$((NOTRUN + 1)); }
 finish() {
   echo
-  if [ "$FAIL" -eq 0 ]; then echo "$ME: ALL PASS"; else echo "$ME: $FAIL FAILED"; fi
+  if [ "$FAIL" -eq 0 ] && [ "$NOTRUN" -eq 0 ]; then echo "$ME: ALL PASS"
+  elif [ "$FAIL" -eq 0 ]; then echo "$ME: no case failed, $NOTRUN NOT RUN as root"
+  elif [ "$NOTRUN" -eq 0 ]; then echo "$ME: $FAIL FAILED"
+  else echo "$ME: $FAIL FAILED, $NOTRUN NOT RUN as root"; fi
   [ "$FAIL" -eq 0 ]; exit $?
 }
 
@@ -91,10 +123,17 @@ for d in yaml.safe_load_all(sys.stdin):
             sys.exit(0)
 '
 DIGEST="sha256:$(printf 'a%.0s' $(seq 1 64))"
-SCRIPT="$(helm template t "$CHART" --set releasability.enabled=true \
-  --set releasability.pep.gatewayImage.enabled=true --set "releasability.pep.gatewayImage.digest=$DIGEST" 2>/dev/null \
-  | "$PY" -c "$READER")"
-if [ -z "$SCRIPT" ]; then fail "the render gave no loader script for a pep pod"; finish; fi
+RENDER_ARGS=(--set releasability.enabled=true
+  --set releasability.pep.gatewayImage.enabled=true --set "releasability.pep.gatewayImage.digest=$DIGEST")
+SCRIPT="$(helm template t "$CHART" "${RENDER_ARGS[@]}" 2>/dev/null | "$PY" -c "$READER")"
+if [ -z "$SCRIPT" ]; then
+  fail "the render gave no loader script for a pep pod"
+  # Why: the chart tool's own error lines of the same render, its output dropped.
+  why="$(helm template t "$CHART" "${RENDER_ARGS[@]}" 2>&1 >/dev/null | grep -v '^WARNING: Kubernetes configuration file' | tail -n 5)"
+  if [ -n "$why" ]; then printf '%s\n' "$why" | sed 's/^/  helm: /'
+  else echo "  helm printed no error: the render holds no pep pod whose bundle loader is sh -c <script>"; fi
+  finish
+fi
 
 # The bundle paths the script copies from, in the order it names them. The
 # first one's copy is /shared/app, where every case puts what it adds.
@@ -143,6 +182,8 @@ new_case() {
     probe)
       echo p > "$first/probe.txt"
       mkdir "$first/probedir"; echo i > "$first/probedir/in.txt" ;;
+    noread)
+      echo n > "$first/noread.txt"; chmod 000 "$first/noread.txt" ;;
   esac
   printf '%s\n' "$c"
 }
@@ -158,6 +199,13 @@ stand_in() {
       'if [ "${t##*/}" = "$FORCE_NAME" ]; then exec "$REAL_CHMOD" "$FORCE_MODE" "$t"; fi' 'exec "$REAL_CHMOD" "$@"' > "$f" ;;
     find-noperm) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "-perm" ]; then echo "find stand-in: -perm refused" >&2; exit 1; fi; done' \
       'exec "$REAL_FIND" "$@"' > "$f" ;;
+    # fails on the path whose last part is FAIL_NAME; any other path gets the real chmod
+    chmod-failone) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do t="$a"; done' \
+      'if [ "${t##*/}" = "$FAIL_NAME" ]; then echo "chmod stand-in: refused" >&2; exit 1; fi' 'exec "$REAL_CHMOD" "$@"' > "$f" ;;
+    find-noexec) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "-exec" ]; then echo "find stand-in: -exec refused" >&2; exit 1; fi; done' \
+      'exec "$REAL_FIND" "$@"' > "$f" ;;
+    # makes the copy with the real cp, then says it failed
+    cp-partial) printf '%s\n' '#!/bin/sh' '"$REAL_CP" "$@"' 'echo "cp stand-in: copied, and exits 1" >&2' 'exit 1' > "$f" ;;
   esac
   "$REAL_CHMOD" 755 "$f"
 }
@@ -174,6 +222,8 @@ run_case() {
 STOP="bundle-loader: not readable by every user after the mode step, first five:"
 WARN="bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on"
 NOLIST="bundle-loader: could not list every copy (find ended 1), so cannot tell that every user can read them"
+FAILED_ON="bundle-loader: the mode change failed on, first five:"
+NOPATH="bundle-loader: the walk that changes modes ended with an error and named no path"
 
 # want <label> <exit wanted> <output wanted, line by line; the lines after the first in any order>
 want() {
@@ -201,7 +251,12 @@ c="$(new_case r4 tight)"; stand_in "$c" chmod nothing; run_case "$c"
 want "R4 chmod exits 0 and changes nothing: exit 1, the stop line and the two paths" 1 "$STOP" "$c/shared/app/tight.txt" "$c/shared/app/tightdir"
 
 c="$(new_case r5 readable)"; stand_in "$c" chmod fails; run_case "$c"
-want "R5 chmod always fails on a readable bundle: exit 0 and one warning line" 0 "$WARN"
+n_lines="$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+n_paths="$(printf '%s\n' "$OUT" | tail -n +3 | grep -E "^$c/shared/" | sort -u | wc -l | tr -d ' ')"
+if [ "$RC" = 0 ] && [ "$(printf '%s\n' "$OUT" | sed -n 1p)" = "$WARN" ] && [ "$(printf '%s\n' "$OUT" | sed -n 2p)" = "$FAILED_ON" ] \
+   && [ "$n_lines" = 7 ] && [ "$n_paths" = 5 ]; then
+  pass "R5 chmod always fails on a readable bundle: exit 0, the warning, and five of the paths it failed on"
+else fail "R5 chmod always fails on a readable bundle: exit $RC, $n_lines line(s), $n_paths of them paths after the second (wanted exit 0, 7 and 5; said: $(printf '%s' "$OUT" | tr '\n' '|' | sed "s|$R/||g"))"; fi
 
 c="$(new_case r6 readable)"; stand_in "$c" find noperm; run_case "$c"
 want "R6 find refuses -perm: exit 1 and the loader's could-not-list line, no list" 1 "$NOLIST"
@@ -217,12 +272,31 @@ c="$(new_case r8 link)"; run_case "$c"
 if [ -L "$c/shared/app/lnk" ]; then want "R8 a link to a file no one can read is not listed: exit 0, nothing said" 0
 else fail "R8 a link: the copy holds no link at app/lnk, so the case shows nothing (exit $RC)"; fi
 
-# The mask. mask <file|folder> <mode> <listed|not|listed-and-nolist>
+c="$(new_case r9 probe)"; stand_in "$c" chmod failone
+export FAIL_NAME="probe.txt"; run_case "$c"; unset FAIL_NAME
+want "R9 chmod fails on one file of a readable bundle: exit 0, the warning and that one path" 0 "$WARN" "$FAILED_ON" "$c/shared/app/probe.txt"
+
+c="$(new_case r10 readable)"; stand_in "$c" find noexec; run_case "$c"
+want "R10 find refuses -exec, so no path is named: exit 0, the warning and the line that says so" 0 "$WARN" "$NOPATH"
+
+c="$(new_case r11 readable)"; stand_in "$c" cp partial; run_case "$c"
+if [ -f "$c/shared/app/a.txt" ]; then want "R11 cp makes its copy and exits 1: the loader stops there, exit 1, nothing said" 1
+else fail "R11 cp makes its copy and exits 1: the stand-in made no copy, so the case shows nothing (exit $RC)"; fi
+
+if [ "$IS_ROOT" = 1 ]; then notrun "R12 a bundle file no one can read: root can read it, so cp does not fail"
+else
+  c="$(new_case r12 noread)"; run_case "$c"
+  if [ -f "$c/shared/app/a.txt" ] && [ ! -e "$c/shared/app/noread.txt" ]; then
+    want "R12 a bundle file no one can read: cp copies the rest and fails, the loader stops there, exit 1, nothing said" 1
+  else fail "R12 a bundle file no one can read: the copy is not the rest without that file, so the case shows nothing (exit $RC)"; fi
+fi
+
+# The mask. mask <file|folder> <mode> <listed|not|listed-and-nolist|listed-with-inside-and-nolist>
 mask() {
   local kind="$1" mode="$2" exp="$3" name c p
   if [ "$kind" = file ]; then name="probe.txt"; else name="probedir"; fi
-  if [ "$exp" = listed-and-nolist ] && [ "$(id -u)" = 0 ]; then
-    echo "NOT RUN M $kind $mode: root can enter any folder, so find does not fail on it"; return
+  if [ "$exp" != "${exp%-and-nolist}" ] && [ "$IS_ROOT" = 1 ]; then
+    notrun "M $kind $mode: root can walk any folder, so find does not fail on it"; return
   fi
   c="$(new_case "m-$kind-$mode" probe)"; stand_in "$c" chmod force
   p="$c/shared/app/$name"
@@ -236,6 +310,7 @@ mask() {
     not) want "M $kind $mode is not listed: exit 0, nothing said" 0 ;;
     listed) want "M $kind $mode is listed: exit 1, the stop line and its path" 1 "$STOP" "$p" ;;
     listed-and-nolist) want "M $kind $mode is listed, and find cannot enter it: exit 1, both lines and its path" 1 "$NOLIST" "$STOP" "$p" ;;
+    listed-with-inside-and-nolist) want "M $kind $mode is listed with the file in it, whose mode find cannot read: exit 1, both lines and the two paths" 1 "$NOLIST" "$STOP" "$p" "$p/in.txt" ;;
   esac
 }
 mask file 644 not
@@ -249,6 +324,9 @@ mask folder 750 listed
 mask folder 705 listed
 mask folder 751 listed
 mask folder 754 listed
+mask folder 715 listed
+mask folder 745 listed
 mask folder 355 listed-and-nolist
+mask folder 655 listed-with-inside-and-nolist
 
 finish

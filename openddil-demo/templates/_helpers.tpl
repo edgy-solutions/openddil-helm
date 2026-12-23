@@ -274,8 +274,9 @@ Optional `readable` (set by the two PEP Deployments when the gateway image is
 on, by nothing else): the loader's last step gives every user read access to
 what it copied, and search access to the folders, then lists what still lacks
 it and stops with exit 1 when the list is not empty, or when the listing itself
-fails. A mode change that fails while nothing is left unreadable prints one
-warning line and does not stop. Only folders and plain files are listed: a
+fails. A mode change that fails while nothing is left unreadable prints a
+warning with the first five paths it failed on, and does not stop. Only
+folders and plain files are listed: a
 link is not, whatever it points at. The loader runs as the
 bundle image's user and its copies belong to that user; the gateway image runs
 as another, which could not read a file copied without read access for others
@@ -360,26 +361,34 @@ subPath-mounts /shared/<dst> at the target absolute path.
       {{- if .readable }}
       # READABLE BY ANY USER, LAST: the main container runs as another user
       # than this one. Folders gain read and search, files gain read. find
-      # prints a path whose mode change failed (! -exec ... -print). That, or
-      # a walk that fails, is remembered and does not stop the loader.
-      modefail=0
+      # prints a path whose mode change failed (! -exec ... -print). Those
+      # paths are kept, one to a line (nl is a line end), for the warning
+      # below. That, or a walk that fails, is remembered and does not stop
+      # the loader.
+      modefail=0; failed=""
+      nl="$(printf '\nx')"; nl="${nl%x}"
       {{- $seen := list }}
       {{- range .paths }}
       {{- if not (has .dst $seen) }}
       {{- $seen = append $seen .dst }}
-      m="$(find "/shared/{{ .dst }}" -type d ! -exec chmod a+rx {} \; -print)" || modefail=1; [ -z "$m" ] || modefail=1
-      m="$(find "/shared/{{ .dst }}" -type f ! -exec chmod a+r {} \; -print)" || modefail=1; [ -z "$m" ] || modefail=1
+      m="$(find "/shared/{{ .dst }}" -type d ! -exec chmod a+rx {} \; -print)" || modefail=1; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
+      m="$(find "/shared/{{ .dst }}" -type f ! -exec chmod a+r {} \; -print)" || modefail=1; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
       {{- end }}
       {{- end }}
       # STOP IF ANYTHING STAYED UNREADABLE: the outcome is read, not chmod's
       # exit. A listing that fails stops the loader too, and says so in a
       # line of its own. A failed mode change with nothing left unreadable is
-      # a warning and no stop.
+      # a warning and no stop. The warning names the first five paths whose
+      # mode change failed; when the walk failed and named none, it says so.
       lrc=0; left="$(find{{ range $seen }} "/shared/{{ . }}"{{ end }} \( \( -type d ! -perm -555 \) -o \( -type f ! -perm -444 \) \) -print)" || lrc=$?
       if [ "$lrc" != 0 ]; then echo "bundle-loader: could not list every copy (find ended $lrc), so cannot tell that every user can read them"; fi
       if [ -n "$left" ]; then echo "bundle-loader: not readable by every user after the mode step, first five:"; echo "$left" | head -n 5; fi
       if [ "$lrc" != 0 ] || [ -n "$left" ]; then exit 1; fi
-      if [ "$modefail" != 0 ]; then echo "bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on"; fi
+      if [ "$modefail" != 0 ]; then
+        echo "bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on"
+        if [ -n "$failed" ]; then echo "bundle-loader: the mode change failed on, first five:"; echo "$failed" | head -n 5
+        else echo "bundle-loader: the walk that changes modes ended with an error and named no path"; fi
+      fi
       {{- end }}
   resources:
     {{- toYaml .root.Values.bundle.initResources | nindent 4 }}

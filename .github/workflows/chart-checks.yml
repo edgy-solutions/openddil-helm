@@ -329,7 +329,7 @@ jobs:
 
       # What the loader's last step DOES, where the render test above holds only its text: the script is read
       # from a piped render (never saved) and run by sh over a made-up bundle in a temp folder, with stand-ins
-      # for chmod and find where a case says so. Not the bundle image's own shell and find: that is a run in a
+      # for chmod, find and cp where a case says so. Not the bundle image's own shell and find: that is a run in a
       # container, and no step here. Exit 2 (no python with PyYAML) fails the step too.
       - name: PEP gateway loader run test
         run: bash scripts/tests/test_pep_gateway_loader_run.sh
@@ -347,6 +347,20 @@ jobs:
             cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qF -- "FAIL M file 640" /tmp/pep-gw-red4.log || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
           echo "red-check green: FAIL M file 640"
+
+      # The same for folders, on its own copy: the listing's mask no longer asks for the group's search bit
+      # (-545 for -555), so a folder its group cannot enter is no longer listed. One bit, so that only the case
+      # of a folder lacking that bit can catch it. The test must exit non-zero AND print that case.
+      - name: PEP gateway loader run red-check, the listing's mask for folders
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant5
+          sed -i 's|-type d ! -perm -555|-type d ! -perm -545|' /tmp/pep-gw-plant5/templates/_helpers.tpl
+          if cmp -s openddil-demo/templates/_helpers.tpl /tmp/pep-gw-plant5/templates/_helpers.tpl; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant5 bash scripts/tests/test_pep_gateway_loader_run.sh > /tmp/pep-gw-red5.log 2>&1; then
+            cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL M folder 745" /tmp/pep-gw-red5.log || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
+          echo "red-check green: FAIL M folder 745"
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments

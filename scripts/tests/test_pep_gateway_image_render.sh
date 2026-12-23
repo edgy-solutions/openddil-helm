@@ -44,15 +44,17 @@
 #       makes the workloads run: the gateway image is probed; the stock image
 #       is probed exactly when a container still runs it; and the hook's list
 #       differs from the off render's by those two images and nothing else
-#   G10 the bundle loader of every pep pod ends with twelve lines, after the
-#       script the off render has, unchanged: one that starts a count, six
-#       that give every user read access to its three copies (folders: read
-#       and search) and count a mode change that failed, then five that list
-#       what still lacks it, stop the loader when the list is not empty or
-#       the listing failed, and warn when only a mode change failed; no
-#       other loader has them (that half is G2's equality). The gateway
-#       image runs as its own user. What the twelve lines DO is not shown by
-#       a render: test_pep_gateway_loader_run.sh runs them.
+#   G10 the bundle loader of every pep pod ends with seventeen lines, after
+#       the script the off render has, unchanged: two that start a count and
+#       a list of failed mode changes, six that give every user read access
+#       to its three copies (folders: read and search) and keep each path
+#       whose mode change failed, then four that list what still lacks it
+#       and stop the loader when the list is not empty or the listing
+#       failed, and five that warn when only a mode change failed, with the
+#       first five paths it failed on; no other loader has them (that half
+#       is G2's equality). The gateway image runs as its own user. What the
+#       seventeen lines DO is not shown by a render:
+#       test_pep_gateway_loader_run.sh runs them.
 #   G11 the pod-level group: with handle state on, every pep pod sets fsGroup
 #       and nothing else at pod level (the handle volume has to be writable by
 #       the image's user); with it off, no pep pod sets a pod-level
@@ -62,7 +64,9 @@
 #       a float's text is in exponent form) or as text. Two forms from a
 #       values file give a number nobody typed, and are held here so a
 #       change shows: null gives the default, and a number written with a
-#       leading zero and no quotes is read as octal before the chart sees it
+#       leading zero and no quotes is read as octal before the chart sees
+#       it, or, with an 8 or a 9 among its digits, as the decimal number
+#       without the zero
 #
 # Exit: 0 all pass, 1 a failure, 2 not run (no helm, or no PyYAML).
 # Env: CHART (default ../../openddil-demo), BASE_CHART (optional).
@@ -180,19 +184,25 @@ elif mode == "g2":
             if c.get("name") == "bundle-loader":
                 return c
         return {"command": ["", "", ""]}
-    # the twelve lines G10 expects after the off script, comment lines aside:
-    # one that starts the count of failed mode changes, six that set the
-    # modes, then the list of what stayed unreadable, the two lines said
-    # about it, the stop and the warning
-    FIND = ["modefail=0"]
-    FIND += ["m=\"$(find \"/shared/%s\" -type %s ! -exec chmod %s {} \\; -print)\" || modefail=1; [ -z \"$m\" ] || modefail=1" % (dst, kind, mode)
+    # the seventeen lines G10 expects after the off script, comment lines
+    # and indents aside: two that start the count and the list of failed
+    # mode changes, six that set the modes, then the list of what stayed
+    # unreadable, the two lines said about it, the stop, and the five lines
+    # of the warning
+    # (\x27 is a single quote: this reader sits inside a single-quoted string)
+    FIND = ["modefail=0; failed=\"\"", "nl=\"$(printf \x27\\nx\x27)\"; nl=\"${nl%x}\""]
+    FIND += ["m=\"$(find \"/shared/%s\" -type %s ! -exec chmod %s {} \\; -print)\" || modefail=1; if [ -n \"$m\" ]; then modefail=1; failed=\"${failed}${failed:+$nl}$m\"; fi" % (dst, kind, mode)
              for dst in ("app", "ontology", "baselines") for kind, mode in (("d", "a+rx"), ("f", "a+r"))]
     FIND += [
         "lrc=0; left=\"$(find \"/shared/app\" \"/shared/ontology\" \"/shared/baselines\" \\( \\( -type d ! -perm -555 \\) -o \\( -type f ! -perm -444 \\) \\) -print)\" || lrc=$?",
         "if [ \"$lrc\" != 0 ]; then echo \"bundle-loader: could not list every copy (find ended $lrc), so cannot tell that every user can read them\"; fi",
         "if [ -n \"$left\" ]; then echo \"bundle-loader: not readable by every user after the mode step, first five:\"; echo \"$left\" | head -n 5; fi",
         "if [ \"$lrc\" != 0 ] || [ -n \"$left\" ]; then exit 1; fi",
-        "if [ \"$modefail\" != 0 ]; then echo \"bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on\"; fi",
+        "if [ \"$modefail\" != 0 ]; then",
+        "echo \"bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on\"",
+        "if [ -n \"$failed\" ]; then echo \"bundle-loader: the mode change failed on, first five:\"; echo \"$failed\" | head -n 5",
+        "else echo \"bundle-loader: the walk that changes modes ended with an error and named no path\"; fi",
+        "fi",
     ]
     loader_bad, group_bad = [], []
     for d, c in peps(docs):
@@ -293,7 +303,7 @@ print("ok" if r["equal"] and (shape != "tiers" or r["stock"]) and not missing el
   g10="$(printf '%s' "$g2" | "$PY" -c '
 import sys, json
 r = json.load(sys.stdin)
-print("ok" if not r["loader"] else "the loader script is not the off script plus the eight lines in: " + ", ".join(r["loader"]))
+print("ok" if not r["loader"] else "the loader script is not the off script plus the seventeen typed lines in: " + ", ".join(r["loader"]))
 ')"
   if [ "$g10" = ok ] && [ "$g2ok" = ok ]; then pass "G10 $shape: the loader of each of $want pep pod(s) ends by making its three copies readable and stopping when one is not, and no other loader does"
   else fail "G10 $shape: ${g10:-not read} (G2: $g2ok)"; fi
@@ -460,9 +470,12 @@ group_is "a values file's 2000000.0" 2000000 -f - < <(group_file 2000000.0)
 # Two forms that give a number nobody typed. Neither is the chart's doing, and
 # the chart cannot see either: a null takes the key away, so the default
 # applies; and the values reader takes a number with a leading zero and no
-# quotes as octal, so 010001 arrives as 4097. In quotes it is refused (G6).
+# quotes as octal, so 010001 arrives as 4097. With an 8 or a 9 among the
+# digits it cannot be octal, and the reader takes it as the decimal number
+# without the zero: 010009 arrives as 10009. In quotes both are refused (G6).
 group_is "a values file's null (the default applies)" 10001 -f - < <(group_file null)
 group_is "a values file's 010001 without quotes (read as octal)" 4097 -f - < <(group_file 010001)
+group_is "a values file's 010009 without quotes (a 9 among the digits: read as decimal, the zero dropped)" 10009 -f - < <(group_file 010009)
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "test_pep_gateway_image_render.sh: ALL PASS"; else echo "test_pep_gateway_image_render.sh: $FAIL FAILED"; fi

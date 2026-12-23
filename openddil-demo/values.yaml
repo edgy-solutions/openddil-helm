@@ -2479,7 +2479,8 @@ releasability:
     # switch is on. The bundle loader of the two PEP pods ends by giving every
     # user read access to its copies, and stops with exit 1 when a copy stays
     # unreadable, or when it cannot list its copies to tell. A mode change
-    # that fails while every copy is readable is one warning line and no stop.
+    # that fails while every copy is readable is a warning and no stop; the
+    # warning names the first five paths it failed on.
     # Only folders and plain files are listed: a link is not, so a link in
     # the bundle to a file the image's user cannot read is not caught here.
     # After a stop the pod does not start. The loader is retried with a
@@ -2498,7 +2499,9 @@ releasability:
     # its digits in quotes, and need not name a group the image knows. Any
     # other form refuses at render. Write it without a leading zero: in a
     # values file, 010001 without quotes is read as octal before the chart
-    # sees it and sets 4097, and the chart cannot tell; in quotes it refuses.
+    # sees it and sets 4097. With an 8 or a 9 among the digits it cannot be
+    # octal and is read as the decimal number without the zero: 010009 sets
+    # 10009. The chart cannot tell either; in quotes both refuse.
     # A null here sets the default, 10001.
     gatewayImage:
       enabled: false
