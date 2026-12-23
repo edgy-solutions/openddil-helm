@@ -463,7 +463,10 @@ spec:
         {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" $root) | nindent 8 }}
       containers:
         - name: pep
-          image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}
+          image: {{ include "openddil.pepImage" $root }}
+          {{- /* The image is the stock python image by default. With
+                 releasability.pep.gatewayImage.enabled it is the built gateway
+                 image instead; the source and the command stay the same. */}}
           # Stdlib-only source from the bundle, run by a stock python image.
           # No pip, so no network at boot and nothing to resolve — a component
           # whose job is to refuse requests must not have a dependency that

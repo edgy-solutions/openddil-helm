@@ -2449,10 +2449,26 @@ releasability:
   pep:
     image:
       # A stock python image running stdlib-only source from the bundle. No
-      # openddil image to build, no wheels to resolve at start-up.
+      # openddil image to build, no wheels to resolve at start-up. Also the
+      # image of the realm init steps and the exercise control adapter, which
+      # stay on it whatever gatewayImage says.
       repository: python
       tag: "3.11-slim"
       digest: "sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce"
+    # The image the PEP containers run when the gateway source imports
+    # third-party libraries. Off: the PEP runs on the stock image above, as
+    # before. On: the two PEP containers (the hub's and each tier's) run this
+    # image instead. The source still comes from the bundle at /app and the
+    # command is unchanged, so this image supplies only the interpreter and
+    # the libraries its requirements file pins. It must be built from the same
+    # gateway source commit the bundle carries. A digest or a tag is required
+    # when enabled: the global image tag is not a pin for an image that has to
+    # match the bundle.
+    gatewayImage:
+      enabled: false
+      name: gateway
+      tag: ""
+      digest: ""
     appVolumeSize: 8Mi
     logLevel: INFO
     # Optional per-source band table for the hub PEP, as JSON text. Empty (the default) means off: nothing

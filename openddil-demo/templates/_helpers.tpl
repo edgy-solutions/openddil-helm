@@ -129,6 +129,37 @@ Pass the .image block directly (NOT wrapped in a dict) — the helper reads
 {{- end }}
 
 {{/*
+Image reference for the two PEP containers (the hub's and each tier's).
+Off (the default): the stock image of releasability.pep.image, as before.
+On (releasability.pep.gatewayImage.enabled): the built gateway image, rendered
+like every other OpenDDIL image. A digest or a tag is required then, because the
+global image tag is not a pin for an image that has to match the bundle. The
+switch must be a real boolean, so the string "false" cannot turn it on.
+
+Usage: include "openddil.pepImage" $   (the root context)
+*/}}
+{{- define "openddil.pepImage" -}}
+{{- $pep := .Values.releasability.pep -}}
+{{- $g := $pep.gatewayImage | default dict -}}
+{{- if hasKey $g "enabled" -}}
+{{- if not (kindIs "bool" $g.enabled) -}}
+{{- fail (printf "releasability.pep.gatewayImage.enabled must be true or false, got %s %v" (kindOf $g.enabled) $g.enabled) -}}
+{{- end -}}
+{{- end -}}
+{{- if $g.enabled -}}
+{{- if and (not $g.digest) (not $g.tag) -}}
+{{- fail "releasability.pep.gatewayImage: a digest or a tag is required when enabled" -}}
+{{- end -}}
+{{- if not $g.name -}}
+{{- fail "releasability.pep.gatewayImage.name is required when enabled" -}}
+{{- end -}}
+{{ include "openddil.image" (dict "name" $g.name "tag" $g.tag "digest" $g.digest "root" .) }}
+{{- else -}}
+{{ include "openddil.thirdPartyImage" (dict "repository" $pep.image.repository "tag" $pep.image.tag "digest" $pep.image.digest "root" .) }}
+{{- end -}}
+{{- end }}
+
+{{/*
 Image reference for the exercise reset runner (exerciseControl.resetJob.image).
 Follows global.imageRegistry/imagePrefix like every other OpenDDIL image, so
 a deployment that mirrors images overrides the registry once. A non-empty

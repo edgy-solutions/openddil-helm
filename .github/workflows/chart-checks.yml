@@ -27,6 +27,7 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_gateway_image_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -58,6 +59,7 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_gateway_image_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -272,6 +274,25 @@ jobs:
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
+
+      # releasability.pep.gatewayImage: off renders as before, on switches only the two PEP containers' image,
+      # and the refusals. Piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
+      - name: PEP gateway image render test
+        run: bash scripts/tests/test_pep_gateway_image_render.sh
+
+      # One plant: the hub PEP's image put back to the stock-image expression. The test must exit non-zero
+      # AND print the G1 line it breaks. The plant is applied to a copy of the chart (no render is saved) and
+      # confirmed applied with cmp.
+      - name: PEP gateway image red-check
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant
+          sed -i '/- name: pep$/{n;s|image: {{ include "openddil.pepImage" \$root }}|image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}|}' /tmp/pep-gw-plant/templates/releasability.yaml
+          if cmp -s openddil-demo/templates/releasability.yaml /tmp/pep-gw-plant/templates/releasability.yaml; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant bash scripts/tests/test_pep_gateway_image_render.sh > /tmp/pep-gw-red.log 2>&1; then
+            cat /tmp/pep-gw-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL G1 hub" /tmp/pep-gw-red.log || { cat /tmp/pep-gw-red.log; echo "RED CHECK FAILED: failed, but without the G1 line"; exit 1; }
+          echo "red-check green: FAIL G1 hub"
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
