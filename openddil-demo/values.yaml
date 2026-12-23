@@ -2477,11 +2477,15 @@ releasability:
     # digest wherever the registry is the one the image was published to.
     # The image runs as its own user, not as root. Two things follow when the
     # switch is on. The bundle loader of the two PEP pods ends by giving every
-    # user read access to its copies. And with handleState on, the pod sets
-    # fsGroup below, so the handle volume is writable by that user; a storage
-    # driver that cannot change a volume's owner leaves that to the folder's
-    # own mode. fsGroup is a whole number from 1 to 2147483647 and need not
-    # name a group the image knows.
+    # user read access to its copies, and stops with exit 1 when a copy stays
+    # unreadable. And with handleState on, the pod sets fsGroup below, so the
+    # handle volume is writable by that user; a storage driver that cannot
+    # change a volume's owner leaves that to the folder's own mode.
+    # fsGroup is a pod-level setting, not a setting of the handle volume: the
+    # group is added to every container of the pod, the loader included, and
+    # asked of every volume of the pod, the bundle copy included.
+    # fsGroup is a whole number from 1 to 2147483647, given as a number or as
+    # its digits in quotes, and need not name a group the image knows.
     gatewayImage:
       enabled: false
       name: gateway

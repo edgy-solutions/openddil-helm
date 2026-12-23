@@ -155,6 +155,10 @@ The number need not exist in the image. With handle state off the pod mounts
 nothing it writes, and the bundle copy is made readable by the loader itself
 (openddil.bundleInit, "readable"), so no group is set.
 
+It is a pod-level setting, so it is not the handle volume's alone: the group
+is added to every container of the pod, the loader included, and asked of
+every volume of the pod, the bundle copy included.
+
 Whether the volume really changes hands is the storage driver's part: a
 driver that does not support ownership changes leaves the folder as it made it.
 
@@ -168,15 +172,24 @@ Usage: include "openddil.pepPodSecurity" $   (the root context)
 {{- $g := .Values.releasability.pep.gatewayImage -}}
 {{- $grp := 10001 -}}
 {{- if hasKey $g "fsGroup" -}}{{- $grp = $g.fsGroup -}}{{- end -}}
-{{- if not (regexMatch "^[1-9][0-9]{0,9}$" (toString $grp)) -}}
-{{- fail (printf "releasability.pep.gatewayImage.fsGroup must be a whole number from 1 to 2147483647, got %s" (toJson $grp)) -}}
+{{- /* The value by its type. A number in a values file arrives as a float,
+       and a float's text is in exponent form from 1000000 up, so the number
+       is never read through its text: a float must be whole, an integer is
+       taken as it is, and text must be digits with no leading zero. */ -}}
+{{- $n := 0 -}}
+{{- if kindIs "float64" $grp -}}
+{{- if eq (float64 (int64 $grp)) $grp -}}{{- $n = int64 $grp -}}{{- end -}}
+{{- else if or (kindIs "int64" $grp) (kindIs "int" $grp) -}}
+{{- $n = int64 $grp -}}
+{{- else if kindIs "string" $grp -}}
+{{- if regexMatch "^[1-9][0-9]{0,9}$" (toString $grp) -}}{{- $n = int64 (toString $grp) -}}{{- end -}}
 {{- end -}}
-{{- if gt (int64 (toString $grp)) 2147483647 -}}
+{{- if or (lt $n 1) (gt $n 2147483647) -}}
 {{- fail (printf "releasability.pep.gatewayImage.fsGroup must be a whole number from 1 to 2147483647, got %s" (toJson $grp)) -}}
 {{- end -}}
 {{- if (.Values.releasability.pep.handleState | default dict).enabled -}}
 securityContext:
-  fsGroup: {{ int64 (toString $grp) }}
+  fsGroup: {{ $n }}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -259,7 +272,8 @@ image digest comes from openddil.bundleLoaderDigest.
 
 Optional `readable` (set by the two PEP Deployments when the gateway image is
 on, by nothing else): the loader's last step gives every user read access to
-what it copied, and search access to the folders. The loader runs as the
+what it copied, and search access to the folders, then lists what still lacks
+it and stops with exit 1 when the list is not empty. The loader runs as the
 bundle image's user and its copies belong to that user; the gateway image runs
 as another, which could not read a file copied without read access for others
 (a deployment layer file, or a bundle built without the mode step). Off, the
@@ -351,6 +365,10 @@ subPath-mounts /shared/<dst> at the target absolute path.
       find "/shared/{{ .dst }}" -type f -exec chmod a+r {} \;
       {{- end }}
       {{- end }}
+      # STOP IF ANYTHING STAYED UNREADABLE: a chmod that fails inside -exec
+      # does not make find fail, so the outcome is read, not chmod's exit.
+      left="$(find{{ range $seen }} "/shared/{{ . }}"{{ end }} \( \( -type d ! -perm -555 \) -o \( -type f ! -perm -444 \) \) -print)"
+      if [ -n "$left" ]; then echo "bundle-loader: not readable by every user after the mode step, first five:"; echo "$left" | head -n 5; exit 1; fi
       {{- end }}
   resources:
     {{- toYaml .root.Values.bundle.initResources | nindent 4 }}

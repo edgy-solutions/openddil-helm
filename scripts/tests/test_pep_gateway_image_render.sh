@@ -32,8 +32,10 @@
 #   G6  refusals: no pin, a string for the switch, no name, a digest that is
 #       not sha256: and 64 lowercase hex characters (eight forms, two of them
 #       a good digest with a blank in front or a line end after it), and an
-#       fsGroup that is not a whole number from 1 to 2147483647 (five forms,
-#       with handle state off, and one with it on)
+#       fsGroup that is not a whole number from 1 to 2147483647 (twelve
+#       forms with handle state off, and one with it on). The forms cover the
+#       three types a value arrives as: an integer from --set, a float from a
+#       values file or --set-json, and text
 #   G7  off is off: with a digest set, with handle state and an fsGroup set,
 #       and with an fsGroup the on render would refuse
 #   G8  defaults: the switch does nothing where no PEP renders
@@ -41,14 +43,20 @@
 #       makes the workloads run: the gateway image is probed; the stock image
 #       is probed exactly when a container still runs it; and the hook's list
 #       differs from the off render's by those two images and nothing else
-#   G10 the bundle loader of every pep pod ends with six lines that give every
-#       user read access to its three copies (folders: read and search), after
-#       the script the off render has, unchanged; no other loader has them
-#       (that half is G2's equality). The gateway image runs as its own user.
+#   G10 the bundle loader of every pep pod ends with eight lines, after the
+#       script the off render has, unchanged: six that give every user read
+#       access to its three copies (folders: read and search), then two that
+#       list what still lacks it and stop the loader when the list is not
+#       empty; no other loader has them (that half is G2's equality). The
+#       gateway image runs as its own user. What the eight lines DO is not
+#       shown by a render.
 #   G11 the pod-level group: with handle state on, every pep pod sets fsGroup
 #       and nothing else at pod level (the handle volume has to be writable by
 #       the image's user); with it off, no pep pod sets a pod-level
-#       securityContext; off with handle state on sets none either
+#       securityContext; off with handle state on sets none either. The
+#       group is rendered as the same number whether it came as an integer,
+#       as a whole float (a values file's number, also from 1000000 up, where
+#       a float's text is in exponent form) or as text
 #
 # Exit: 0 all pass, 1 a failure, 2 not run (no helm, or no PyYAML).
 # Env: CHART (default ../../openddil-demo), BASE_CHART (optional).
@@ -166,9 +174,14 @@ elif mode == "g2":
             if c.get("name") == "bundle-loader":
                 return c
         return {"command": ["", "", ""]}
-    # the six lines G10 expects after the off script, comment lines aside
+    # the eight lines G10 expects after the off script, comment lines aside:
+    # six that set the modes, then the list of what stayed unreadable and the stop
     FIND = ["find \"/shared/%s\" -type %s -exec chmod %s {} \\;" % (dst, kind, mode)
             for dst in ("app", "ontology", "baselines") for kind, mode in (("d", "a+rx"), ("f", "a+r"))]
+    FIND += [
+        "left=\"$(find \"/shared/app\" \"/shared/ontology\" \"/shared/baselines\" \\( \\( -type d ! -perm -555 \\) -o \\( -type f ! -perm -444 \\) \\) -print)\"",
+        "if [ -n \"$left\" ]; then echo \"bundle-loader: not readable by every user after the mode step, first five:\"; echo \"$left\" | head -n 5; exit 1; fi",
+    ]
     loader_bad, group_bad = [], []
     for d, c in peps(docs):
         key = d["metadata"]["name"] + "/" + d["kind"]
@@ -268,9 +281,9 @@ print("ok" if r["equal"] and (shape != "tiers" or r["stock"]) and not missing el
   g10="$(printf '%s' "$g2" | "$PY" -c '
 import sys, json
 r = json.load(sys.stdin)
-print("ok" if not r["loader"] else "the loader script is not the off script plus the six lines in: " + ", ".join(r["loader"]))
+print("ok" if not r["loader"] else "the loader script is not the off script plus the eight lines in: " + ", ".join(r["loader"]))
 ')"
-  if [ "$g10" = ok ] && [ "$g2ok" = ok ]; then pass "G10 $shape: the loader of each of $want pep pod(s) ends by making its three copies readable, and no other loader does"
+  if [ "$g10" = ok ] && [ "$g2ok" = ok ]; then pass "G10 $shape: the loader of each of $want pep pod(s) ends by making its three copies readable and stopping when one is not, and no other loader does"
   else fail "G10 $shape: ${g10:-not read} (G2: $g2ok)"; fi
   g11="$(printf '%s' "$g2" | "$PY" -c '
 import sys, json
@@ -376,6 +389,15 @@ bad_group "a negative fsGroup is refused" --set releasability.pep.gatewayImage.f
 bad_group "an fsGroup that is not a number is refused" --set-string releasability.pep.gatewayImage.fsGroup=pep
 bad_group "an fsGroup with a fraction is refused" --set releasability.pep.gatewayImage.fsGroup=1.5
 bad_group "an fsGroup of 4294967296 is refused" --set releasability.pep.gatewayImage.fsGroup=4294967296
+# The same rule for the two other types a value arrives as. A float is what
+# a values file's number is; --set-json gives one without a file.
+bad_group "a float fsGroup of 2147483648 is refused" --set-json releasability.pep.gatewayImage.fsGroup=2147483648
+bad_group "a float fsGroup with a fraction is refused" --set-json releasability.pep.gatewayImage.fsGroup=10001.5
+bad_group "a text fsGroup with a leading zero is refused" --set-string releasability.pep.gatewayImage.fsGroup=010001
+bad_group "a text fsGroup with a fraction is refused" --set releasability.pep.gatewayImage.fsGroup=10001.0
+bad_group "a list for fsGroup is refused" --set-json 'releasability.pep.gatewayImage.fsGroup=[10001]'
+bad_group "true for fsGroup is refused" --set-json releasability.pep.gatewayImage.fsGroup=true
+bad_group "an empty text fsGroup is refused" --set-string releasability.pep.gatewayImage.fsGroup=
 bad_group "an fsGroup of 0 is refused with handle state on too" --set releasability.pep.gatewayImage.fsGroup=0 \
   --set releasability.pep.handleState.enabled=true
 
@@ -394,6 +416,25 @@ s="$(printf '%s' "$OFFHANDLE" | "$PY" -c "$READER" sc)"
 if [ "$s" = "[null]" ]; then pass "G11 hub: off with handle state on sets no pod-level securityContext on the pep pod"; else fail "G11 hub: off with handle state on gave $s"; fi
 s="$(render "$CHART" "${HUB[@]}" "${ON_ARGS[@]}" "${HANDLE[@]}" --set releasability.pep.gatewayImage.fsGroup=12345 | "$PY" -c "$READER" sc)"
 if [ "$s" = '[{"fsGroup": 12345}]' ]; then pass "G11 hub: on with handle state on and fsGroup=12345 sets that group"; else fail "G11 hub: fsGroup=12345 gave $s"; fi
+
+# G11, the forms a group may come in. Each must render the one number, as a
+# number. From 1000000 up a float's text is in exponent form: a check that
+# reads the number through its text refuses a values file's 2000000.
+group_is() { # label, the number wanted, helm args... (a values file may come on stdin, with -f -)
+  local label="$1" want="$2" s
+  shift 2
+  s="$(render "$CHART" "${HUB[@]}" "${ON_ARGS[@]}" "${HANDLE[@]}" "$@" | "$PY" -c "$READER" sc)"
+  if [ "$s" = "[{\"fsGroup\": $want}]" ]; then pass "G11 hub: $label sets fsGroup $want"; else fail "G11 hub: $label gave ${s:-nothing}, wanted fsGroup $want"; fi
+}
+group_file() { printf 'releasability:\n  pep:\n    gatewayImage:\n      fsGroup: %s\n' "$1"; }
+group_is "the text 10001" 10001 --set-string releasability.pep.gatewayImage.fsGroup=10001 </dev/null
+group_is "the float 10001.0" 10001 --set-json releasability.pep.gatewayImage.fsGroup=10001.0 </dev/null
+group_is "the float 1e4" 10000 --set-json releasability.pep.gatewayImage.fsGroup=1e4 </dev/null
+group_is "the float 2000000" 2000000 --set-json releasability.pep.gatewayImage.fsGroup=2000000 </dev/null
+group_is "the float 2147483647" 2147483647 --set-json releasability.pep.gatewayImage.fsGroup=2147483647 </dev/null
+group_is "the integer 2147483647" 2147483647 --set releasability.pep.gatewayImage.fsGroup=2147483647 </dev/null
+group_file 2000000 | group_is "a values file's 2000000" 2000000 -f -
+group_file 10001.0 | group_is "a values file's 10001.0" 10001 -f -
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "test_pep_gateway_image_render.sh: ALL PASS"; else echo "test_pep_gateway_image_render.sh: $FAIL FAILED"; fi
