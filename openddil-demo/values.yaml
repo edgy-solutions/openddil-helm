@@ -239,27 +239,31 @@ regionFanIn:
 # partition: the topic held 533-642 MiB on edge A and 377-591 MiB on edge B,
 # its largest partition 123-155 and 53-79 MiB, and 285-394 and 46-261 MiB
 # sat above the limits. What sits above a limit is what the first upgrade
-# is set to remove: at 10Gi about three fifths of what this topic holds
-# on such an edge, as P2 may be, and not a tenth. It is not a tested bound
-# either way: the segments already on disk are 128 MiB and go whole, so a
-# partition can lose less than what is above its limit, or more. Two more
-# topics were above their limit at some of those reads, by less:
-# link-heartbeat on edge A (4-16 MiB of 37-49) and derived-sustainment on
-# edge B (up to 10 MiB of 175). A third edge of the same lab, on a 39 GiB
-# volume, was under every limit at every read.
-# With volumeSize stated at 23Gi or more nothing was above a limit at the
-# fifth read (23 Dec 2026). That figure rose from 20Gi to 23Gi across the
-# five reads, about 1Gi a day, as the largest partition grew: it is a
-# reading with a date and not a rule, so take your own.
-# volumeSize is one value for every edge, so the smallest edge volume sets
-# its ceiling: the budget at the stated size has to fit what that volume
-# can give the broker. On this lab that was the 39 GiB edge, with about
-# 19 GiB free, which put the ceiling near 26Gi. When no value is both high
-# enough to keep every partition and low enough for the smallest volume:
-# state the ceiling and expect the first upgrade to trim the partitions
-# above their limit (read first whether their reader is behind), or raise
-# that topic's percent at another's cost, or give the smallest edge a
-# larger volume.
+# is set to remove: at 10Gi about three fifths of what this topic held on
+# edge A and over two fifths on edge B, as P2 may be, and not a tenth. It
+# is not a tested bound either way: the segments already on disk are
+# 128 MiB and go whole, so a partition can lose less than what is above
+# its limit, or more. Two more topics were above their limit at some of
+# those reads, by less: link-heartbeat on edge A (4-16 MiB of 37-49) and
+# derived-sustainment on edge B (up to 10 MiB of 175). A third edge of the
+# same lab, on a smaller volume, was under every limit at every read.
+# A volumeSize stated high enough puts every partition under its limit.
+# How high is a reading and not a rule: it rises as the largest partition
+# grows, so take your own on the day.
+# volumeSize is one value for every edge, so the edge whose disk has the
+# least room sets its ceiling: the budget at the stated size has to fit
+# what that disk can give the broker, and a disk shared with another
+# broker gives less than its free space. When no value is both high enough
+# to keep every partition and low enough for that disk, there are three
+# ways out:
+#   - state the highest size that disk allows, and accept that the first
+#     upgrade trims the partitions still above their limit. Whether their
+#     reader has already read what goes is something no script here reads
+#     today;
+#   - raise that topic's percent by lowering another's. Only a topic with
+#     an entry here has a percent to give;
+#   - give that edge a larger disk. A larger claim alone does nothing
+#     where the storage class does not enforce a claim's size.
 # Seven days of P1 do not fit at
 # 10Gi (derived-sustainment needs about 1.3 GiB against 220 MiB); they fit
 # from about 35Gi. P0 at seven days needs under 30 MiB. The compacted
