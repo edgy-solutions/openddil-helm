@@ -707,6 +707,15 @@ spec:
               value: "telemetry-latest-state"
             - name: ASSET_REGISTRY_OUTPUT_TOPIC
               value: {{ .Values.assetRegistry.outputTopic | quote }}
+            {{- /* The tier this registry runs at. The service writes it as the
+                   minting tier of every identity it mints, and an image
+                   that mints identities exits at start without it. Not
+                   rendered while assetRegistry.tier is empty: the chart
+                   never guesses it. */}}
+            {{- with (include "openddil.assetRegistryTier" .) }}
+            - name: ASSET_REGISTRY_TIER
+              value: {{ . | quote }}
+            {{- end }}
             # The site table, when the deployment supplies one
             # (edgeAssignment.configMap). Without it every asset assigns to
             # "unspecified" via the service's built-in fallback (still
