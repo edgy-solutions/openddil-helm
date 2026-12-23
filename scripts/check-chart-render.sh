@@ -3323,11 +3323,49 @@ render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g31
 # a root node with another id, must not send a region to a broker of that name.
 render --set tierNode.enabled=true --set 'tierNode.tiers={region-east,root}' | "$PY" -c "$g31_py" tiernode-list-names-root || fail=1
 render --set tierNode.enabled=true --set tierNode.rootId=top | "$PY" -c "$g31_py" tiernode-root-renamed || fail=1
+# Two shapes no line above renders: a list of the edges alone, and the list of
+# every tier with link control (the link control render above has the empty
+# list). The list of every tier is address-checked too, so the comparison
+# below never rests on two renders nobody parsed.
+g31_all='tierNode.tiers={edge-01,edge-02,edge-03,region-east,region-west}'
+render --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,edge-02,edge-03}' | "$PY" -c "$g31_py" tiernode-edges-only || fail=1
+# With the edges alone in the list no region is managed, so every relay goes
+# to hq. The address check cannot see a relay sent to the wrong broker when
+# that broker exists, and a region's broker always does: a helper that
+# ignored the list passed every line of this guard until this one.
+g31_dest_py='
+import sys, yaml
+label, want = sys.argv[1], sys.argv[2]
+seen = []
+for d in yaml.safe_load_all(sys.stdin):
+    if not d or d.get("kind") == "Secret": continue
+    spec = ((d.get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        for e in c.get("env") or []:
+            if e.get("name") == "DEST_HOST":
+                seen.append(("%s/%s" % (d.get("kind"), d["metadata"]["name"]), e.get("value")))
+if len(seen) < 3:
+    print("  FAIL [%s]: %d relay destination(s) in the render, fewer than the three edges -- this check proved nothing" % (label, len(seen)))
+    sys.exit(1)
+bad = ["%s goes to %s" % s for s in seen if s[1] != want]
+for b in bad:
+    print("  FAIL [%s]: %s, not to %s" % (label, b, want))
+if bad:
+    sys.exit(1)
+print("  ok   [%s]: %d relay destination(s), each %s" % (label, len(seen), want))
+'
+render --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,edge-02,edge-03}' | "$PY" -c "$g31_dest_py" tiernode-edges-only-go-to-hq t-redpanda-hq || fail=1
+render --set tierNode.enabled=true --set "$g31_all" | "$PY" -c "$g31_py" tiernode-every-tier || fail=1
+render --set tierNode.enabled=true --set "$g31_all" --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-every-tier-linkcontrol || fail=1
+# A region whose parent is an id that is no tier, with that id in the tier
+# list: the parent has no broker, so the region bridges to hq. Before the fix
+# the list made the id "managed" and the region dialled a broker of that name.
+g31_orphan=(--set 'regions[0].id=region-east' --set 'regions[0].parent=nowhere' --set 'regions[1].id=region-west')
+render --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}' | "$PY" -c "$g31_py" tiernode-list-names-unknown-parent || fail=1
 # An empty tier list means every derived tier, so it renders exactly what the
 # list naming each of them renders. The ids are the default values' edges and
 # regions. An empty render cannot pass: the shapes above refuse one, and the
 # hash of nothing is refused here.
-g31_all='tierNode.tiers={edge-01,edge-02,edge-03,region-east,region-west}'
 g31_none=$(printf '' | sha256sum)
 g31_empty=$(render --set tierNode.enabled=true | sha256sum)
 g31_named=$(render --set tierNode.enabled=true --set "$g31_all" | sha256sum)
@@ -3338,6 +3376,39 @@ elif [ "$g31_empty" = "$g31_named" ]; then
 else
   echo "  FAIL [empty-list-equals-all]: the empty tier list and the list naming every tier render differently"; fail=1
 fi
+# g31_same <label> <what is the same> <args of render one> -- <args of render two>
+# passes when the two renders are the same bytes and neither is empty.
+g31_same() {
+  local label="$1" what="$2"; shift 2
+  local one=() two=() side=one a
+  for a in "$@"; do
+    if [ "$a" = "--" ]; then side=two; elif [ "$side" = one ]; then one+=("$a"); else two+=("$a"); fi
+  done
+  local h1 h2
+  h1=$(render "${one[@]}" | sha256sum); h2=$(render "${two[@]}" | sha256sum)
+  if [ "$h1" = "$g31_none" ] || [ "$h2" = "$g31_none" ]; then
+    echo "  FAIL [$label]: a render came back empty -- this check proved nothing"; fail=1
+  elif [ "$h1" = "$h2" ]; then
+    echo "  ok   [$label]: $what"
+  else
+    echo "  FAIL [$label]: expected the same bytes ($what), and the two renders differ"; fail=1
+  fi
+}
+# The same holds with link control on.
+g31_same empty-list-equals-all-linkcontrol "with link control, the empty tier list renders the same bytes as the list naming every tier" \
+  --set tierNode.enabled=true --set linkControl.enabled=true -- \
+  --set tierNode.enabled=true --set linkControl.enabled=true --set "$g31_all"
+# TODAY'S BEHAVIOUR, PINNED WHILE THE QUESTION IS OPEN: an id in the tier
+# list that is no tier is ignored without a word. A typed-wrong id therefore
+# drops that tier's kit silently. Whether the render should fail instead is
+# not decided; if it is made to fail, these two lines and the two renders
+# above that name such an id change with it.
+g31_same unknown-id-ignored "a tier list with an id that is no tier renders the same bytes as the list without it" \
+  --set tierNode.enabled=true --set 'tierNode.tiers={region-east,edge-99}' -- \
+  --set tierNode.enabled=true --set 'tierNode.tiers={region-east}'
+g31_same unknown-parent-falls-back-to-hq "naming a region's unknown parent in the tier list renders the same bytes as leaving it out" \
+  --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}' -- \
+  --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}'
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"
