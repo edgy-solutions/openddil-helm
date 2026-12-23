@@ -480,6 +480,21 @@ discover_restate_runtimes() {
     2>/dev/null | grep -E $'\t(.*,)?restate,' | cut -f1 || true
 }
 
+# --- sourced-read guard: begin ----------------------------------------------
+# A file that reads this script for its functions (RESET_SCENARIO_SOURCE_ONLY=1)
+# gets the discovery below as well: it sits above the line where a sourced read
+# returns. So that such a read can never ask a real cluster, the discovery then
+# runs against a `kubectl` function that answers nothing -- unless the reader
+# defined a `kubectl` function of its own first, which is then used and left
+# alone. The function is removed again straight after the discovery (see
+# "sourced-read guard: end"). A normal run never takes this branch.
+# Test: scripts/tests/test_reset_source_makes_no_cluster_call.sh.
+_RESET_SOURCE_GUARD=0
+if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" = 1 ] && ! declare -F kubectl >/dev/null; then
+  kubectl() { return 1; }
+  _RESET_SOURCE_GUARD=1
+fi
+
 mapfile -t POSTGRES_PODS < <(discover pods "^${RELEASE}-(postgres-hq|tier-pg-)")
 mapfile -t RESTATE_PODS  < <(discover_restate_runtimes)
 mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-" | grep -v -- '-connect-' || true)
@@ -565,6 +580,15 @@ while IFS= read -r _dsim; do
   $_is_declared || echo "   NOT A PRODUCER: ${_dsim} (no openddil.io/role=simulator label; reset leaves it running)"
 done < <(kubectl get deploy -n "$NS" -l app.kubernetes.io/name=dis-sim -o name 2>/dev/null \
            | sed 's#^[^/]*/##' || true)
+
+# --- sourced-read guard: end -------------------------------------------------
+# The discovery above is the last cluster read above the line where a sourced
+# read returns. Take the guard's function away again, so that a reader's own
+# stand-in on PATH, or one it defines next, is what its cases call.
+if [ "$_RESET_SOURCE_GUARD" = 1 ]; then
+  unset -f kubectl
+fi
+unset _RESET_SOURCE_GUARD
 
 # ===========================================================================
 # CENSUS — derive the quiesce set for phase 4 from measured reality instead
@@ -5832,7 +5856,10 @@ run_reset_sequence() {
 # a normal invocation never reaches this branch. Stops before the cluster
 # guard has any effect on the outcome (it already ran, harmlessly, above:
 # see the matching guard around the require-cluster.sh source line) and
-# before main ever calls a phase.
+# before main ever calls a phase. The discovery further up has already run by
+# this line: under the switch it ran against the reader's own `kubectl`
+# function, or against the empty one of the "sourced-read guard" there.
+# Sixteen files under scripts/tests read this file this way.
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" = 1 ]; then
   return 0
 fi

@@ -30,9 +30,16 @@ run scripts/tests/test_require_cluster_allowlist.sh
 run scripts/tests/test_require_cluster_incluster.sh
 run scripts/tests/test_tier_feed_profiled.py
 
-# The reset script's tests. All but the first source reset-scenario.sh before
-# their own kubectl stand-in exists, and its top level asks for pods and
-# deployments: run them through run-offline-tests.sh, never bare.
+# The reset script's tests. Sixteen files read reset-scenario.sh for its
+# functions. test_reset_simulator_discovery.sh defines its kubectl stand-in
+# before the read. The other fifteen (the twelve after it here and the three
+# that start a listener) read it before a stand-in of their own is on the
+# path, and the script's top level asks for pods and deployments in that
+# read. Since the script's sourced-read guard, that read asks an empty
+# function of the script's own; the first test below holds it to that.
+# Before the guard, a bare run of any of the fifteen asked whatever cluster
+# the caller's default context named.
+run scripts/tests/test_reset_source_makes_no_cluster_call.sh
 run scripts/tests/test_reset_simulator_discovery.sh
 run scripts/tests/test_reset_aggregator_check.sh
 run scripts/tests/test_reset_clear_declarations.sh

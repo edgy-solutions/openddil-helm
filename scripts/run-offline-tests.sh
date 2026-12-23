@@ -11,11 +11,15 @@
 #                                one of the two lines above after its first run.
 #
 # No test run from here can reach a cluster. A stand-in `kubectl` is first on
-# PATH for every test: it counts the call, prints nothing and ends 1. Several
-# reset tests source reset-scenario.sh before they define their own stand-in,
-# and the sourced script reads pods and deployments at its top level; run bare,
-# those tests ask whatever cluster the caller's default context names. Run
-# them through this script. The count is printed next to each test.
+# PATH for every test: it counts the call, prints nothing and ends 1. The
+# count is printed next to a test when it is not 0. Fifteen reset tests read
+# reset-scenario.sh before a stand-in of their own is on the path, and that
+# script reads pods and deployments at its top level. Since its sourced-read
+# guard the read asks an empty function of the script's own
+# (scripts/tests/test_reset_source_makes_no_cluster_call.sh holds it to
+# that), so those tests now show no count. Before the guard each read asked
+# this stand-in ten times and, run bare, whatever cluster the caller's
+# default context named.
 #
 # Each test gets a temp folder of its own as TMPDIR, removed at the end, so a
 # test that leaves files behind leaves them there.

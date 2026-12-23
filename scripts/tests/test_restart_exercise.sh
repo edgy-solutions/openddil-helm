@@ -20,6 +20,15 @@
 #   T8  a bad RESTART_SUBJECT -> exit 1 and the reset is not run
 #   K   RESET_HALT_BEFORE_PHASE=2 (SOURCE_ONLY seam) -> exit 2, the phase-2
 #       marker is never printed; unset -> the marker is printed (no-op)
+#
+# Cluster contact: none, the read included. The K cases read reset-scenario.sh
+# with RESET_SCENARIO_SOURCE_ONLY=1 in a shell that does not have this test's
+# own `kubectl` stand-in on its path, and the script's top-level discovery
+# (ten reads of pods and deployments) runs in that read. Under the switch the
+# discovery runs against the script's own empty `kubectl` function, so the
+# read asks no cluster; test_reset_source_makes_no_cluster_call.sh holds the
+# script to that. The other cases reach a cluster client only through the
+# stand-in this test writes itself.
 # ===========================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
