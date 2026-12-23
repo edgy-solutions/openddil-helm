@@ -91,7 +91,9 @@ sys.exit(1 if fail else 0)
 '
 
 FAIL=0
-helper="$(sed -n '/define "openddil.projectorGroupIds"/{n;p;}' "$CHART/templates/_helpers.tpl")"
+# openddil.projectorGroupIds derives its words from openddil.projectorGroupTopics
+# (group=topic words, one line), so the source of the list is that one line.
+helper="$(sed -n '/define "openddil.projectorGroupTopics"/{n;p;}' "$CHART/templates/_helpers.tpl" | sed 's/=[^ ]*//g')"
 if [ "$(echo "$helper" | tr ' ' '\n' | sort | tr '\n' ' ')" = "$(echo $EXPECTED | tr ' ' '\n' | sort | tr '\n' ' ')" ]; then
   echo "PASS list: _helpers.tpl names the $(echo $EXPECTED | wc -w) expected groups"
 else

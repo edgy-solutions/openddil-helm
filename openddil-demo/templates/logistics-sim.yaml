@@ -53,9 +53,14 @@ data:
 {{- range $rec := (default (list) $cfg.config.fielding.records) }}{{- $fieldingSites = append $fieldingSites $rec.site }}{{- end }}
 {{- range $site := uniq $fieldingSites }}{{- $producesTopics = append $producesTopics (printf "%s/asset-fielding" $site) }}{{- end }}
 {{- end }}{{- end }}
+{{- /* The input topic -- one variable, read by the LOGISTICS_SIM_INPUT_TOPIC
+   env and the consumer-topics annotation, so the two cannot drift. */ -}}
+{{- $logisticsSimInputTopic := "telemetry-latest-state" }}
 {{- $logisticsSimPairs := list }}
+{{- $logisticsSimConsumes := list }}
 {{- range .Values.edges }}
 {{- $logisticsSimPairs = append $logisticsSimPairs (printf "%s/logistics-sim-%s" .id .id) }}
+{{- $logisticsSimConsumes = append $logisticsSimConsumes (printf "%s/%s" .id $logisticsSimInputTopic) }}
 {{- end }}
 ---
 apiVersion: apps/v1
@@ -70,6 +75,10 @@ metadata:
     # LOGISTICS_SIM_EDGE_CLUSTERS above. "logistics-sim-" is the service's
     # consumer_group_prefix CODE DEFAULT, not visible in this chart.
     openddil.io/consumer-groups: {{ join " " $logisticsSimPairs | quote }}
+    # openddil.io/consumer-topics -- the one input topic, on every edge's
+    # broker (SAME .Values.edges range as the groups); the SAME variable the
+    # LOGISTICS_SIM_INPUT_TOPIC env reads.
+    openddil.io/consumer-topics: {{ join " " $logisticsSimConsumes | quote }}
     # openddil.io/produces-topics --
     # "asset-element-telemetry" is the one whole-asset-snapshot topic this
     # service publishes per tick: on each edge's broker when
@@ -142,7 +151,7 @@ spec:
             - name: LOGISTICS_SIM_HQ_BROKERS
               value: {{ printf "%s-redpanda-hq%s:%d" .Release.Name $svcDomain (int .Values.redpandaHq.kafkaPort) | quote }}
             - name: LOGISTICS_SIM_INPUT_TOPIC
-              value: "telemetry-latest-state"
+              value: {{ $logisticsSimInputTopic | quote }}
             - name: PYTHONPATH
               # /proto is needed for the proto-decode path on telemetry-
               # latest-state records. asset-registry-service had this exact

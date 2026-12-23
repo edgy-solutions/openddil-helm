@@ -606,6 +606,10 @@ data:
 {{- range include "openddil.tierProjectorGroupIds" (dict "tier" $tier "root" $root) | splitList " " }}
 {{- $tierProjectorPairs = append $tierProjectorPairs (printf "%s/%s" $tier.id .) }}
 {{- end }}
+{{- $tierProjectorTopics := list }}
+{{- range include "openddil.tierProjectorTopics" (dict "tier" $tier "root" $root) | splitList " " }}
+{{- $tierProjectorTopics = append $tierProjectorTopics (printf "%s/%s" $tier.id .) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -618,6 +622,10 @@ metadata:
     # openddil.tierProjectorGroupIds (_helpers.tpl), not re-typed -- so this
     # can never disagree with the mapping set actually mounted below.
     openddil.io/consumer-groups: {{ join " " $tierProjectorPairs | quote }}
+    # openddil.io/consumer-topics -- the distinct topics of those same
+    # mappings, parsed by openddil.tierProjectorTopics from the same rendered
+    # config, on this tier's broker.
+    openddil.io/consumer-topics: {{ join " " $tierProjectorTopics | quote }}
     {{- if $root.Values.linkStatus.enabled }}
     # The buffer monitor inside this projector produces one link-heartbeat
     # record per period to this tier's broker. Declared so the reset's writer
@@ -2469,7 +2477,9 @@ data:
   connect.yaml: |
 {{- include "openddil.tierUplinkConnectYaml" (dict "tier" $tier "root" $root "broker" $broker) | nindent 4 }}
 ---
-{{- $tierUplinkGroup := (include "openddil.tierUplinkConnectYaml" (dict "tier" $tier "root" $root "broker" $broker) | fromYaml).input.kafka.consumer_group }}
+{{- $tierUplinkCfg := include "openddil.tierUplinkConnectYaml" (dict "tier" $tier "root" $root "broker" $broker) | fromYaml }}
+{{- $tierUplinkGroup := $tierUplinkCfg.input.kafka.consumer_group }}
+{{- $tierUplinkParent := (include "openddil.effectiveParent" (dict "tier" $tier "root" $root) | fromYaml).host }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -2481,7 +2491,25 @@ metadata:
     # Group PARSED from the generated connect.yaml
     # (openddil.tierUplinkConnectYaml in _helpers.tpl), not re-typed.
     openddil.io/consumer-groups: {{ printf "%s/%s" $tier.id $tierUplinkGroup | quote }}
-    # No openddil.io/produces-topics here:
+    # openddil.io/consumer-topics and openddil.io/forwards-topics -- both
+    # read from the SAME parsed connect.yaml as the group: the topics the
+    # bridge consumes on this tier's broker, and the same topics it writes
+    # to its parent broker (openddil.effectiveParent, not the output address,
+    # which is a proxy when linkControl.enabled). Forwarded topics are a
+    # separate key from produces-topics because the bridge does not
+    # originate them.
+    {{- $bridgeOwn := list }}
+    {{- $bridgeFwd := list }}
+    {{- range $tierUplinkCfg.input.kafka.topics }}
+    {{- $bridgeOwn = append $bridgeOwn (printf "%s/%s" $tier.id .) }}
+    {{- $bridgeFwd = append $bridgeFwd (printf "%s/%s" $tierUplinkParent .) }}
+    {{- end }}
+    {{- if $bridgeOwn }}
+    openddil.io/consumer-topics: {{ join " " $bridgeOwn | quote }}
+    openddil.io/forwards-topics: {{ join " " $bridgeFwd | quote }}
+    {{- end }}
+    # No openddil.io/produces-topics here (the forwarded topics are named by
+    # forwards-topics above instead):
     # a bridge forwards records between two clusters, it does not originate
     # them. The reset reads this Deployment's own DEST_HOST/DEST_PORT env
     # below as a bridge-graph edge instead (see edge-hq-bridge's identical

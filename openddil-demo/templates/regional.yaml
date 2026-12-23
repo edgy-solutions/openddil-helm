@@ -73,6 +73,34 @@
     (printf "%s/%s" $aggHqBrokerId (include "openddil.faustChangelogTopic" (dict "appId" $regionAggregatorAppId "table" (include "openddil.faustRegionalEmittedTable" $region.id))))
     (printf "%s/%s" $aggHqBrokerId (include "openddil.faustRegionalSweepTickTopic" $regionAggregatorAppId))
   }}
+{{- /* Declared consumer-topics, per app, on the same brokers as the groups
+       above. The five literal topic names below (derived-sustainment,
+       asset-telemetry-windows, telemetry-latest-state on the sources;
+       asset-cm-state and asset-logistics-status on the hq source) are
+       CODE DEFAULTS of the faust-regional app, not visible in this chart.
+       Everything this file already names is read from its variable.
+       - aggregator: the fan-in topic, its sweep-tick topic and its two
+         table changelogs. The changelogs are read by the Faust framework
+         itself when it recovers its tables; no agent subscribes to them.
+       - hq source: the two cm/logistics topics plus the asset registry's
+         topic, the SAME value REGIONAL_ASSET_REGISTRY_TOPIC reads.
+       - each source: its three input topics, on that source's own broker. */ -}}
+{{- $regionAssetRegistryTopic := $root.Values.assetRegistry.outputTopic | default "asset-registry-events" }}
+{{- $regionalConsumes := list
+    (printf "%s/%s" $aggHqBrokerId $regionFanInTopic)
+    (printf "%s/%s" $aggHqBrokerId (include "openddil.faustRegionalSweepTickTopic" $regionAggregatorAppId))
+    (printf "%s/%s" $aggHqBrokerId (include "openddil.faustChangelogTopic" (dict "appId" $regionAggregatorAppId "table" (include "openddil.faustRegionalAggregatorTable" $region.id))))
+    (printf "%s/%s" $aggHqBrokerId (include "openddil.faustChangelogTopic" (dict "appId" $regionAggregatorAppId "table" (include "openddil.faustRegionalEmittedTable" $region.id))))
+    (printf "%s/asset-cm-state" $aggHqBrokerId)
+    (printf "%s/asset-logistics-status" $aggHqBrokerId)
+    (printf "%s/%s" $aggHqBrokerId $regionAssetRegistryTopic)
+  }}
+{{- range $sourceIds }}
+{{- $src := . }}
+{{- range (list "derived-sustainment" "asset-telemetry-windows" "telemetry-latest-state") }}
+{{- $regionalConsumes = append $regionalConsumes (printf "%s/%s" $src .) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -85,6 +113,8 @@ metadata:
     # openddil.io/produces-topics -- see the $regionalProduces comment
     # above.
     openddil.io/produces-topics: {{ join " " $regionalProduces | quote }}
+    # openddil.io/consumer-topics -- see the $regionalConsumes comment above.
+    openddil.io/consumer-topics: {{ join " " $regionalConsumes | quote }}
 spec:
   replicas: 1
   selector:
@@ -169,7 +199,7 @@ spec:
               # cm-state / logistics-status events. Matches the
               # assetRegistry.outputTopic value the asset-registry-
               # service Deployment publishes to.
-              value: {{ $root.Values.assetRegistry.outputTopic | default "asset-registry-events" | quote }}
+              value: {{ $regionAssetRegistryTopic | quote }}
             - name: LOG_LEVEL
               value: "INFO"
           volumeMounts:

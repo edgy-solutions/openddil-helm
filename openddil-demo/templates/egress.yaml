@@ -46,8 +46,10 @@ on egress.routes/.kinds/.assembler/.forwarder/.stubSink for the shapes.
 {{- $allRoutes := prepend .Values.egress.routes $c2Route }}
 {{- $routesJSON := toJson $allRoutes }}
 {{- $gateProduces := list }}
+{{- $gateConsumes := list }}
 {{- range $allRoutes }}
 {{- $gateProduces = append $gateProduces (printf "hq/%s" .sink_topic) }}
+{{- if .source_topic }}{{ $gateConsumes = append $gateConsumes (printf "hq/%s" .source_topic) }}{{ end }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -63,6 +65,11 @@ metadata:
     # a consumer reaching a broker through a proxy resolved to PROXY/...
     # under IP-based ownership, so a reset never quiesced it).
     openddil.io/consumer-groups: "hq/egress-gate-c2"
+    # openddil.io/consumer-topics -- every route's source_topic, on hq,
+    # deduplicated: the c2 route's is the SAME .Values.egress.sourceTopic
+    # value OPENDDIL_EGRESS_SOURCE_TOPIC below reads, and the rest come from
+    # the same $allRoutes list the routes ConfigMap is rendered from.
+    openddil.io/consumer-topics: {{ $gateConsumes | uniq | join " " | quote }}
     # openddil.io/produces-topics -- every route's sink_topic, on hq: the
     # c2 route's is the SAME .Values.egress.sinkTopic value
     # OPENDDIL_EGRESS_SINK_TOPIC below reads, and the rest come from the
@@ -272,6 +279,13 @@ metadata:
     {{- include "openddil.selectorLabels" (dict "component" "egress-assembler" "root" .) | nindent 4 }}
   annotations:
     openddil.io/consumer-groups: "hq/egress-assembler"
+    {{- with (include "openddil.egressConfigTopics" (dict "entries" .Values.egress.assembler.config "fields" (list "trigger_topic" "parts_topic" "posture_topic"))) }}
+    # openddil.io/consumer-topics -- each config entry's trigger_topic,
+    # parts_topic and posture_topic, on hq, deduplicated across the three
+    # fields, read from the SAME egress.assembler.config list the ConfigMap
+    # above passes to the assembler. Omitted when no entry declares one.
+    openddil.io/consumer-topics: {{ . | quote }}
+    {{- end }}
     {{- with (include "openddil.egressConfigTopics" (dict "entries" .Values.egress.assembler.config "field" "output_topic")) }}
     # openddil.io/produces-topics -- each config entry's output_topic, on
     # hq, read from the SAME egress.assembler.config list the ConfigMap
@@ -604,6 +618,12 @@ metadata:
     {{- include "openddil.selectorLabels" (dict "component" "egress-forwarder" "root" .) | nindent 4 }}
   annotations:
     openddil.io/consumer-groups: "hq/egress-forwarder"
+    {{- with (include "openddil.egressConfigTopics" (dict "entries" .Values.egress.forwarder.config "field" "sink_topic")) }}
+    # openddil.io/consumer-topics -- each config entry's sink_topic, on hq,
+    # read from the SAME egress.forwarder.config list the ConfigMap above
+    # passes to the forwarder. Omitted when no entry declares one.
+    openddil.io/consumer-topics: {{ . | quote }}
+    {{- end }}
 spec:
   replicas: 1
   selector:
@@ -1083,6 +1103,9 @@ metadata:
     {{- include "openddil.selectorLabels" (dict "component" "egress-cot-adapter-c2" "root" .) | nindent 4 }}
   annotations:
     openddil.io/consumer-groups: "hq/egress-cot-adapter-c2"
+    # openddil.io/consumer-topics -- .Values.egress.sinkTopic, on hq: the
+    # value OPENDDIL_COT_SOURCE_TOPIC below reads.
+    openddil.io/consumer-topics: {{ printf "hq/%s" .Values.egress.sinkTopic | quote }}
 spec:
   replicas: 1
   selector:

@@ -1736,9 +1736,45 @@ are declared with the image that carries them, not before: a group listed
 here that the running image lacks is a declared group nobody runs.
 scripts/tests/test_projector_groups_render.sh holds this list against
 the rendered annotations and, given PROJECTOR_CONFIG, against that file.
+The topics each group reads are mirrored the same way, in
+openddil.projectorGroupTopics below.
 */}}
 {{- define "openddil.projectorGroupIds" -}}
-projector-asset-correlation projector-asset-declaration projector-asset-element-inventory projector-asset-element-telemetry projector-asset-fielding projector-capability-state projector-cm-state projector-effector-launch projector-failure-episodes projector-failure-episodes-withheld projector-logistics-status projector-munition-track projector-parts-availability projector-region-fleet-summary projector-region-top-factors projector-region-wear-trends projector-tactical-events projector-telemetry-latest projector-telemetry-windows
+{{- $ids := list -}}
+{{- range include "openddil.projectorGroupTopics" . | splitList " " -}}
+{{- $ids = append $ids (index (splitList "=" .) 0) -}}
+{{- end -}}
+{{- join " " $ids -}}
+{{- end }}
+
+{{/*
+openddil.projectorGroupTopics -- the same 19 groups as openddil.projectorGroupIds,
+each with the topic its mapping reads, as space-separated group=topic words.
+This is the one list; openddil.projectorGroupIds and openddil.projectorTopics
+both derive from it, so the groups and the topics cannot drift apart.
+
+Eighteen pairs mirror the consumer_group and topic of each mapping in the
+projector image's baked config (src/config/projector_config.yaml in the
+openddil-projector repo), mirrored the same way as the group ids above. The
+nineteenth, projector-asset-element-telemetry, is not in that file; its
+topic is the one the tier projector's own element-telemetry mapping reads
+(openddil.tierProjectorConfig).
+*/}}
+{{- define "openddil.projectorGroupTopics" -}}
+projector-asset-correlation=asset-declarations projector-asset-declaration=asset-declarations projector-asset-element-inventory=asset-element-inventory projector-asset-element-telemetry=asset-element-telemetry projector-asset-fielding=asset-fielding projector-capability-state=asset-capability-snapshot projector-cm-state=asset-cm-state projector-effector-launch=effector-events projector-failure-episodes=failure-episodes projector-failure-episodes-withheld=failure-episodes-withheld projector-logistics-status=asset-logistics-status projector-munition-track=munition-tracks projector-parts-availability=parts-availability projector-region-fleet-summary=region-fleet-summary projector-region-top-factors=region-top-factors projector-region-wear-trends=region-wear-trends projector-tactical-events=tactical-events projector-telemetry-latest=telemetry-latest-state projector-telemetry-windows=asset-telemetry-windows
+{{- end }}
+
+{{/*
+openddil.projectorTopics -- the distinct topics of openddil.projectorGroupTopics,
+space-separated, in the map's order.
+*/}}
+{{- define "openddil.projectorTopics" -}}
+{{- $topics := list -}}
+{{- range include "openddil.projectorGroupTopics" . | splitList " " -}}
+{{- $t := index (splitList "=" .) 1 -}}
+{{- if not (has $t $topics) }}{{ $topics = append $topics $t }}{{ end -}}
+{{- end -}}
+{{- join " " $topics -}}
 {{- end }}
 
 {{/*
@@ -1805,6 +1841,23 @@ Usage: include "openddil.tierProjectorGroupIds" (dict "tier" $tier "root" $root)
 {{- $ids = append $ids .consumer_group -}}
 {{- end -}}
 {{- join " " $ids -}}
+{{- end }}
+
+{{/*
+openddil.tierProjectorTopics -- the distinct topics a tier projector reads, as a
+space-separated list. Parsed from the rendered config like
+openddil.tierProjectorGroupIds, so the annotation and the running config
+cannot disagree.
+
+Usage: include "openddil.tierProjectorTopics" (dict "tier" $tier "root" $root)
+*/}}
+{{- define "openddil.tierProjectorTopics" -}}
+{{- $cfg := include "openddil.tierProjectorConfig" . | fromYaml -}}
+{{- $topics := list -}}
+{{- range $cfg.mappings -}}
+{{- if not (has .topic $topics) }}{{ $topics = append $topics .topic }}{{ end -}}
+{{- end -}}
+{{- join " " $topics -}}
 {{- end }}
 
 {{/*
@@ -2529,14 +2582,19 @@ echo "INFO: partition drift on {{ .broker }}: $drift topic(s); topic-init never 
 openddil.egressConfigTopics -- space-separated "hq/<topic>" pairs, one per
 distinct value of `field` across an egress config list (assembler
 output_topic, intake onward_topic), for the openddil.io/produces-topics
-annotation. Reads only that one field; the rest of each entry stays opaque
+annotation. Takes either one `field`, or a list `fields` (the values of all
+of them, deduplicated together). Reads only those fields; the rest of each entry stays opaque
 to the chart. Empty when no entry carries the field.
 */}}
 {{- define "openddil.egressConfigTopics" -}}
 {{- $out := list -}}
+{{- $fields := .fields | default (list .field) -}}
 {{- range .entries -}}
-{{- $t := get . $.field -}}
+{{- $entry := . -}}
+{{- range $fields -}}
+{{- $t := get $entry . -}}
 {{- if $t -}}{{- $out = append $out (printf "hq/%s" $t) -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- $out | uniq | join " " -}}
 {{- end }}
