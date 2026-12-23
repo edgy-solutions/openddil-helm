@@ -43,11 +43,13 @@
 #      in a ConfigMap named otherwise is not swept and not counted.
 #      The sweep is first run on documents made in the checker, each with
 #      the topic's name in it ("B self-check"): an init container's env, a
-#      container's env, a value by reference, an envFrom, a StatefulSet, a
-#      CronJob and two ConfigMaps. The render has no init container with a
-#      swept env today, so only the made one shows that the sweep reads
-#      them. The number of entries read on the render is held to a floor
-#      (12 written env entries and 5 config entries when it was set).
+#      container's env, a value by reference, an envFrom, one document of
+#      each other kind that carries a pod (StatefulSet, DaemonSet, Job,
+#      CronJob, ReplicaSet, a bare Pod) and two ConfigMaps. The render has
+#      no init container with a swept env today, so only the made one shows
+#      that the sweep reads them. The number of entries read on the render
+#      is held to a floor (12 written env entries and 5 config entries when
+#      it was set).
 #   C. nothing declares a writer or a reader for it: no produces-topics or
 #      consumer-groups annotation names it and no tier projector config maps
 #      it. A writer or reader is declared with the image that carries it, not
@@ -221,6 +223,14 @@ MADE = [
         main=[{"name": "MADE_BRIDGE_TOPICS", "value": T}])}}},
     {"kind": "CronJob", "metadata": {"name": "made-cron"}, "spec": {"jobTemplate": {"spec": {"template": {"spec": made_pod(
         main=[{"name": "MADE_MIRROR_TOPICS", "value": T}])}}}}},
+    {"kind": "DaemonSet", "metadata": {"name": "made-daemon"}, "spec": {"template": {"spec": made_pod(
+        main=[{"name": "MADE_RELAY_TOPICS", "value": T}])}}},
+    {"kind": "Job", "metadata": {"name": "made-job"}, "spec": {"template": {"spec": made_pod(
+        main=[{"name": "MADE_UPLINK_TOPICS", "value": T}])}}},
+    {"kind": "ReplicaSet", "metadata": {"name": "made-replica"}, "spec": {"template": {"spec": made_pod(
+        main=[{"name": "MADE_BRIDGE_TOPICS", "value": T}])}}},
+    {"kind": "Pod", "metadata": {"name": "made-bare"}, "spec": made_pod(
+        main=[{"name": "MADE_MIRROR_TOPICS", "value": T}])},
     {"kind": "ConfigMap", "metadata": {"name": "made-uplink-config"}, "data": {"a": T, "b": "none"}},
     {"kind": "ConfigMap", "metadata": {"name": "made-other"}, "data": {"a": T}},
 ]
@@ -234,8 +244,8 @@ ok(m_byref == ["MADE_RELAY_TOPICS of made-init"] and m_envfrom == 1
    and not any("MADE_RELAY_TOPICS" in place for _, place, _, _ in m_read),
    "B self-check: a value by reference and an envFrom source are counted as left out, not as read (%d and %d)"
    % (len(m_byref), m_envfrom))
-ok(m_other == {"StatefulSet": 1, "CronJob": 1},
-   "B self-check: an env entry in a StatefulSet and one in a CronJob are counted as not swept (%s)"
+ok(m_other == {"StatefulSet": 1, "CronJob": 1, "DaemonSet": 1, "Job": 1, "ReplicaSet": 1, "Pod": 1},
+   "B self-check: an env entry in each other kind that carries a pod is counted as not swept (%s)"
    % ", ".join("%s %d" % kv for kv in sorted(m_other.items())))
 
 # Then the render.
