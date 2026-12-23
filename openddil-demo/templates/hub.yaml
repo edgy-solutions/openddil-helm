@@ -1139,6 +1139,7 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
             {{- if .Values.edgeAssignment.configMap }}
