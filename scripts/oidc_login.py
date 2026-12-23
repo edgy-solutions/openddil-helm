@@ -3,6 +3,11 @@
 session cookie.
 
     python oidc_login.py http://<ingress host> operator.atlantia [password]
+    python oidc_login.py [--broker <alias>] http://<ingress host> <user> [password]
+
+With --broker, follows the sign-in page's "sign in through the parent tier"
+link (the anchor with id `social-<alias>`) to the parent's own sign-in form and
+posts the credentials there. A tier severed from its parent stops at step 1b.
 
 Walks /auth/login -> the identity provider's login form -> /auth/callback, and
 prints `openddil_session=<value>` on success. Exit 1 when the sign-in did not
@@ -29,9 +34,32 @@ import urllib.request
 COOKIE = "openddil_session"
 
 
-def login(base: str, user: str, password: str, opener=None) -> str:
+def _follow_broker(opener, alias: str, page_url: str, page: str):
+    """Find the `social-<alias>` anchor on the sign-in page, open it, and
+    return (url, body) of the page it leads to."""
+    link = None
+    for tag in re.finditer(r"<a\b[^>]*>", page):
+        t = tag.group(0)
+        if re.search(r'\sid=(["\'])social-' + re.escape(alias) + r'\1', t):
+            h = re.search(r'\shref=(["\'])(.*?)\1', t)
+            if h:
+                link = h.group(2)
+                break
+    if link is None:
+        raise SystemExit(f'step 1b: no "{alias}" sign-in link at {page_url}')
+    url = urllib.parse.urljoin(page_url, html.unescape(link))
+    try:
+        with opener.open(url, timeout=20) as r:
+            return r.geturl(), r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"step 1b: HTTP {e.code} at {e.url or url}")
+
+
+def login(base: str, user: str, password: str, opener=None,
+          broker: str | None = None) -> str:
     """Return the session cookie value. Pass `opener` to keep the identity
-    provider's cookies across calls, the way one browser does."""
+    provider's cookies across calls, the way one browser does. Pass `broker`
+    (an identity-provider alias) to sign in through that brokered provider."""
     jar = http.cookiejar.CookieJar()
     if opener is None:
         opener = urllib.request.build_opener(
@@ -48,9 +76,13 @@ def login(base: str, user: str, password: str, opener=None) -> str:
             form_url = r.geturl()
     except urllib.error.HTTPError as e:
         raise SystemExit(f"step 1 /auth/login: HTTP {e.code}")
+    if broker is not None:
+        form_url, page = _follow_broker(opener, broker, form_url, page)
     m = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', page) \
         or re.search(r'<form[^>]*action="([^"]+)"', page)
     if not m:
+        if broker is not None:
+            raise SystemExit(f"step 1b: no parent sign-in form at {form_url}")
         raise SystemExit(f"step 1: no login form at {form_url}")
     action = urllib.parse.urljoin(form_url, html.unescape(m.group(1)))
 
@@ -74,11 +106,19 @@ def login(base: str, user: str, password: str, opener=None) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) < 3:
+    args = sys.argv[1:]
+    broker = None
+    if "--broker" in args:
+        i = args.index("--broker")
+        if i + 1 >= len(args):
+            raise SystemExit(__doc__)
+        broker = args[i + 1]
+        del args[i:i + 2]
+    if len(args) < 2:
         raise SystemExit(__doc__)
-    base, user = sys.argv[1], sys.argv[2]
-    password = sys.argv[3] if len(sys.argv) > 3 else "demo"
-    print(f"{COOKIE}={login(base, user, password)}")
+    base, user = args[0], args[1]
+    password = args[2] if len(args) > 2 else "demo"
+    print(f"{COOKIE}={login(base, user, password, broker=broker)}")
 
 
 if __name__ == "__main__":

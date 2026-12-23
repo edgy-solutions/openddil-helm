@@ -1,0 +1,213 @@
+"""Offline self-test for oidc_login.py.
+
+No sockets, no ports. `login()` is driven with a fake opener that serves canned
+pages. The pages follow the documented Keycloak sign-in page structure; nothing
+here ran against a real identity provider.
+"""
+from __future__ import annotations
+
+import http.cookiejar
+import io
+import sys
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import oidc_login  # noqa: E402
+
+BASE = "http://tier.example"
+TIER_LOGIN = BASE + "/realms/r/protocol/openid-connect/auth?x=1"
+TIER_POST = BASE + "/realms/r/login-actions/authenticate?s=1"
+PARENT = "http://parent.example"
+PARENT_FORM = PARENT + "/realms/p/protocol/openid-connect/auth?y=2"
+PARENT_POST = PARENT + "/realms/p/login-actions/authenticate?s=2"
+CALLBACK = BASE + "/auth/callback?code=abc"
+
+
+def form(action):
+    return f'<form id="kc-form-login" method="post" action="{action}"></form>'
+
+
+class Resp:
+    def __init__(self, url, body=""):
+        self._url, self._body = url, body.encode()
+
+    def read(self):
+        return self._body
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class FakeOpener:
+    """`routes` maps a URL to a page body, an HTTPError code (int), or, for a
+    POST, a callable that returns the response. Records every request."""
+
+    def __init__(self, routes, cookie_on_post=None):
+        self.jar = http.cookiejar.CookieJar()
+        self.handlers = [urllib.request.HTTPCookieProcessor(self.jar)]
+        self.routes = routes
+        self.cookie_on_post = cookie_on_post
+        self.calls = []
+
+    def open(self, url, data=None, timeout=None):
+        self.calls.append((url, data))
+        hit = self.routes[url]
+        if isinstance(hit, int):
+            raise urllib.error.HTTPError(url, hit, "err", {}, io.BytesIO(b""))
+        if data is not None and self.cookie_on_post == url:
+            self.jar.set_cookie(http.cookiejar.Cookie(
+                0, oidc_login.COOKIE, "SESSVAL", None, False, "tier.example",
+                True, False, "/", True, False, None, False, None, None, {}))
+            return Resp(BASE + "/", "app")
+        return Resp(hit[0], hit[1]) if isinstance(hit, tuple) else Resp(url, hit)
+
+
+def run(opener, **kw):
+    try:
+        return oidc_login.login(BASE, "u", "pw", opener=opener, **kw)
+    except SystemExit as e:
+        return str(e.code)
+
+
+def tier_page(link):
+    return form(TIER_POST) + link
+
+
+class LocalPath(unittest.TestCase):
+    def test_form_post_cookie(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: ""}, cookie_on_post=TIER_POST)
+        self.assertEqual(run(o), "SESSVAL")
+        self.assertEqual(o.calls[1][0], TIER_POST)
+        self.assertIn(b"username=u", o.calls[1][1])
+
+    def test_ignores_broker_link_without_flag(self):
+        link = '<a id="social-parent" href="/go">Parent</a>'
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
+                        TIER_POST: ""}, cookie_on_post=TIER_POST)
+        self.assertEqual(run(o), "SESSVAL")
+        self.assertEqual(len(o.calls), 2)
+
+    def test_no_form_message(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, "nothing")})
+        self.assertEqual(run(o), f"step 1: no login form at {TIER_LOGIN}")
+
+
+class Brokered(unittest.TestCase):
+    def routes(self, link, target=None, target_body=None, post_cookie=True):
+        r = {BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
+             PARENT_POST: ""}
+        if target is not None:
+            r[target] = target_body
+        return FakeOpener(r, cookie_on_post=PARENT_POST if post_cookie else None)
+
+    def test_happy_path(self):
+        link = '<a id="social-parent" href="/broker/parent/login?a=1">P</a>'
+        url = BASE + "/broker/parent/login?a=1"
+        o = self.routes(link, url, (PARENT_FORM, form("/realms/p/login-actions/authenticate?s=2")))
+        self.assertEqual(run(o, broker="parent"), "SESSVAL")
+        self.assertEqual([c[0] for c in o.calls],
+                         [BASE + "/auth/login", url, PARENT_POST])
+        self.assertIsNone(o.calls[1][1])
+        self.assertIn(b"username=u", o.calls[2][1])
+
+    def test_href_before_id_and_amp(self):
+        link = '<a class="x" href="/b/login?a=1&amp;b=2" id="social-parent">P</a>'
+        url = BASE + "/b/login?a=1&b=2"
+        o = self.routes(link, url, (PARENT_FORM, form(PARENT_POST)))
+        self.assertEqual(run(o, broker="parent"), "SESSVAL")
+        self.assertEqual(o.calls[1][0], url)
+
+    def test_no_link_for_alias(self):
+        link = '<a id="social-other" href="/b">P</a>'
+        o = self.routes(link)
+        self.assertEqual(run(o, broker="parent"),
+                         f'step 1b: no "parent" sign-in link at {TIER_LOGIN}')
+
+    def test_http_error_at_broker_step(self):
+        link = '<a id="social-parent" href="/b">P</a>'
+        o = self.routes(link, BASE + "/b", 502)
+        self.assertEqual(run(o, broker="parent"),
+                         f"step 1b: HTTP 502 at {BASE}/b")
+
+    def test_no_form_at_parent(self):
+        link = '<a id="social-parent" href="/b">P</a>'
+        o = self.routes(link, BASE + "/b", (PARENT_FORM, "<html>error</html>"))
+        self.assertEqual(run(o, broker="parent"),
+                         f"step 1b: no parent sign-in form at {PARENT_FORM}")
+
+    def test_wrong_password_at_parent(self):
+        link = '<a id="social-parent" href="/b">P</a>'
+        o = self.routes(link, BASE + "/b", (PARENT_FORM, form(PARENT_POST)),
+                        post_cookie=False)
+        o.routes[PARENT_POST] = form(PARENT_POST)
+        self.assertEqual(
+            run(o, broker="parent"),
+            f"step 2: no {oidc_login.COOKIE} cookie; "
+            "the login form came back (wrong password?)")
+
+    def test_landed_elsewhere_without_cookie(self):
+        link = '<a id="social-parent" href="/b">P</a>'
+        o = self.routes(link, BASE + "/b", (PARENT_FORM, form(PARENT_POST)),
+                        post_cookie=False)
+        o.routes[PARENT_POST] = (PARENT + "/elsewhere", "<p>hi</p>")
+        self.assertEqual(run(o, broker="parent"),
+                         f"step 2: no {oidc_login.COOKIE} cookie; "
+                         f"landed at {PARENT}/elsewhere")
+
+    def test_alias_with_regex_character_is_literal(self):
+        link = '<a id="social-parXnt" href="/b">P</a>'
+        o = self.routes(link)
+        self.assertIn('no "par.nt" sign-in link',
+                      run(o, broker="par.nt"))
+        link = '<a id="social-par.nt" href="/b">P</a>'
+        o = self.routes(link, BASE + "/b", (PARENT_FORM, form(PARENT_POST)))
+        self.assertEqual(run(o, broker="par.nt"), "SESSVAL")
+
+    def test_alias_is_matched_exactly(self):
+        link = '<a id="social-parent-2" href="/b">P</a>'
+        o = self.routes(link)
+        self.assertIn('no "parent" sign-in link', run(o, broker="parent"))
+
+
+class CommandLine(unittest.TestCase):
+    def parse(self, argv):
+        with mock.patch.object(sys, "argv", ["oidc_login.py"] + argv), \
+                mock.patch.object(oidc_login, "login",
+                                  return_value="V") as lg, \
+                mock.patch("builtins.print"):
+            oidc_login.main()
+        return lg.call_args
+
+    def test_broker_in_each_position(self):
+        for argv in (["--broker", "parent", "http://h", "u", "pw"],
+                     ["http://h", "--broker", "parent", "u", "pw"],
+                     ["http://h", "u", "--broker", "parent", "pw"],
+                     ["http://h", "u", "pw", "--broker", "parent"]):
+            c = self.parse(argv)
+            self.assertEqual(c.args, ("http://h", "u", "pw"), argv)
+            self.assertEqual(c.kwargs, {"broker": "parent"}, argv)
+
+    def test_defaults_without_broker(self):
+        c = self.parse(["http://h", "u"])
+        self.assertEqual(c.args, ("http://h", "u", "demo"))
+        self.assertEqual(c.kwargs, {"broker": None})
+
+    def test_broker_without_value_is_usage(self):
+        with self.assertRaises(SystemExit):
+            self.parse(["http://h", "u", "--broker"])
+
+
+if __name__ == "__main__":
+    unittest.main()
