@@ -10,10 +10,12 @@
 # RESET_SCENARIO_SOURCE_ONLY=1 (see the matching guard around the
 # require-cluster.sh source line, and the one just above "# main" at the
 # bottom of the file) to load its function definitions without running the
-# cluster check or any phase. It then overrides the four functions that are
-# reset-scenario.sh's ONLY points of contact with a live cluster —
+# cluster check or any phase. It then overrides the four functions through
+# which the functions under test reach a live cluster —
 # `census_groups`, `declared_consumers`, `restate_subscriptions`,
-# `_pods_of_workload` — with fixed fixture data, so everything downstream of
+# `_pods_of_workload` — with fixed fixture data (they are not the script's
+# only points of contact: its top-level discovery is another, and runs in the
+# read itself; see "Cluster contact" below), so everything downstream of
 # them (build_declared_owner_map, derive_quiesce_set, assert_consumers_
 # declared, _scan_live_consumers) runs its own real logic against known
 # input and a known expected output.
@@ -24,6 +26,15 @@
 # an IP-based owner walk could never see past PROXY/openddil-toxiproxy. This
 # is the one case the whole spec exists to fix, so it is the one this test
 # proves against the real functions, not a synthetic stand-in for it.
+#
+# Cluster contact: none, the read included. This test reads reset-scenario.sh
+# with RESET_SCENARIO_SOURCE_ONLY=1 before any stand-in of its own exists, and
+# the script's top-level discovery (ten reads of pods and deployments) runs in
+# that read. Under the switch the discovery runs against the script's own
+# empty `kubectl` function, so the read asks no cluster;
+# test_reset_source_makes_no_cluster_call.sh holds the script to that. After
+# the read, the cases reach a cluster client only through stand-ins this test
+# defines itself, if at all.
 # ===========================================================================
 set -u
 

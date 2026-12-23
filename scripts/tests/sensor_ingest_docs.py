@@ -1,3 +1,5 @@
+# Not run by a workflow: by itself. test_entity_assignment.sh pipes a render through it, and that
+# test has a step.
 """Print the sensor-ingest Deployment documents of a rendered manifest, byte
 for byte, joined by '---'. stdin -> stdout. Used by test_entity_assignment.sh
 to diff the sidecars alone, so an unrelated template change cannot mask or

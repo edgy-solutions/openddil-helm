@@ -1,3 +1,4 @@
+# Not run by a workflow: by itself. test_release_retag.sh runs it, and that test has a step.
 """Write find_build.py fixtures for one test case.
 
 Usage: release_retag_fixtures.py DIR CASE

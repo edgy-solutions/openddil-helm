@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Not run by a workflow: it is a function to source, not a test, and it needs
+# docker and the demo's compose stack running. A developer sources it by hand
+# before a writer-census or quiesce pass against that stack; no file in this
+# repository sources it.
+#
 # compose-kubectl-shim.sh -- a sourced `kubectl` function that answers the
 # specific calls the writer census, bridge graph, and phase-4 restore reads
 # make (see reset-scenario.sh: declared_consumers/declared_producers,

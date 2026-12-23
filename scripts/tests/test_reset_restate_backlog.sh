@@ -25,6 +25,15 @@
 #
 # SCRIPT=<path> runs this against another copy of reset-scenario.sh (used to
 # prove each case fails against the pre-change script).
+#
+# Cluster contact: none, the read included. This test reads reset-scenario.sh
+# with RESET_SCENARIO_SOURCE_ONLY=1 before any stand-in of its own exists, and
+# the script's top-level discovery (ten reads of pods and deployments) runs in
+# that read. Under the switch the discovery runs against the script's own
+# empty `kubectl` function, so the read asks no cluster;
+# test_reset_source_makes_no_cluster_call.sh holds the script to that. After
+# the read, the cases reach a cluster client only through stand-ins this test
+# defines itself, if at all.
 # ===========================================================================
 set -u
 

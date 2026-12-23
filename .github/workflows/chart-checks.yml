@@ -17,6 +17,21 @@ on:
     branches: [ "main", "master" ]
     paths:
       - "openddil-demo/**"
+      # By pattern, so that a step's new test or script needs no line of its
+      # own here: the tests folder, the scripts and their library, the data
+      # files beside them (one of which only a listed test reads), and the
+      # Dockerfile a step reads. The single files named
+      # further down that these match are kept only so that open branches
+      # still apply. scripts/check-workflow-path-lists.py fails when a step
+      # names a file that no entry matches. Notes at the top of scripts/ match
+      # nothing here, so a notes-only change starts no run.
+      - "scripts/tests/**"
+      - "scripts/*.sh"
+      - "scripts/*.py"
+      - "scripts/lib/**"
+      - "scripts/*.txt"
+      - "scripts/*.yaml"
+      - "bundle/Dockerfile"
       - "scripts/check-chart-render.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
@@ -48,6 +63,21 @@ on:
   pull_request:
     paths:
       - "openddil-demo/**"
+      # By pattern, so that a step's new test or script needs no line of its
+      # own here: the tests folder, the scripts and their library, the data
+      # files beside them (one of which only a listed test reads), and the
+      # Dockerfile a step reads. The single files named
+      # further down that these match are kept only so that open branches
+      # still apply. scripts/check-workflow-path-lists.py fails when a step
+      # names a file that no entry matches. Notes at the top of scripts/ match
+      # nothing here, so a notes-only change starts no run.
+      - "scripts/tests/**"
+      - "scripts/*.sh"
+      - "scripts/*.py"
+      - "scripts/lib/**"
+      - "scripts/*.txt"
+      - "scripts/*.yaml"
+      - "bundle/Dockerfile"
       - "scripts/check-chart-render.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
@@ -491,3 +521,28 @@ jobs:
 
       - name: Build workflow tag test
         run: bash scripts/tests/test_build_bundle_tags.sh
+
+      # A step can only guard a file whose change starts this workflow, and a
+      # test guards nothing while no step runs it. The check fails when a step
+      # names a tracked file that one of the two path lists above does not
+      # match, and when a file at the top of scripts/tests/ is neither run by
+      # a step, nor on scripts/tests/offline-tests.txt, nor marked in its
+      # header as not run by a workflow.
+      - name: Workflow path lists
+        run: python3 scripts/check-workflow-path-lists.py
+
+      # Plants for that check and for the runner below, each on a copy: a
+      # changed workflow or tests list for the check, a short list of planted
+      # tests for the runner. The test's header names every case; none is
+      # listed here, so that this comment cannot fall behind it.
+      - name: Workflow path lists and offline runner red-checks
+        run: bash scripts/tests/test_workflow_path_lists.sh
+
+      # Last, so that a test failing here on its first run hides no other
+      # step. Every test on the list is run with a stand-in kubectl first on
+      # PATH. The demo checkout above supplies the one file a completeness
+      # test reads from beside this repository.
+      - name: Offline tests on the list
+        env:
+          OPENDDIL_EXPECTED_EMPTY: ${{ github.workspace }}/produces-repos/openddil-demo/ontology/expected-empty.yaml
+        run: bash scripts/run-offline-tests.sh
