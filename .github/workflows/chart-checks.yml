@@ -27,6 +27,8 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_gateway_image_render.sh"
+      - "scripts/tests/test_pep_gateway_loader_run.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -58,6 +60,8 @@ on:
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
+      - "scripts/tests/test_pep_gateway_image_render.sh"
+      - "scripts/tests/test_pep_gateway_loader_run.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
@@ -272,6 +276,146 @@ jobs:
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
+
+      # releasability.pep.gatewayImage: off renders as before, on switches only the two PEP containers' image,
+      # and the refusals. On also makes the two PEP pods' bundle loader end by giving every user read access to
+      # its copies, and with handle state on sets the pod's fsGroup; both are checked on every PEP pod and on
+      # no other. Piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
+      - name: PEP gateway image render test
+        run: bash scripts/tests/test_pep_gateway_image_render.sh
+
+      # One plant: the hub PEP's image put back to the stock-image expression. The test must exit non-zero
+      # AND print the G1 line it breaks. The plant is applied to a copy of the chart (no render is saved) and
+      # confirmed applied with cmp. The sed pattern is in single quotes on purpose: it is the template's own
+      # text, braces and `$root` included, and must reach sed as written.
+      - name: PEP gateway image red-check
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant
+          sed -i '/- name: pep$/{n;s|image: {{ include "openddil.pepImage" \$root }}|image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}|}' /tmp/pep-gw-plant/templates/releasability.yaml
+          if cmp -s openddil-demo/templates/releasability.yaml /tmp/pep-gw-plant/templates/releasability.yaml; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant bash scripts/tests/test_pep_gateway_image_render.sh > /tmp/pep-gw-red.log 2>&1; then
+            cat /tmp/pep-gw-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL G1 hub" /tmp/pep-gw-red.log || { cat /tmp/pep-gw-red.log; echo "RED CHECK FAILED: failed, but without the G1 line"; exit 1; }
+          echo "red-check green: FAIL G1 hub"
+
+      # A second plant, on its own copy: the pre-flight hook's image list without the gateway image (the three
+      # lines that add it in openddil.renderedImages removed). The test must exit non-zero AND print the G9 line.
+      # The sed pattern is in single quotes on purpose: template text with `$gw`, to reach sed as written.
+      - name: PEP gateway image red-check, the hook's image list
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant2
+          sed -i '/^{{- if \$gw -}}$/,/^{{- end -}}$/d' /tmp/pep-gw-plant2/templates/_helpers.tpl
+          if cmp -s openddil-demo/templates/_helpers.tpl /tmp/pep-gw-plant2/templates/_helpers.tpl; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if [ "$(( $(wc -l < openddil-demo/templates/_helpers.tpl) - $(wc -l < /tmp/pep-gw-plant2/templates/_helpers.tpl) ))" != 3 ]; then
+            echo "RED CHECK FAILED: the plant removed other than three lines"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant2 bash scripts/tests/test_pep_gateway_image_render.sh > /tmp/pep-gw-red2.log 2>&1; then
+            cat /tmp/pep-gw-red2.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL G9 hub" /tmp/pep-gw-red2.log || { cat /tmp/pep-gw-red2.log; echo "RED CHECK FAILED: failed, but without the G9 line"; exit 1; }
+          echo "red-check green: FAIL G9 hub"
+
+      # A third plant, on its own copy: the hub PEP's bundle loader call without its "readable" argument, so
+      # the loader no longer ends by making its copies readable to the gateway image's user. The test must exit
+      # non-zero AND print the G10 line. The sed pattern is in single quotes on purpose: template text with
+      # `$root`, to reach sed as written.
+      - name: PEP gateway image red-check, the loader's readable step
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant3
+          sed -i 's| "readable" (include "openddil.pepGatewayImageOn" \$root)||' /tmp/pep-gw-plant3/templates/releasability.yaml
+          if cmp -s openddil-demo/templates/releasability.yaml /tmp/pep-gw-plant3/templates/releasability.yaml; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant3 bash scripts/tests/test_pep_gateway_image_render.sh > /tmp/pep-gw-red3.log 2>&1; then
+            cat /tmp/pep-gw-red3.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL G10 hub" /tmp/pep-gw-red3.log || { cat /tmp/pep-gw-red3.log; echo "RED CHECK FAILED: failed, but without the G10 line"; exit 1; }
+          echo "red-check green: FAIL G10 hub"
+
+      # What the loader's last step DOES, where the render test above holds only its text: the script is read
+      # from a piped render (never saved) and run by sh over a made-up bundle in a temp folder, with stand-ins
+      # for chmod, find and cp where a case says so. Not the bundle image's own shell and find: that is a run in a
+      # container, and no step here. Exit 2 (no python with PyYAML) fails the step too.
+      - name: PEP gateway loader run test
+        run: bash scripts/tests/test_pep_gateway_loader_run.sh
+
+      # One plant, on its own copy: the listing's mask for files asks for the owner's read bit only (-400 for
+      # -444), so a file its group or others cannot read is no longer listed. The test must exit non-zero AND
+      # fail the five cases that hold a file of 600, 640 or 604 (R3, R4, R7 and the two mask rows), and no other:
+      # a count of the FAIL lines stands beside the named ones. The five are counted from the test's cases as
+      # they stand. A new case that holds a file of 600, 640 or 604, or of any other mode that -400 lets by
+      # and -444 lists, fails here too: add it to the names below and raise the count with it.
+      - name: PEP gateway loader run red-check, the listing's mask
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant4
+          sed -i 's|-type f ! -perm -444|-type f ! -perm -400|' /tmp/pep-gw-plant4/templates/_helpers.tpl
+          if cmp -s openddil-demo/templates/_helpers.tpl /tmp/pep-gw-plant4/templates/_helpers.tpl; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant4 bash scripts/tests/test_pep_gateway_loader_run.sh > /tmp/pep-gw-red4.log 2>&1; then
+            cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          for want in "R3" "R4" "R7" "M file 640" "M file 604"; do
+            grep -q -- "^FAIL $want " /tmp/pep-gw-red4.log || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: failed, but not in $want"; exit 1; }; done
+          got="$(grep -c '^FAIL ' /tmp/pep-gw-red4.log || true)"
+          [ "$got" = 5 ] || { cat /tmp/pep-gw-red4.log; echo "RED CHECK FAILED: $got case(s) failed, and only the five named should"; exit 1; }
+          echo "red-check green: R3, R4, R7 and the files of 640 and 604 failed, and no other case"
+
+      # The same for folders, on its own copy: the listing's mask no longer asks for the group's search bit
+      # (-545 for -555), so a folder its group cannot enter is no longer listed. One bit, so that only the case
+      # of a folder lacking that bit can catch it. The test must exit non-zero AND fail that case and no other.
+      - name: PEP gateway loader run red-check, the listing's mask for folders
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant5
+          sed -i 's|-type d ! -perm -555|-type d ! -perm -545|' /tmp/pep-gw-plant5/templates/_helpers.tpl
+          if cmp -s openddil-demo/templates/_helpers.tpl /tmp/pep-gw-plant5/templates/_helpers.tpl; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant5 bash scripts/tests/test_pep_gateway_loader_run.sh > /tmp/pep-gw-red5.log 2>&1; then
+            cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -q -- "^FAIL M folder 745 " /tmp/pep-gw-red5.log || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: failed, but without the mask line"; exit 1; }
+          got="$(grep -c '^FAIL ' /tmp/pep-gw-red5.log || true)"
+          [ "$got" = 1 ] || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: $got case(s) failed, and only the folder of 745 should"; exit 1; }
+          echo "red-check green: the folder of 745 failed, and no other case"
+
+      # Seven more plants, each on its own copy, each of which must make the test exit non-zero AND fail the
+      # named cases and no other: (6) the loader's `set -e` line taken out, so a failed copy no longer stops it
+      # (R11 and R12); (7) the paths taken out of the warning, its naming line kept (R5, R9, R13 to R16); (8) the
+      # line that says a walk also ended with an error taken out (R13 to R15); (9) a folder walk that ends with
+      # an error no longer remembered as one (R14, where only the first walk, a folder walk, errs); (10) the
+      # same for a file walk (R15, where only the last walk errs); (11) the stop's list printed with echo again
+      # (R17) and (12) the warning's list printed with echo again (R16). R12 needs a plain user: as root it is
+      # NOT RUN and plant 6 would fail one case, not two. Plants 11 and 12 need a loader shell whose echo reads
+      # backslash pairs: under one whose echo does not, the planted lines print what the real ones print and no
+      # case can fail. Which shell a runner's `sh` is, is not assumed. The step looks first, `sh` and then
+      # `dash`, with one echo of a doubled backslash; it prints the shell it took and runs the loader of those
+      # two plants under it (the test's LOADER_SH). Where neither reads the pair, the step fails with its own
+      # line before any plant runs, because two of its seven plants could not be shown to fail.
+      - name: PEP gateway loader run red-check, the stop at a failed copy and the warning's lines
+        run: |
+          pairsh=""
+          for s in sh dash; do
+            if command -v "$s" > /dev/null 2>&1 && [ "$("$s" -c 'echo "a\\\\b"')" = 'a\b' ]; then pairsh="$s"; break; fi
+          done
+          [ -n "$pairsh" ] || { echo "RED CHECK FAILED: neither sh nor dash here has an echo that reads backslash pairs, so plants 11 and 12 cannot fail"; exit 1; }
+          echo "plants 11 and 12 run their loader under $pairsh, whose echo reads backslash pairs"
+          red() {
+            n="$1"; plant="$2"; shift 2
+            cp -r openddil-demo "/tmp/pep-gw-plant$n"
+            sed -i "$plant" "/tmp/pep-gw-plant$n/templates/_helpers.tpl"
+            if cmp -s openddil-demo/templates/_helpers.tpl "/tmp/pep-gw-plant$n/templates/_helpers.tpl"; then
+              echo "RED CHECK FAILED: plant $n did not apply"; exit 1; fi
+            if CHART="/tmp/pep-gw-plant$n" bash scripts/tests/test_pep_gateway_loader_run.sh > "/tmp/pep-gw-red$n.log" 2>&1; then
+              cat "/tmp/pep-gw-red$n.log"; echo "RED CHECK FAILED: plant $n passed"; exit 1; fi
+            for want in "$@"; do
+              grep -q -- "^FAIL $want " "/tmp/pep-gw-red$n.log" || { cat "/tmp/pep-gw-red$n.log"; echo "RED CHECK FAILED: plant $n failed, but not in $want"; exit 1; }; done
+            got="$(grep -c '^FAIL ' "/tmp/pep-gw-red$n.log" || true)"
+            [ "$got" = "$#" ] || { cat "/tmp/pep-gw-red$n.log"; echo "RED CHECK FAILED: plant $n failed $got case(s), and only the $# named should"; exit 1; }
+            echo "red-check green, plant $n: $* failed, and no other case"
+          }
+          red 6 '/^      set -e$/d' R11 R12
+          red 7 's/; printf "%s\\n" "\$failed" | head -n 5$//' R5 R9 R13 R14 R15 R16
+          red 8 '/a walk that changes modes also ended with an error/d' R13 R14 R15
+          red 9 '/-type d ! -exec chmod/s/ || { modefail=1; walkerr=1; }/ || { modefail=1; }/' R14
+          red 10 '/-type f ! -exec chmod/s/ || { modefail=1; walkerr=1; }/ || { modefail=1; }/' R15
+          LOADER_SH="$pairsh"; export LOADER_SH
+          red 11 's/; printf "%s\\n" "\$left" | head -n 5; fi$/; echo "$left" | head -n 5; fi/' R17
+          red 12 's/; printf "%s\\n" "\$failed" | head -n 5$/; echo "$failed" | head -n 5/' R16
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments

@@ -129,6 +129,105 @@ Pass the .image block directly (NOT wrapped in a dict) — the helper reads
 {{- end }}
 
 {{/*
+"true" when releasability.pep.gatewayImage.enabled is on, nothing when it is
+off. The switch must be a real boolean, so the string "false" cannot turn it
+on; any other kind refuses here, whichever template asks first.
+
+Usage: include "openddil.pepGatewayImageOn" $   (the root context)
+*/}}
+{{- define "openddil.pepGatewayImageOn" -}}
+{{- $g := .Values.releasability.pep.gatewayImage | default dict -}}
+{{- if hasKey $g "enabled" -}}
+{{- if not (kindIs "bool" $g.enabled) -}}
+{{- fail (printf "releasability.pep.gatewayImage.enabled must be true or false, got %s %v" (kindOf $g.enabled) $g.enabled) -}}
+{{- end -}}
+{{- end -}}
+{{- if $g.enabled -}}true{{- end -}}
+{{- end }}
+
+{{/*
+Pod-level securityContext of the two PEP Deployments. Renders nothing unless
+the gateway image is on AND handle state is on. The stock image runs as root
+and needs none. The gateway image runs as its own user, and the handle volume
+is a claim whose folder belongs to root: fsGroup has the kubelet give the
+volume to this group, writable, and add the group to the container's user.
+The number need not exist in the image. With handle state off the pod mounts
+nothing it writes, and the bundle copy is made readable by the loader itself
+(openddil.bundleInit, "readable"), so no group is set.
+
+It is a pod-level setting, so it is not the handle volume's alone: the group
+is added to every container of the pod, the loader included, and asked of
+every volume of the pod, the bundle copy included.
+
+Whether the volume really changes hands is the storage driver's part: a
+driver that does not support ownership changes leaves the folder as it made it.
+
+The value is checked whenever the gateway image is on, so a bad one does not
+wait for handle state to be turned on.
+
+Usage: include "openddil.pepPodSecurity" $   (the root context)
+*/}}
+{{- define "openddil.pepPodSecurity" -}}
+{{- if include "openddil.pepGatewayImageOn" . -}}
+{{- $g := .Values.releasability.pep.gatewayImage -}}
+{{- $grp := 10001 -}}
+{{- if hasKey $g "fsGroup" -}}{{- $grp = $g.fsGroup -}}{{- end -}}
+{{- /* The value by its type. A number in a values file arrives as a float,
+       and a float's text is in exponent form from 1000000 up, so the number
+       is never read through its text: a float must be whole, an integer is
+       taken as it is, and text must be digits with no leading zero. */ -}}
+{{- $n := 0 -}}
+{{- if kindIs "float64" $grp -}}
+{{- if eq (float64 (int64 $grp)) $grp -}}{{- $n = int64 $grp -}}{{- end -}}
+{{- else if or (kindIs "int64" $grp) (kindIs "int" $grp) -}}
+{{- $n = int64 $grp -}}
+{{- else if kindIs "string" $grp -}}
+{{- if regexMatch "^[1-9][0-9]{0,9}$" (toString $grp) -}}{{- $n = int64 (toString $grp) -}}{{- end -}}
+{{- end -}}
+{{- if or (lt $n 1) (gt $n 2147483647) -}}
+{{- fail (printf "releasability.pep.gatewayImage.fsGroup must be a whole number from 1 to 2147483647, got %s" (toJson $grp)) -}}
+{{- end -}}
+{{- if (.Values.releasability.pep.handleState | default dict).enabled -}}
+securityContext:
+  fsGroup: {{ $n }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Image reference for the two PEP containers (the hub's and each tier's).
+Off (the default): the stock image of releasability.pep.image, as before.
+On (releasability.pep.gatewayImage.enabled): the built gateway image, rendered
+like every other OpenDDIL image. A digest or a tag is required then, because the
+global image tag is not a pin for an image that has to match the bundle. A
+digest must be sha256: and 64 lowercase hex characters, so a truncated or
+mistyped one refuses at render and not at the first pull. The switch must be a
+real boolean, so the string "false" cannot turn it on.
+
+Usage: include "openddil.pepImage" $   (the root context)
+*/}}
+{{- define "openddil.pepImage" -}}
+{{- $pep := .Values.releasability.pep -}}
+{{- $g := $pep.gatewayImage | default dict -}}
+{{- if include "openddil.pepGatewayImageOn" . -}}
+{{- if and (not $g.digest) (not $g.tag) -}}
+{{- fail "releasability.pep.gatewayImage: a digest or a tag is required when enabled" -}}
+{{- end -}}
+{{- if $g.digest -}}
+{{- if or (not (kindIs "string" $g.digest)) (not (regexMatch "^sha256:[0-9a-f]{64}$" (toString $g.digest))) -}}
+{{- fail (printf "releasability.pep.gatewayImage.digest must be sha256: followed by 64 lowercase hex characters, got %s" (toJson $g.digest)) -}}
+{{- end -}}
+{{- end -}}
+{{- if not $g.name -}}
+{{- fail "releasability.pep.gatewayImage.name is required when enabled" -}}
+{{- end -}}
+{{ include "openddil.image" (dict "name" $g.name "tag" $g.tag "digest" $g.digest "root" .) }}
+{{- else -}}
+{{ include "openddil.thirdPartyImage" (dict "repository" $pep.image.repository "tag" $pep.image.tag "digest" $pep.image.digest "root" .) }}
+{{- end -}}
+{{- end }}
+
+{{/*
 Image reference for the exercise reset runner (exerciseControl.resetJob.image).
 Follows global.imageRegistry/imagePrefix like every other OpenDDIL image, so
 a deployment that mirrors images overrides the registry once. A non-empty
@@ -170,6 +269,19 @@ Usage:
 
 Optional `pin` (true on Deployments and StatefulSets, never on Jobs): the loader
 image digest comes from openddil.bundleLoaderDigest.
+
+Optional `readable` (set by the two PEP Deployments when the gateway image is
+on, by nothing else): the loader's last step gives every user read access to
+what it copied, and search access to the folders, then lists what still lacks
+it and stops with exit 1 when the list is not empty, or when the listing itself
+fails. A mode change that fails while nothing is left unreadable prints a
+warning with the first five paths it failed on, and does not stop. Only
+folders and plain files are listed: a
+link is not, whatever it points at. The loader runs as the
+bundle image's user and its copies belong to that user; the gateway image runs
+as another, which could not read a file copied without read access for others
+(a deployment layer file, or a bundle built without the mode step). Off, the
+script is the one it was.
 
 Each entry: src is the path under /bundle/ in the bundle image; dst is
 the top-level name under /shared/ in the emptyDir. Main container then
@@ -245,6 +357,44 @@ subPath-mounts /shared/<dst> at the target absolute path.
       cp /ontology-deployment/dis_condition_baselines.yaml /shared/ontology/dis_condition_baselines.yaml
       echo "ontology deployment layer: dis_condition_baselines.yaml ($(wc -c < /ontology-deployment/dis_condition_baselines.yaml | tr -d ' ') bytes)"
       {{- end }}
+      {{- end }}
+      {{- if .readable }}
+      # READABLE BY ANY USER, LAST: the main container runs as another user
+      # than this one. Folders gain read and search, files gain read. find
+      # prints a path whose mode change failed (! -exec ... -print). Those
+      # paths are kept, one to a line (nl is a line end), for the warning
+      # below. That, or a walk that fails, is remembered and does not stop
+      # the loader. A walk that fails is remembered by itself as well
+      # (walkerr): it may have ended before it reached every path, so the
+      # paths it did name are then not the whole list.
+      modefail=0; failed=""; walkerr=0
+      nl="$(printf '\nx')"; nl="${nl%x}"
+      {{- $seen := list }}
+      {{- range .paths }}
+      {{- if not (has .dst $seen) }}
+      {{- $seen = append $seen .dst }}
+      m="$(find "/shared/{{ .dst }}" -type d ! -exec chmod a+rx {} \; -print)" || { modefail=1; walkerr=1; }; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
+      m="$(find "/shared/{{ .dst }}" -type f ! -exec chmod a+r {} \; -print)" || { modefail=1; walkerr=1; }; if [ -n "$m" ]; then modefail=1; failed="${failed}${failed:+$nl}$m"; fi
+      {{- end }}
+      {{- end }}
+      # STOP IF ANYTHING STAYED UNREADABLE: the outcome is read, not chmod's
+      # exit. A listing that fails stops the loader too, and says so in a
+      # line of its own. A failed mode change with nothing left unreadable is
+      # a warning and no stop. The warning names the first five paths whose
+      # mode change failed; when the walk failed and named none, it says so,
+      # and when a walk failed after naming some, it says under the list
+      # that the list may not be whole. Both lists are printed with printf,
+      # not echo: some shells' echo reads a backslash pair in a path.
+      lrc=0; left="$(find{{ range $seen }} "/shared/{{ . }}"{{ end }} \( \( -type d ! -perm -555 \) -o \( -type f ! -perm -444 \) \) -print)" || lrc=$?
+      if [ "$lrc" != 0 ]; then echo "bundle-loader: could not list every copy (find ended $lrc), so cannot tell that every user can read them"; fi
+      if [ -n "$left" ]; then echo "bundle-loader: not readable by every user after the mode step, first five:"; printf "%s\n" "$left" | head -n 5; fi
+      if [ "$lrc" != 0 ] || [ -n "$left" ]; then exit 1; fi
+      if [ "$modefail" != 0 ]; then
+        echo "bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on"
+        if [ -n "$failed" ]; then echo "bundle-loader: the mode change failed on, first five:"; printf "%s\n" "$failed" | head -n 5
+          if [ "$walkerr" != 0 ]; then echo "bundle-loader: a walk that changes modes also ended with an error, so the list above may not be whole"; fi
+        else echo "bundle-loader: the walk that changes modes ended with an error and named no path"; fi
+      fi
       {{- end }}
   resources:
     {{- toYaml .root.Values.bundle.initResources | nindent 4 }}
@@ -2820,7 +2970,10 @@ templates use, one block per condition:
   - linkControl.enabled: toxiproxy;
   - logisticsSim.enabled: the element simulator;
   - restate.ephemeralOnUpgrade: the restate-wipe hook's runner;
-  - releasability.enabled: pep, topaz, the egress gate; keycloak when
+  - releasability.enabled: pep, topaz, the egress gate (pep is the gateway
+    image when releasability.pep.gatewayImage.enabled, and the stock image is
+    then listed only if the exercise control adapter, the realm users merge
+    or a tier's realm import still runs it); keycloak when
     releasability.keycloak.enabled; the TAK server and adapter when
     egress.tak.enabled, its TLS proxy when egress.tak.tls.enabled;
   - exerciseControl.enabled with resetJob.enabled (under releasability): the
@@ -2871,9 +3024,21 @@ hook probes are not the same set.
 {{- if $v.releasability.enabled -}}
 {{- $i := $v.egress.image -}}
 {{- $o = append $o (include "openddil.image" (dict "name" $i.name "tag" $i.tag "digest" $i.digest "root" $root)) -}}
-{{- range $img := (list $v.releasability.pep.image $v.releasability.topaz.image) -}}
-{{- $o = append $o (include "openddil.thirdPartyImage" $img) -}}
+{{- /* The PEP containers run openddil.pepImage. With the gateway image on,
+       the stock image is still run by three containers and by nothing else:
+       the exercise control adapter, the realm users merge (keycloak with
+       deployment-layer realm users) and the realm import of a tier identity
+       replica. It is left out when none of the three renders, so the hook
+       never probes an image no workload runs. */ -}}
+{{- $gw := (default dict $v.releasability.pep.gatewayImage).enabled -}}
+{{- $stockUsers := or $v.exerciseControl.enabled (and $v.releasability.keycloak.enabled (include "openddil.realmUsersOverlay" $root)) (include "openddil.anyIdentityReplica" $root) -}}
+{{- if or (not $gw) $stockUsers -}}
+{{- $o = append $o (include "openddil.thirdPartyImage" $v.releasability.pep.image) -}}
 {{- end -}}
+{{- if $gw -}}
+{{- $o = append $o (include "openddil.pepImage" $root) -}}
+{{- end -}}
+{{- $o = append $o (include "openddil.thirdPartyImage" $v.releasability.topaz.image) -}}
 {{- if $v.releasability.keycloak.enabled -}}
 {{- $o = append $o (include "openddil.thirdPartyImage" $v.releasability.keycloak.image) -}}
 {{- end -}}

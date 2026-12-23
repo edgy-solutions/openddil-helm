@@ -1193,11 +1193,14 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with (include "openddil.pepPodSecurity" $root) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       initContainers:
-        {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" $root) | nindent 8 }}
+        {{- include "openddil.bundleInit" (dict "pin" true "readable" (include "openddil.pepGatewayImageOn" $root) "paths" $bundlePaths "root" $root) | nindent 8 }}
       containers:
         - name: pep
-          image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}
+          image: {{ include "openddil.pepImage" $root }}
           command: ["python", "-u", "/app/pep.py"]
           env:
             # THIS TIER'S Electric, which is the whole point.

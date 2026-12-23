@@ -2449,10 +2449,71 @@ releasability:
   pep:
     image:
       # A stock python image running stdlib-only source from the bundle. No
-      # openddil image to build, no wheels to resolve at start-up.
+      # openddil image to build, no wheels to resolve at start-up. Also the
+      # image of the realm init steps and the exercise control adapter, which
+      # stay on it whatever gatewayImage says.
       repository: python
       tag: "3.11-slim"
       digest: "sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce"
+    # The image the PEP containers run when the gateway source imports
+    # third-party libraries. Off: the PEP runs on the stock image above, as
+    # before. On: the two PEP containers (the hub's and each tier's) run this
+    # image instead. The source still comes from the bundle at /app and the
+    # command is unchanged, so this image supplies only the interpreter and
+    # the libraries its requirements file pins. It must be built from the same
+    # gateway source commit the bundle carries. A digest or a tag is required
+    # when enabled: the global image tag is not a pin for an image that has to
+    # match the bundle. A digest is sha256: and 64 lowercase hex characters;
+    # any other form refuses at render. The pre-flight pull check probes this
+    # image when the switch is on, and the stock image above only while the
+    # realm init steps or the exercise control adapter still run it.
+    # Going back: once the bundle carries gateway source that imports those
+    # libraries, turning this off puts the PEP back on the stock image and it
+    # fails at import when it starts. Go back by pinning the earlier bundle
+    # as well, or not at all.
+    # A tag alone is accepted, as for every other OpenDDIL image, because a
+    # mirror that repacks an image changes its digest and keeps its tag. A tag
+    # is not a content pin: a retag changes what a restarted pod runs. Pin by
+    # digest wherever the registry is the one the image was published to.
+    # The image runs as its own user, not as root. Two things follow when the
+    # switch is on. The bundle loader of the two PEP pods ends by giving every
+    # user read access to its copies, and stops with exit 1 when a copy stays
+    # unreadable, or when it cannot list its copies to tell. A mode change
+    # that fails while every copy is readable is a warning and no stop; the
+    # warning names the first five paths it failed on, and says under them
+    # when a walk also ended with an error, so that the list may not be whole.
+    # That last step runs in the bundle image, with that image's shell and
+    # find. Before this switch goes on anywhere, run the loader once over
+    # the bundle the release pins, in that bundle's image: a run over a
+    # bundle built from other sources does not show it.
+    # Only folders and plain files are listed: a link is not, so a link in
+    # the bundle to a file the image's user cannot read is not caught here.
+    # After a stop the pod does not start. The loader is retried with a
+    # growing wait and stops the same way each time, until the bundle or
+    # these values change. With handleState on, the PEP is replaced and not
+    # rolled, so the earlier pod is already gone by then and that PEP is
+    # down. With it off, the update is a rolling one, which keeps the earlier
+    # pod while the new one is not ready.
+    # And with handleState on, the pod sets fsGroup below, so the
+    # handle volume is writable by that user; a storage driver that cannot
+    # change a volume's owner leaves that to the folder's own mode.
+    # fsGroup is a pod-level setting, not a setting of the handle volume: the
+    # group is added to every container of the pod, the loader included, and
+    # asked of every volume of the pod, the bundle copy included.
+    # fsGroup is a whole number from 1 to 2147483647, given as a number or as
+    # its digits in quotes, and need not name a group the image knows. Any
+    # other form refuses at render. Write it without a leading zero: in a
+    # values file, 010001 without quotes is read as octal before the chart
+    # sees it and sets 4097. With an 8 or a 9 among the digits it cannot be
+    # octal and is read as the decimal number without the zero: 010009 sets
+    # 10009. The chart cannot tell either; in quotes both refuse.
+    # A null here sets the default, 10001.
+    gatewayImage:
+      enabled: false
+      name: gateway
+      tag: ""
+      digest: ""
+      fsGroup: 10001
     appVolumeSize: 8Mi
     logLevel: INFO
     # Optional per-source band table for the hub PEP, as JSON text. Empty (the default) means off: nothing
