@@ -238,18 +238,30 @@ regionFanIn:
 #     that, partition by partition.
 #   UNTIL THEN THE BUDGET DOES NOT HOLD THE VOLUME. Every partition of every
 #   enforced topic can be in that state, and nothing tested says they cannot
-#   all be in it at once. By arithmetic, with an old segment at 135 MiB: at
-#   the default 10Gi, ingress-dis-raw's eight partitions can hold 1.4 GiB
-#   against a share of 0.43, and the ten enforced topics' 48 partitions at
-#   an edge 7.8 GiB against 2.0 GiB of shares. That is 5.8 GiB more than
-#   the shares, above the 5 GiB that minFreeBytes keeps free. The excess
-#   shrinks as the stated size grows, because the small segment grows with
-#   the share: 5.1 GiB at 20Gi, under 5 from 22Gi. Whether a real edge gets
-#   there is not known: it takes every partition filling an old-size
-#   segment after the upgrade, and only one partition a topic has been
-#   tested. The same partitions had no size limit before the upgrade, so
-#   this is the budget not holding yet, not a new way to fill the disk.
-#   Read the sizes again after the upgrade before counting on the budget.
+#   all be in it at once. A partition in it holds more than its share by
+#   one old-size segment less one small segment. Add that up over an edge's
+#   enforced partitions. Where the sum is larger than minFreeBytes and the
+#   other topics sit at their shares, the edge's topics no longer fit the
+#   stated size: the volume can fill, and a broker out of disk refuses
+#   every producer, as above. The sum shrinks as the stated size grows,
+#   because the small segment grows with the share.
+#   minFreeBytes is the least room on paper, not reserved room. On paper
+#   the P0 and compacted shares add to it for as long as those topics hold
+#   less than their shares. On the disk nothing reserves it: this chart
+#   does not set the broker's own floor, and another user of the same disk
+#   can take it.
+#   Whether a real edge gets there is not known: it takes every partition
+#   filling an old-size segment after the upgrade, and only one partition
+#   a topic has been tested. The same partitions had no size limit before
+#   the upgrade. What bounded them was the write rate times the time
+#   limit, and that bound stays. So this is the budget not holding yet,
+#   not a new way to fill the disk.
+#   THE SIZE READ AFTER THE UPGRADE. Whoever performs the upgrade runs the
+#   same read again after it, on every edge broker, and compares each
+#   enforced partition's size with its limit in the new render. The budget
+#   holds once no partition is above its limit by more than one small
+#   segment. Until that read says so, count on neither the budget nor the
+#   freed room. The chart runs no such read.
 #   Not tested: a segment closing by its time limit (segment.ms: a setting
 #   read on the tested broker as 14 days, not a time that was waited out,
 #   and not set by this chart on these topics) or going by age, more than
