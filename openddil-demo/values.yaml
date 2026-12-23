@@ -326,7 +326,8 @@ redpandaEdge:
   memoryHeadroomMi: 384
   # fsync on: the broker flushes writes to disk instead of skipping the
   # flush, as the image's developer mode does by default. false renders
-  # no flag and keeps the image default (fsync bypassed).
+  # no flag and keeps the image default (fsync bypassed). true or false
+  # only: a string or a number fails the render and is named.
   fsync: true
   # Kafka listener on 9092, OUTSIDE listener (host-debug) on 9093.
   internalPort: 9092
@@ -352,7 +353,8 @@ redpandaHq:
   memoryHeadroomMi: 384
   # fsync on: the broker flushes writes to disk instead of skipping the
   # flush, as the image's developer mode does by default. false renders
-  # no flag and keeps the image default (fsync bypassed).
+  # no flag and keeps the image default (fsync bypassed). true or false
+  # only: a string or a number fails the render and is named.
   fsync: true
   kafkaPort: 19092
   outsidePort: 19093

@@ -212,7 +212,7 @@ spec:
                    start below 1 GiB per shard, and --memory here is less.
                    redpandaEdge.fsync=false renders no flag, so the pod spec is
                    unchanged from before this value existed (no broker restart). */}}
-            {{- if ne $.Values.redpandaEdge.fsync false }}
+            {{- if include "openddil.brokerFsync" (dict "value" $.Values.redpandaEdge.fsync "key" "redpandaEdge.fsync") }}
             - --unsafe-bypass-fsync=false
             {{- end }}
             - --node-id
@@ -572,7 +572,7 @@ spec:
                    start below 1 GiB per shard, and --memory here is less.
                    redpandaHq.fsync=false renders no flag, so the pod spec is
                    unchanged from before this value existed (no broker restart). */}}
-            {{- if ne $.Values.redpandaHq.fsync false }}
+            {{- if include "openddil.brokerFsync" (dict "value" $.Values.redpandaHq.fsync "key" "redpandaHq.fsync") }}
             - --unsafe-bypass-fsync=false
             {{- end }}
             - --node-id

@@ -23,6 +23,8 @@ on:
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_connect_telemetry_off.sh"
+      - "scripts/check-broker-fsync.sh"
+      - "scripts/tests/test_check_broker_fsync.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -56,6 +58,8 @@ on:
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_connect_telemetry_off.sh"
+      - "scripts/check-broker-fsync.sh"
+      - "scripts/tests/test_check_broker_fsync.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -265,6 +269,9 @@ jobs:
       # Every Redpanda Connect container starts with --disable-telemetry, placed where Connect reads it. Piped, never saved.
       - name: Connect telemetry off render test
         run: bash scripts/tests/test_connect_telemetry_off.sh
+      # The read-only check run after a broker fsync roll, against a stub kubectl: no cluster.
+      - name: Broker fsync check test
+        run: bash scripts/tests/test_check_broker_fsync.sh
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh

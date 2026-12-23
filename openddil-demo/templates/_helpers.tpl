@@ -3920,3 +3920,16 @@ strategy:
     claimName: {{ printf "%s-handle-state" .name }}
 {{- end -}}
 {{- end -}}
+
+{{- /*
+  openddil.brokerFsync: "true" when a broker starts with fsync on, empty when
+  it does not. Called with (dict "value" <the fsync value> "key" <its name>).
+  The value is true, false or null (null = unset, read as on, the safe side).
+  Anything else is refused here, by name: left to the comparison, a string or a
+  number fails with a type error that says nothing about what to write.
+*/ -}}
+{{- define "openddil.brokerFsync" -}}
+{{- $v := .value -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "%s must be true or false, got the %s %v" .key (kindOf $v) (toJson $v)) -}}{{- end -}}
+{{- if ne $v false -}}true{{- end -}}
+{{- end -}}
