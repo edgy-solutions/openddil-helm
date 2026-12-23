@@ -316,7 +316,9 @@ postgresHq:
 #       <release>-broker-uplink-tls-<brokerId>     (hq's id is "hq")
 #   client, one per uplink relay:
 #       <release>-uplink-client-tls-<tierId>
-# With certManager.enabled=false they must already exist. With it true the
+# With certManager.enabled=false they must already exist; run
+# scripts/check-uplink-tls-secrets.sh before the roll to check that they do.
+# With it true the
 # chart renders one cert-manager.io/v1 Certificate per Secret.
 #
 # LISTENERS. With linkControl.enabled every per-child `uplink_<n>` listener
