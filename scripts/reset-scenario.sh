@@ -488,11 +488,16 @@ discover_restate_runtimes() {
 # defined a `kubectl` function of its own first, which is then used and left
 # alone. The function is removed again straight after the discovery (see
 # "sourced-read guard: end"). A normal run never takes this branch.
+# The "discovered:" line below then ends with a note, so that its zeros are not
+# read as "this cluster has none": nothing was asked. A normal run's line is
+# unchanged.
 # Test: scripts/tests/test_reset_source_makes_no_cluster_call.sh.
 _RESET_SOURCE_GUARD=0
+_RESET_SOURCE_NOTE=""
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" = 1 ] && ! declare -F kubectl >/dev/null; then
   kubectl() { return 1; }
   _RESET_SOURCE_GUARD=1
+  _RESET_SOURCE_NOTE=" (not asked: a sourced read, no cluster was read)"
 fi
 
 mapfile -t POSTGRES_PODS < <(discover pods "^${RELEASE}-(postgres-hq|tier-pg-)")
@@ -569,7 +574,7 @@ mapfile -t PRODUCER_DEPLOYS < <(
 # longer deletes anything, so phase4_topics itself no longer calls it.
 echo "discovered: postgres=${#POSTGRES_PODS[@]} restate=${#RESTATE_PODS[@]}" \
      "redpanda=${#REDPANDA_PODS[@]} electric=${#ELECTRIC_PODS[@]}" \
-     "faust=${#FAUST_DEPLOYS[@]} producers=${#PRODUCER_DEPLOYS[@]}"
+     "faust=${#FAUST_DEPLOYS[@]} producers=${#PRODUCER_DEPLOYS[@]}${_RESET_SOURCE_NOTE}"
 # Declared exception, never a silent pass: a simulator Deployment that does
 # not carry the simulator label is not touched by this reset, so say so here.
 mapfile -t _SIM_DECLARED < <(discover_simulators)
@@ -588,7 +593,7 @@ done < <(kubectl get deploy -n "$NS" -l app.kubernetes.io/name=dis-sim -o name 2
 if [ "$_RESET_SOURCE_GUARD" = 1 ]; then
   unset -f kubectl
 fi
-unset _RESET_SOURCE_GUARD
+unset _RESET_SOURCE_GUARD _RESET_SOURCE_NOTE
 
 # ===========================================================================
 # CENSUS — derive the quiesce set for phase 4 from measured reality instead
@@ -5860,8 +5865,16 @@ run_reset_sequence() {
 # this line: under the switch it ran against the reader's own `kubectl`
 # function, or against the empty one of the "sourced-read guard" there.
 # Sixteen files under scripts/tests read this file this way.
+# The switch is no way to run this file: when it is set and the file is being
+# run, not read, the run stops here with a line that says so, whatever the
+# shell's stop-at-error option is at this point. (`return` in a subshell
+# succeeds only inside a sourced file or a function.)
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" = 1 ]; then
-  return 0
+  if (return 0 2>/dev/null); then
+    return 0
+  fi
+  echo "reset-scenario: stopped: RESET_SCENARIO_SOURCE_ONLY=1 is for a test that reads this file's functions, and this is a run. No phase was started. Unset the variable to run." >&2
+  exit 2
 fi
 
 # ===========================================================================

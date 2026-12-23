@@ -25,6 +25,8 @@
 #      lines for push and none for pull_request
 #   T  the push trigger with no path list: exit 0, and the count line says that
 #      every change starts it
+#   AI a push block that is a list and a pull_request block that is a word:
+#      exit 2 each, and the line names the block
 #
 # The runner:
 #   F  a passing, a known-failing and a failing first-run line: exit 0, and the
@@ -39,7 +41,7 @@
 #   W  a known failure stopped at the time limit: exit 1
 #   X  a known failure whose interpreter is missing: exit 1
 #   Y  a known-failing line with no expect line, and an expect line with no
-#      known-failing line before it: exit 2 each
+#      known-failing line before it: exit 2 each, each for its own reason
 #   Z  a first-run line past its date: exit 1 whether the test passes or fails;
 #      on the date itself it still cannot fail the run
 #   AA a first-run line with no date: exit 2
@@ -47,6 +49,14 @@
 #   AC a file on the list that is not there: exit 1
 #   AD a test sees an empty settings file of the run's own as KUBECONFIG, not
 #      the caller's
+#   AE an expect line that holds a `#`, in its text or after it: exit 2 and
+#      nothing run. Cut at the `#`, the first text would cover every FAIL line
+#   AF an expect line with no text: exit 2
+#   AG the run prints the date it holds first-run dates against and where the
+#      date came from; under GitHub Actions a date from the variable gets a
+#      warning line, and a date from the clock does not
+#   AH a date that is not in the calendar, on a first-run line or in the
+#      variable: exit 2; a leap day that is in it is taken
 #
 # RED CHECK: CHECK=<path> or RUNNER=<path> runs this against a changed copy.
 set -u
@@ -115,6 +125,12 @@ elif what == "gap":
     on[arg]["paths"].remove(TESTS)
 elif what == "nolist":
     del on[arg]["paths"]
+elif what == "blocklist":
+    assert isinstance(on[arg], dict), "the block to change is not a mapping"
+    on[arg] = ["main"]
+elif what == "blockword":
+    assert isinstance(on[arg], dict), "the block to change is not a mapping"
+    on[arg] = "all"
 else:
     raise SystemExit("unknown plant " + what)
 yaml.safe_dump(doc, open(dst, "w", encoding="utf-8"), sort_keys=False)
@@ -251,6 +267,22 @@ else
   fail "T the plant was not made"; show "$TMP/plant.err" 3
 fi
 
+# --- AI: a trigger's own block that is not a mapping
+if plant "$TMP/ai1.yml" blocklist push && plant "$TMP/ai2.yml" blockword pull_request; then
+  check ai1 --workflow "$TMP/ai1.yml"
+  r1=$RC
+  check ai2 --workflow "$TMP/ai2.yml"
+  r2=$RC
+  [ "$r1" = 2 ] && [ "$r2" = 2 ] \
+    && [ "$(count '^PASS' "$TMP/ai1.out")" = 0 ] && [ "$(count '^PASS' "$TMP/ai2.out")" = 0 ] \
+    && grep -q '^NOT RUN: the push block of .* is not one this check can read' "$TMP/ai1.out" \
+    && grep -q '^NOT RUN: the pull_request block of .* is not one this check can read' "$TMP/ai2.out" \
+    && ok "AI a push block that is a list and a pull_request block that is a word end 2, and the line names the block" \
+    || { fail "AI exits $r1 and $r2"; show "$TMP/ai1.out" 3; show "$TMP/ai2.out" 3; }
+else
+  fail "AI a plant was not made"; show "$TMP/plant.err" 3
+fi
+
 # --- the runner
 printf '#!/usr/bin/env bash\necho fine\nexit 0\n' > "$TMP/pass.sh"
 printf '#!/usr/bin/env bash\necho "FAIL planted"\nexit 3\n' > "$TMP/fail.sh"
@@ -375,7 +407,9 @@ runner y2 "run $TMP/pass.sh
   expect FAIL planted"
 r2=$RC
 [ "$r1" = 2 ] && [ "$r2" = 2 ] && [ "$(count '^ok\|^known\|^PASS' "$TMP/y1.out")" = 0 ] && [ "$(count '^ok\|^known\|^PASS' "$TMP/y2.out")" = 0 ] \
-  && ok "Y a known-failing line with no expect line, and an expect line after another kind, end 2 with nothing run" \
+  && grep -q '^NOT RUN: .* line 1: a known-failing line is followed by at least one expect line' "$TMP/y1.out" \
+  && grep -q '^NOT RUN: .* line 2: an expect line comes after a known-failing line' "$TMP/y2.out" \
+  && ok "Y a known-failing line with no expect line, and an expect line after another kind, end 2 with nothing run, each for its own reason" \
   || { fail "Y exits $r1 and $r2"; show "$TMP/y1.out" 3; show "$TMP/y2.out" 3; }
 
 runner z1 "first-run $TMP/pass.sh 2026-05-31 seen long ago"
@@ -413,6 +447,64 @@ runner ad "run $TMP/sees.sh" KUBECONFIG="$TMP/outer-kubeconfig"
 [ "$RC" = 0 ] && grep -q "^ok    $TMP/sees.sh" "$TMP/ad.out" \
   && ok "AD a test sees an empty settings file of the run's own, not the caller's" \
   || { fail "AD exit $RC"; show "$TMP/ad.out" 4; }
+
+# AE: cut at the `#`, the first list's text would be "FAIL", which begins the
+# line the test prints, and the run would end 0 with a known failure.
+runner ae1 "known-failing $TMP/other.sh planted to fail
+  expect FAIL #3"
+r1=$RC
+runner ae2 "known-failing $TMP/fail.sh planted to fail
+  expect FAIL planted # as its line says"
+r2=$RC
+[ "$r1" = 2 ] && [ "$r2" = 2 ] && [ "$(count '^ok\|^known\|^PASS' "$TMP/ae1.out")" = 0 ] && [ "$(count '^ok\|^known\|^PASS' "$TMP/ae2.out")" = 0 ] \
+  && grep -q '^NOT RUN: .* line 2: an expect line holds a #' "$TMP/ae1.out" \
+  && grep -q '^NOT RUN: .* line 2: an expect line holds a #' "$TMP/ae2.out" \
+  && ok "AE an expect line that holds a #, in its text or after it, ends 2 with nothing run" \
+  || { fail "AE exits $r1 and $r2"; show "$TMP/ae1.out" 3; show "$TMP/ae2.out" 3; }
+
+runner af "known-failing $TMP/fail.sh planted to fail
+  expect"
+[ "$RC" = 2 ] && [ "$(count '^ok\|^known\|^PASS' "$TMP/af.out")" = 0 ] \
+  && grep -q '^NOT RUN: .* line 2: an expect line names no text' "$TMP/af.out" \
+  && ok "AF an expect line with no text ends 2" \
+  || { fail "AF exit $RC"; show "$TMP/af.out" 3; }
+
+# AG: the third run hands the variable in empty, which is the same as unset,
+# so the date is the clock's; it is read here before and after, for midnight.
+runner ag1 "run $TMP/pass.sh"
+r1=$RC
+runner ag2 "run $TMP/pass.sh" GITHUB_ACTIONS=true
+r2=$RC
+c1="$(date -u +%F)"
+runner ag3 "run $TMP/pass.sh" GITHUB_ACTIONS=true OFFLINE_TESTS_TODAY=
+r3=$RC
+c2="$(date -u +%F)"
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] \
+  && [ "$(count "^today is $DAY, set by OFFLINE_TESTS_TODAY and not read from the clock" "$TMP/ag1.out")" = 1 ] \
+  && [ "$(count '^::warning' "$TMP/ag1.out")" = 0 ] \
+  && [ "$(count "^::warning::OFFLINE_TESTS_TODAY is set ($DAY)" "$TMP/ag2.out")" = 1 ] \
+  && [ "$(count '^::warning' "$TMP/ag2.out")" = 1 ] \
+  && { grep -q "^today is $c1 (UTC) by the clock" "$TMP/ag3.out" || grep -q "^today is $c2 (UTC) by the clock" "$TMP/ag3.out"; } \
+  && [ "$(count 'OFFLINE_TESTS_TODAY' "$TMP/ag3.out")" = 0 ] && [ "$(count '^::warning' "$TMP/ag3.out")" = 0 ] \
+  && ok "AG the run says which date it holds against and where it came from, with a warning line only for a date from the variable" \
+  || { fail "AG exits $r1, $r2 and $r3"; show "$TMP/ag1.out" 3; show "$TMP/ag2.out" 4; show "$TMP/ag3.out" 3; }
+
+runner ah1 "first-run $TMP/pass.sh 2026-06-31 not seen yet"
+r1=$RC
+runner ah2 "first-run $TMP/pass.sh 2027-02-29 not seen yet"
+r2=$RC
+runner ah3 "first-run $TMP/pass.sh 2028-02-29 not seen yet"
+r3=$RC
+runner ah4 "run $TMP/pass.sh" OFFLINE_TESTS_TODAY=2026-02-30
+r4=$RC
+[ "$r1" = 2 ] && [ "$r2" = 2 ] && [ "$r3" = 0 ] && [ "$r4" = 2 ] \
+  && grep -q '^NOT RUN: .* line 1: a first-run line is: .* a day that is in the calendar; this one reads: 2026-06-31' "$TMP/ah1.out" \
+  && grep -q '^NOT RUN: .* this one reads: 2027-02-29' "$TMP/ah2.out" \
+  && grep -q "^first $TMP/pass.sh passed" "$TMP/ah3.out" \
+  && grep -q '^NOT RUN: the date to hold first runs against is not a date in the calendar: 2026-02-30' "$TMP/ah4.out" \
+  && [ "$(count '^ok\|^first\|^PASS' "$TMP/ah1.out")" = 0 ] && [ "$(count '^ok\|^first\|^PASS' "$TMP/ah2.out")" = 0 ] && [ "$(count '^ok\|^first\|^PASS' "$TMP/ah4.out")" = 0 ] \
+  && ok "AH a date that is not in the calendar ends 2, on a first-run line and in the variable; a leap day that is in it is taken" \
+  || { fail "AH exits $r1, $r2, $r3 and $r4"; show "$TMP/ah1.out" 2; show "$TMP/ah2.out" 2; show "$TMP/ah3.out" 3; show "$TMP/ah4.out" 2; }
 
 if [ "$FAIL" = 0 ]; then echo "PASS test_workflow_path_lists"; else echo "FAILED test_workflow_path_lists"; fi
 exit "$FAIL"

@@ -531,9 +531,10 @@ jobs:
       - name: Workflow path lists
         run: python3 scripts/check-workflow-path-lists.py
 
-      # Plants for that check and for the runner below: a pattern taken out of
-      # one list, a test taken off the tests list, a failing test on a run
-      # line, a passing test on a known-failing line.
+      # Plants for that check and for the runner below, each on a copy: a
+      # changed workflow or tests list for the check, a short list of planted
+      # tests for the runner. The test's header names every case; none is
+      # listed here, so that this comment cannot fall behind it.
       - name: Workflow path lists and offline runner red-checks
         run: bash scripts/tests/test_workflow_path_lists.sh
 

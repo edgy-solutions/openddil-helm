@@ -8,25 +8,38 @@
 #     expect <text>              lines after it say: it ends non-zero, it is
 #                                not stopped at the time limit, every <text>
 #                                begins some line of its output, and every
-#                                output line that begins with FAIL, FAILED or
-#                                ERROR begins with one of the texts. A pass
+#                                output line whose first word is FAIL, FAILED
+#                                or ERROR begins with one of the texts. A pass
 #                                fails this run, and so does any other
 #                                failure: a second case, a timeout, a missing
 #                                interpreter. At least one `expect` line.
+#                                "First word": the word at the very start of
+#                                the line, then the line's end or a character
+#                                that is no letter, digit or underscore. So
+#                                FAIL: and ERROR: count, and FAILURE, ERRORS,
+#                                an indented or a coloured FAIL line do not.
 #   first-run <file> <YYYY-MM-DD> <why>
 #                                is run and reported, and cannot fail this run
 #                                through that date: nobody has seen it run
 #                                here yet. After the date the line itself
 #                                fails the run, whatever the test does, until
 #                                it is made one of the two kinds above.
-# A `#` starts a comment anywhere on a line, so no text holds one.
+# A `#` starts a comment anywhere on a line, except that an `expect` line may
+# hold none, in its text or after it: the cut would shorten the text without
+# a word, and a shorter text covers more failures. Such a line ends the run 2.
 #
 # What keeps a test from a cluster here, and what does not. A stand-in
 # `kubectl` is first on PATH for every test: it counts the call, prints
 # nothing and ends 1; the count is printed next to a test when it is not 0.
 # KUBECONFIG names an empty file of this run's own, so a client found some
-# other way has no context to use. That is all: a test that calls a client by
-# its full path and sets KUBECONFIG itself is not stopped by anything here.
+# other way has no context to use. It is one file for the whole run, not one
+# for each test: what a test wrote into it, the next test would read.
+# That is all. Not stopped by anything here:
+#   - a test that calls a client by its full path, or sets KUBECONFIG itself,
+#     or hands the client a settings file or a server on its command line;
+#   - a client that finds an account by itself when this runs inside a
+#     cluster (the service host variables and the token file of a pod);
+#   - any client under another name: `kubectl` is the one name shadowed.
 #
 # Fifteen reset tests read reset-scenario.sh before a stand-in of their own is
 # on the path, and that script reads pods and deployments at its top level.
@@ -47,7 +60,13 @@
 #
 # OFFLINE_TEST_TIMEOUT_S: the limit for one test, 600 by default.
 # OFFLINE_TESTS_TODAY: the date the first-run dates are held against, in place
-#                      of today's (the red-checks set it).
+#                      of today's (the red-checks set it). Empty is the same
+#                      as unset. The run prints the date it holds against and
+#                      where it came from; when this variable set it, GitHub
+#                      Actions gets a warning line as well, so that a stray
+#                      value cannot hold the dates back unseen.
+# A date that is not in the calendar (2027-02-30), on a first-run line or in
+# that variable, ends the run 2.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -61,21 +80,36 @@ FAIL_RE='^(FAIL|FAILED|ERROR)([^A-Za-z0-9_]|$)'
 
 not_run() { echo "NOT RUN: $*" >&2; exit 2; }
 
+# real_date <text>: 0 when the text is YYYY-MM-DD and that day is in the calendar.
+real_date() {
+  [[ "$1" =~ $DATE_RE ]] || return 1
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2})) last=31
+  [ "$m" -ge 1 ] && [ "$m" -le 12 ] && [ "$d" -ge 1 ] || return 1
+  case "$m" in
+    4|6|9|11) last=30;;
+    2) last=28; if (( y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) )); then last=29; fi;;
+  esac
+  [ "$d" -le "$last" ]
+}
+
 [ -f "$LIST" ] || not_run "no list at $LIST"
 cd "$ROOT" || not_run "cannot enter $ROOT"
-[[ "$TODAY" =~ $DATE_RE ]] || not_run "the date to hold first runs against is not a date: $TODAY"
+real_date "$TODAY" || not_run "the date to hold first runs against is not a date in the calendar: $TODAY"
 
 # --- the list, read whole before anything runs --------------------------------
 kinds=(); files=(); whys=(); untils=(); expects=(); linenos=()
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
+  whole="$line"
   line="${line%%#*}"
   kind=""; rest=""
   read -r kind rest <<<"$line"
   [ -n "$kind" ] || continue
   case "$kind" in
     expect)
+      [ "$whole" = "$line" ] \
+        || not_run "$LIST line $n: an expect line holds a #, which starts a comment: its text would be cut there and cover more than it says"
       last=$(( ${#kinds[@]} - 1 ))
       if [ "$last" -lt 0 ] || [ "${kinds[$last]}" != known-failing ]; then
         not_run "$LIST line $n: an expect line comes after a known-failing line"
@@ -92,8 +126,8 @@ while IFS= read -r line || [ -n "$line" ]; do
   if [ "$kind" = first-run ]; then
     rest="$why"; why=""
     read -r until why <<<"$rest"
-    [[ "$until" =~ $DATE_RE ]] \
-      || not_run "$LIST line $n: a first-run line is: first-run <file> <YYYY-MM-DD> <why>"
+    real_date "$until" \
+      || not_run "$LIST line $n: a first-run line is: first-run <file> <YYYY-MM-DD> <why>, with a day that is in the calendar; this one reads: $until"
   fi
   kinds+=("$kind"); files+=("$file"); whys+=("$why"); untils+=("$until"); expects+=(""); linenos+=("$n")
 done < "$LIST"
@@ -149,6 +183,16 @@ why_not_known() {
 }
 
 last_lines() { printf '%s\n' "$1" | tail -25 | sed 's/^/    | /'; }
+
+# --- the date first-run lines are held against, said before anything runs ------
+if [ -n "${OFFLINE_TESTS_TODAY:-}" ]; then
+  echo "today is $TODAY, set by OFFLINE_TESTS_TODAY and not read from the clock: first-run dates are held against it"
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo "::warning::OFFLINE_TESTS_TODAY is set ($TODAY): the first-run dates of $LIST are held against it, not against the clock"
+  fi
+else
+  echo "today is $TODAY (UTC) by the clock: first-run dates are held against it"
+fi
 
 # --- the run ------------------------------------------------------------------
 fails=0; passed=0; known=0; first_pass=0; first_fail=0; skips=0

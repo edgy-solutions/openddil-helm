@@ -4,9 +4,10 @@
 #   known-failing <file> <why>   is run and must fail as its `expect` lines say;
 #     expect <text>              a pass fails the run, and so does a failure of
 #                                another kind. Each <text> begins a line of the
-#                                test's output, and every output line that
-#                                begins with FAIL, FAILED or ERROR begins with
-#                                one of them. At least one `expect` line.
+#                                test's output, and every output line whose
+#                                first word is FAIL, FAILED or ERROR begins
+#                                with one of them. At least one `expect` line,
+#                                and no `#` on one: the runner refuses it.
 #   first-run <file> <YYYY-MM-DD> <why>
 #                                is run and reported; cannot fail the run
 #                                through that date. After it the line fails

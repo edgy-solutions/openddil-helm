@@ -15,23 +15,36 @@
 # Cases:
 #   A. a read with the switch, no stand-in defined: 0 calls to the program.
 #   B. after that read the discovery arrays exist and are empty, and the
-#      "discovered" line prints zeros.
+#      "discovered" line prints zeros and ends with the note that nothing was
+#      asked.
 #   C. a `kubectl` function defined before the read is what the discovery
-#      calls, the program still gets 0 calls, and the function is still the
-#      test's own afterwards.
+#      calls, the program still gets 0 calls, the function is still the
+#      test's own afterwards, and the "discovered" line has no note.
 #   D. with no function defined before the read, none is left behind.
-#   E. the script run as a program with the switch (and --dry-run) ends
-#      non-zero before any phase, with 0 calls: the switch is no way around
-#      the cluster assertion.
+#   E. the script run as a program with the switch (and --dry-run) says in
+#      one line of its own why it stops, and ends 2 before any phase, with 0
+#      calls: the switch is no way around the cluster assertion. The shell's
+#      complaint about `return` is not what ends it.
 #   F. the function that answers nothing is defined once, under the switch
 #      and only when the reader has no function of its own. This pins the
-#      script's text: a real run asserts its cluster first and cannot be
-#      made here.
+#      script's text.
+#   G. the real-run half: without the switch the discovery asks the program.
+#      A copy of the script sits beside a copy of its library folder in which
+#      the file that asserts the cluster is empty, so the copy runs with no
+#      cluster named. It is run with nothing inherited from the caller: its
+#      search path is the counting program's folder and the base tool
+#      folders, and the client's settings variable names nothing. The case is
+#      NOT RUN, and this test then ends 2, unless the name kubectl resolves
+#      to the counting program. An invalid declarations value stops the run
+#      at the first check of main, so no phase starts. The program must have
+#      been asked ten times or more, and the "discovered" line has no note.
 # Flip: take the guard before the discovery block out of reset-scenario.sh
 # and A and E count ten calls each (and F finds no definition); take the line
 # that removes the guard's function out and D fails; define the guard's
 # function whether or not the caller has one and C and F fail; turn the test
-# on the switch round, so that a real run would get the function, and F fails.
+# on the switch round, so that a real run would get the function, and F and G
+# fail (G counts no call); take the note off the "discovered" line and B
+# fails; take the script's own stop line out and E fails.
 # ===========================================================================
 set -u
 
@@ -51,8 +64,10 @@ STUB
 chmod +x "$T/bin/kubectl"
 
 FAIL=0
+NOTRUN=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
+not_run() { echo "NOT RUN: $1"; NOTRUN=1; }
 calls() { if [ -f "$1" ]; then grep -c '' "$1"; else echo 0; fi; }
 
 # read_script NAME BODY -- a fresh bash, the counting stand-in first on PATH,
@@ -83,8 +98,8 @@ else
   [ -f "$T/abd.calls" ] && sed 's/^/     asked: /' "$T/abd.calls" | head -12
 fi
 if [ "$(grep -c '^array [A-Z_]* 0$' "$T/abd.out")" = 7 ] \
-   && grep -q '^discovered: postgres=0 restate=0 redpanda=0 electric=0 faust=0 producers=0$' "$T/abd.out"; then
-  pass "B: the seven discovery arrays exist and are empty, and the discovered line prints zeros"
+   && grep -q '^discovered: postgres=0 restate=0 redpanda=0 electric=0 faust=0 producers=0 (not asked: a sourced read, no cluster was read)$' "$T/abd.out"; then
+  pass "B: the seven discovery arrays exist and are empty, and the discovered line prints zeros and says nothing was asked"
 else
   fail "B: arrays or the discovered line are not as a failed discovery leaves them"
   grep -E '^array |^discovered:' "$T/abd.out" | sed 's/^/     /'
@@ -108,28 +123,35 @@ read_script c '
 '
 n="$(calls "$T/c.calls")"
 fn="$(sed -n 's/^fn-calls-in-read //p' "$T/c.out")"
-if grep -qx 'after-read' "$T/c.out" && [ "$n" = 0 ] && [ "${fn:-0}" -gt 0 ] && grep -qx 'function-own yes' "$T/c.out"; then
-  pass "C: the discovery called the caller's function ($fn times), the program 0 times, and the function is still the caller's"
+if grep -qx 'after-read' "$T/c.out" && [ "$n" = 0 ] && [ "${fn:-0}" -gt 0 ] && grep -qx 'function-own yes' "$T/c.out" \
+   && grep -q '^discovered: .*producers=[0-9][0-9]*$' "$T/c.out"; then
+  pass "C: the discovery called the caller's function ($fn times), the program 0 times, the function is still the caller's, and the discovered line has no note"
 else
-  fail "C: caller's function called ${fn:-?} time(s) in the read, program $n time(s), $(grep '^function-own' "$T/c.out")"
+  fail "C: caller's function called ${fn:-?} time(s) in the read, program $n time(s), $(grep '^function-own' "$T/c.out"), discovered line: $(grep '^discovered:' "$T/c.out")"
 fi
 
 # --- E: run as a program with the switch -------------------------------------
+# The time limit and the value main refuses are for a script that no longer
+# stops: such a run then ends at main's first check and not in a phase.
 PATH="$T/bin:$PATH" COUNT_LOG="$T/e.calls" RESET_SCENARIO_SOURCE_ONLY=1 NS=ns RELEASE=rel \
-  bash "$SCRIPT" --dry-run > "$T/e.out" 2>&1
+  RESET_CLEAR_DECLARATIONS=not-a-value \
+  timeout 60 bash "$SCRIPT" --dry-run > "$T/e.out" 2>&1
 erc=$?
 n="$(calls "$T/e.calls")"
-if [ "$erc" -ne 0 ] && [ "$n" = 0 ] && ! grep -q '=== PHASE' "$T/e.out"; then
-  pass "E: run as a program with the switch it ended $erc before any phase, with 0 calls"
+stop_line='reset-scenario: stopped: RESET_SCENARIO_SOURCE_ONLY=1 is for a test that reads this file'
+if [ "$erc" = 2 ] && [ "$n" = 0 ] && ! grep -q '=== PHASE' "$T/e.out" \
+   && [ "$(grep -c "^$stop_line" "$T/e.out")" = 1 ] \
+   && ! grep -q "can only .return. from a function or sourced script" "$T/e.out"; then
+  pass "E: run as a program with the switch it said why it stops and ended 2 before any phase, with 0 calls"
 else
-  fail "E: run as a program with the switch: rc $erc, $n call(s), phase banners $(grep -c '=== PHASE' "$T/e.out")"
+  fail "E: run as a program with the switch: rc $erc, $n call(s), phase banners $(grep -c '=== PHASE' "$T/e.out"), its own stop line $(grep -c "^$stop_line" "$T/e.out") time(s)"
   tail -n 3 "$T/e.out" | sed 's/^/     said: /'
 fi
 
 # --- F: the function that answers nothing is defined under the switch only ---
-# A real run cannot be made here (it asserts its cluster first), so this case
-# pins the text: one definition in the script, and the line above it is the
-# test on the switch and on the reader having no function of its own.
+# This case pins the text: one definition in the script, and the line above
+# it is the test on the switch and on the reader having no function of its
+# own. Case G below shows the real-run half by what a run does.
 want_if='if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" = 1 ] && ! declare -F kubectl >/dev/null; then'
 defs="$(grep -c '^[[:space:]]*kubectl()' "$SCRIPT")"
 above="$(grep -B1 '^[[:space:]]*kubectl()' "$SCRIPT" | head -n 1)"
@@ -139,5 +161,34 @@ else
   fail "F: $defs kubectl function definition(s) in the script; the line above the first is: $above"
 fi
 
+# --- G: without the switch the discovery asks the program --------------------
+# The copy's library folder holds one file, empty: the copy asserts no cluster
+# and can name none. `env -i` hands the run nothing of the caller's: no
+# switch, no exported function, no settings of a cluster client.
+mkdir "$T/real" "$T/real/lib"
+cp "$SCRIPT" "$T/real/reset-scenario.sh"
+: > "$T/real/lib/require-cluster.sh"
+GPATH="$T/bin:/usr/bin:/bin"
+gk="$(PATH="$GPATH" command -v kubectl 2>/dev/null || true)"
+if [ "$gk" != "$T/bin/kubectl" ]; then
+  not_run "G: the name kubectl resolves to '${gk:-nothing}', not to the counting program, so the run was not made"
+else
+  env -i PATH="$GPATH" HOME="$T" KUBECONFIG=/dev/null COUNT_LOG="$T/g.calls" NS=ns RELEASE=rel \
+      RESET_CLEAR_DECLARATIONS=not-a-value \
+    timeout 60 bash "$T/real/reset-scenario.sh" --dry-run > "$T/g.out" 2>&1
+  grc=$?
+  n="$(calls "$T/g.calls")"
+  if [ "$grc" = 2 ] && [ "$n" -ge 10 ] && ! grep -q '=== PHASE' "$T/g.out" \
+     && grep -q '^HALT: RESET_CLEAR_DECLARATIONS has the invalid value' "$T/g.out" \
+     && grep -qx 'discovered: postgres=0 restate=0 redpanda=0 electric=0 faust=0 producers=0' "$T/g.out"; then
+    pass "G: without the switch the discovery asked the program ($n calls), the discovered line has no note, and the run stopped at its first check, before any phase"
+  else
+    fail "G: without the switch: rc $grc, $n call(s) to the program, phase banners $(grep -c '=== PHASE' "$T/g.out"), discovered line: $(grep '^discovered:' "$T/g.out")"
+    tail -n 3 "$T/g.out" | sed 's/^/     said: /'
+  fi
+fi
+
 echo
-if [ "$FAIL" = 0 ]; then echo "test_reset_source_makes_no_cluster_call: ALL PASS"; else echo "test_reset_source_makes_no_cluster_call: FAILED"; exit 1; fi
+if [ "$FAIL" != 0 ]; then echo "test_reset_source_makes_no_cluster_call: FAILED"; exit 1; fi
+if [ "$NOTRUN" != 0 ]; then echo "test_reset_source_makes_no_cluster_call: NOT RUN, a case was not made, and that is not a pass"; exit 2; fi
+echo "test_reset_source_makes_no_cluster_call: ALL PASS"
