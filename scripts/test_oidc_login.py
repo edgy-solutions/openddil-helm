@@ -192,6 +192,79 @@ class Brokered(unittest.TestCase):
         self.assertIn('no "parent" sign-in link', run(o, broker="parent"))
 
 
+class NetworkErrors(unittest.TestCase):
+    def check(self, out, where):
+        self.assertTrue(out.startswith(where), out)
+        self.assertNotIn("\n", out)
+        for bad in ("s=1", "s=2", "x=1", "?", "pw"):
+            self.assertNotIn(bad, out)
+        self.assertIn("refused", out)
+
+    def test_step1_unreachable(self):
+        o = FakeOpener({BASE + "/auth/login": urllib.error.URLError("refused")})
+        out = run(o)
+        self.assertEqual(
+            out, f"step 1 /auth/login: cannot reach {BASE}: refused")
+        self.check(out, "step 1 /auth/login: cannot reach")
+
+    def test_step2_unreachable_local(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: urllib.error.URLError("refused")})
+        out = run(o)
+        self.assertEqual(out, "step 2 credentials/callback: cannot reach "
+                              f"{BASE}: refused")
+        self.check(out, "step 2 credentials/callback: cannot reach")
+
+    def test_step2_unreachable_brokered(self):
+        link = '<a id="social-parent" href="/b">P</a>'
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
+                        BASE + "/b": (PARENT_FORM, form(PARENT_POST)),
+                        PARENT_POST: urllib.error.URLError("refused")})
+        out = run(o, broker="parent")
+        self.assertEqual(out, "step 2 credentials/callback: cannot reach "
+                              f"{PARENT}: refused")
+        self.check(out, "step 2 credentials/callback: cannot reach")
+
+
+class ExpectParentHost(unittest.TestCase):
+    def opener(self, post=PARENT_POST):
+        link = '<a id="social-parent" href="/b">P</a>'
+        return FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link)),
+                           BASE + "/b": (PARENT_FORM, form(post)),
+                           post: ""}, cookie_on_post=post)
+
+    def test_match_host_only(self):
+        o = self.opener()
+        self.assertEqual(run(o, broker="parent",
+                             expect_parent_host="parent.example"), "SESSVAL")
+
+    def test_match_host_with_port_and_case(self):
+        post = "http://Parent.Example:8443/p/post?s=2"
+        o = self.opener(post)
+        self.assertEqual(run(o, broker="parent",
+                             expect_parent_host="PARENT.example:8443"),
+                         "SESSVAL")
+
+    def test_host_only_ignores_actual_port(self):
+        o = self.opener("http://parent.example:8443/p")
+        self.assertEqual(run(o, broker="parent",
+                             expect_parent_host="parent.example"), "SESSVAL")
+
+    def test_mismatch_posts_nothing(self):
+        o = self.opener()
+        out = run(o, broker="parent", expect_parent_host="other.example")
+        self.assertEqual(
+            out, "step 1b: the parent's sign-in form posts to parent.example, "
+                 "not the expected other.example; nothing was posted")
+        self.assertTrue(all(c[1] is None for c in o.calls))
+
+    def test_port_mismatch(self):
+        o = self.opener()
+        out = run(o, broker="parent", expect_parent_host="parent.example:8443")
+        self.assertIn("nothing was posted", out)
+        self.assertTrue(all(c[1] is None for c in o.calls))
+
+
 class CommandLine(unittest.TestCase):
     def parse(self, argv):
         with mock.patch.object(sys, "argv", ["oidc_login.py"] + argv), \
@@ -218,6 +291,50 @@ class CommandLine(unittest.TestCase):
     def test_broker_without_value_is_usage(self):
         with self.assertRaises(SystemExit):
             self.parse(["http://h", "u", "--broker"])
+
+    def test_broker_equals_form(self):
+        c = self.parse(["--broker=parent", "http://h", "u", "pw"])
+        self.assertEqual(c.args, ("http://h", "u", "pw"))
+        self.assertEqual(c.kwargs, {"broker": "parent"})
+
+    def test_broker_empty_value_is_usage(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.parse(["--broker=", "http://h", "u"])
+        self.assertEqual(cm.exception.code, oidc_login.__doc__)
+
+    def test_broker_as_last_argument_is_usage(self):
+        with self.assertRaises(SystemExit):
+            self.parse(["http://h", "u", "pw", "--broker"])
+
+    def test_unknown_option_is_usage(self):
+        for argv in (["--brokr", "parent", "http://h", "u"],
+                     ["http://h", "u", "--verbose"],
+                     ["--bogus=1", "http://h", "u"]):
+            with self.assertRaises(SystemExit) as cm:
+                self.parse(argv)
+            self.assertEqual(cm.exception.code, oidc_login.__doc__, argv)
+
+    def test_expect_parent_host_both_forms(self):
+        for argv in (["--broker", "p", "--expect-parent-host", "h.x",
+                      "http://h", "u", "pw"],
+                     ["--broker=p", "--expect-parent-host=h.x",
+                      "http://h", "u", "pw"]):
+            c = self.parse(argv)
+            self.assertEqual(c.args, ("http://h", "u", "pw"), argv)
+            self.assertEqual(c.kwargs, {"broker": "p",
+                                        "expect_parent_host": "h.x"}, argv)
+
+    def test_expect_parent_host_without_broker_is_usage(self):
+        for argv in (["--expect-parent-host", "h.x", "http://h", "u"],
+                     ["--expect-parent-host=h.x", "http://h", "u"]):
+            with self.assertRaises(SystemExit):
+                self.parse(argv)
+
+    def test_expect_parent_host_empty_or_last_is_usage(self):
+        for argv in (["--broker=p", "--expect-parent-host=", "http://h", "u"],
+                     ["--broker=p", "http://h", "u", "--expect-parent-host"]):
+            with self.assertRaises(SystemExit):
+                self.parse(argv)
 
 
 if __name__ == "__main__":
