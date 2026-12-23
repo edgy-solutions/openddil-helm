@@ -65,6 +65,8 @@ class FakeOpener:
         hit = self.routes[url]
         if isinstance(hit, int):
             raise urllib.error.HTTPError(url, hit, "err", {}, io.BytesIO(b""))
+        if isinstance(hit, Exception):
+            raise hit
         if data is not None and self.cookie_on_post == url:
             self.jar.set_cookie(http.cookiejar.Cookie(
                 0, oidc_login.COOKIE, "SESSVAL", None, False, "tier.example",
@@ -140,6 +142,15 @@ class Brokered(unittest.TestCase):
         o = self.routes(link, BASE + "/b", 502)
         self.assertEqual(run(o, broker="parent"),
                          f"step 1b: HTTP 502 at {BASE}/b")
+
+    def test_parent_unreachable_at_broker_step(self):
+        link = BASE + "/realms/r/broker/parent/login?c=1"
+        page = form(TIER_POST) + f'<a id="social-parent" href="{link}">parent</a>'
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, page),
+                        link: urllib.error.URLError("connection refused")})
+        out = run(o, broker="parent")
+        self.assertIn("step 1b: cannot reach the parent's sign-in page", out)
+        self.assertIn("connection refused", out)
 
     def test_no_form_at_parent(self):
         link = '<a id="social-parent" href="/b">P</a>'

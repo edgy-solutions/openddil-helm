@@ -7,7 +7,10 @@ session cookie.
 
 With --broker, follows the sign-in page's "sign in through the parent tier"
 link (the anchor with id `social-<alias>`) to the parent's own sign-in form and
-posts the credentials there. A tier severed from its parent stops at step 1b.
+posts the credentials there. With the tier cut from its parent, the sign-in
+stops at step 1b when this script cannot reach the parent either, and at step 2
+(an HTTP error from the tier's identity provider, which cannot redeem the
+parent's answer) when it can.
 
 Walks /auth/login -> the identity provider's login form -> /auth/callback, and
 prints `openddil_session=<value>` on success. Exit 1 when the sign-in did not
@@ -53,6 +56,11 @@ def _follow_broker(opener, alias: str, page_url: str, page: str):
             return r.geturl(), r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raise SystemExit(f"step 1b: HTTP {e.code} at {e.url or url}")
+    except urllib.error.URLError as e:
+        # The link redirects to the parent's own origin. From a place that
+        # cannot reach the parent, the sign-in ends here.
+        raise SystemExit(f"step 1b: cannot reach the parent's sign-in page "
+                         f"from {url}: {e.reason}")
 
 
 def login(base: str, user: str, password: str, opener=None,
