@@ -182,8 +182,8 @@ regionFanIn:
 # A CHANGED VALUE MOVES LIVE TOPICS. topic-init sets every share's limits on
 # every upgrade, on topics that already hold data. Setting volumeSize, or
 # changing it, changes those limits at the next upgrade; a smaller budget
-# trims at once, because a topic over its new share loses its oldest closed
-# segments.
+# trims at once, because a partition over its new limit loses its oldest
+# closed segments. How far is under WHAT THE BROKER DOES, below.
 #
 # Classes, first kept to last kept:
 #   P0  kept at full rate: alarms, faults, commands, custody and audit
@@ -207,7 +207,7 @@ regionFanIn:
 # topic-init turns an enforced share into retention.bytes and segment.bytes
 # per partition, on every install and upgrade: the segment is a quarter of
 # the share divided by the partition count, and retention.bytes is the other
-# three quarters. ON A LIVE BROKER THAT DELETES what is already above the
+# three quarters. ON A LIVE BROKER THAT DELETES closed segments above the
 # limit, for good. Before the first upgrade, compare each partition's size
 # (`rpk cluster logdirs describe`, a read, run by whoever does the upgrade:
 # it needs an exec into a broker pod or rpk pointed at that broker) with the
@@ -215,6 +215,31 @@ regionFanIn:
 #     helm template <release> <chart> -f <values> | grep retention.bytes
 # Compare partition by partition, not topic by topic: partitions are not
 # even, and a topic under its share can still have partitions over the limit.
+#
+# WHAT THE BROKER DOES WHEN THE LIMITS DROP. Tested three times on the
+# broker version this chart pins, in one container: one broker, one partition a
+# topic, the broker's default 128 MiB segments on disk, then the limits this
+# chart gives ingress-dis-raw at 10Gi (41 MiB, and a 14 MiB segment).
+#   - A closed segment goes, oldest first, only while what is left of the
+#     partition is still at or above retention.bytes. A partition is never
+#     cut below its limit for size. It loses what is above its limit or
+#     less, and never more.
+#   - It goes within seconds of the change, with nothing written. A
+#     partition whose open segment already holds the limit loses every
+#     closed segment at the upgrade; one whose open segment holds less
+#     keeps its newest closed segment until writes bring it up to the limit.
+#   - The segment that is open at the change keeps the size it was opened
+#     with. It fills to the old segment size (128 MiB, give or take the
+#     broker's 5 percent) before it closes, and only segments opened after
+#     it are the small size. Until that segment has closed and gone, a
+#     partition can hold the old segment size plus its limit (by that rule
+#     up to about 175 MiB; the test reached 141), not its limit plus one
+#     small segment. The shares are reached only after that, partition by
+#     partition.
+#   Not tested: a segment closing by its time limit (segment.ms, which
+#   read 14 days on the tested broker and which this chart does not set on
+#   these topics) or going by age, more than one partition or broker, and a
+#   broker under load. One segment of the small size was seen to close.
 #
 # MEASURED on two lab edges (78 GiB volumes; 24 h time limits on the P1
 # and P2 topics, and the broker's default 128 MiB segments, so those limits
@@ -231,19 +256,20 @@ regionFanIn:
 # The P2 and P1 topics grow about 3 MiB/h a topic and drop by whole
 # segments: a partition below 128 MiB is never trimmed at all, which is
 # why the sizes swing by a segment between reads. This chart's smaller
-# segment (a quarter of the share) is what makes their limits bite.
+# segment (a quarter of the share) is what makes their limits bite, for
+# segments opened after the upgrade.
 # At those rates one day of each enforced topic fits its share at the
 # default 10Gi, except ingress-dis-raw, and by more than those three reads
 # of whole topics show. Its limit at 10Gi is 41 MiB for each of its eight
 # partitions, 330 MiB in all. Five later reads over four days, partition by
 # partition: the topic held 533-642 MiB on edge A and 377-591 MiB on edge B,
 # its largest partition 123-155 and 53-79 MiB, and 285-394 and 46-261 MiB
-# sat above the limits. What sits above a limit is what the first upgrade
-# is set to remove: at 10Gi about three fifths of what this topic held on
-# edge A and over two fifths on edge B, as P2 may be, and not a tenth. It
-# is not a tested bound either way: the segments already on disk are
-# 128 MiB and go whole, so a partition can lose less than what is above
-# its limit, or more. Two more topics were above their limit at some of
+# sat above the limits. What sits above a limit is the most the first
+# upgrade removes for size: at 10Gi about three fifths of what this topic
+# held on edge A and over two fifths on edge B, as P2 may be, and not a
+# tenth. By the tested rule it is that or less: the segments already on
+# disk are 128 MiB, go whole, and go only while the partition keeps its
+# limit. Two more topics were above their limit at some of
 # those reads, by less: link-heartbeat on edge A (4-16 MiB of 37-49) and
 # derived-sustainment on edge B (up to 10 MiB of 175). A third edge of the
 # same lab, on a smaller volume, was under every limit at every read.
@@ -251,17 +277,21 @@ regionFanIn:
 # How high is a reading and not a rule: it rises as the largest partition
 # grows, so take your own on the day.
 # volumeSize is one value for every edge, so the edge whose disk has the
-# least room sets its ceiling: the budget at the stated size has to fit
-# what that disk can give the broker, and a disk shared with another
-# broker gives less than its free space. When no value is both high enough
+# least room sets its ceiling. The budget at a stated size is that size
+# less fsOverheadPercent, less minFreeBytes: 0.93 of it less 5 GiB at the
+# defaults. It has to fit what that disk can give the broker, and a disk
+# shared with another broker gives less than its free space. So with F GiB
+# to give, the ceiling is (F + 5) / 0.93. When no value is both high enough
 # to keep every partition and low enough for that disk, there are three
 # ways out:
 #   - state the highest size that disk allows, and accept that the first
 #     upgrade trims the partitions still above their limit. Whether their
 #     reader has already read what goes is something no script here reads
 #     today;
-#   - raise that topic's percent by lowering another's. Only a topic with
-#     an entry here has a percent to give;
+#   - raise that topic's percent by lowering another's. Only a P1 or P2
+#     topic frees room that way, because its limit drops with its percent.
+#     A P0 topic and the compacted room have a share and no limit: lowering
+#     one of those frees room on paper only;
 #   - give that edge a larger disk. A larger claim alone does nothing
 #     where the storage class does not enforce a claim's size.
 # Seven days of P1 do not fit at
