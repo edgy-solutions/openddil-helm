@@ -116,11 +116,15 @@ spec:
     config:
       {{- toYaml $cfg | nindent 6 }}
   entityOperator:
+    {{- /* Cleared resources still leave the topic operator on: an empty
+           `topicOperator:` key would read as "no topic operator". */}}
+    {{- with $k.entityOperator.topicOperator.resources }}
     topicOperator:
-      {{- with $k.entityOperator.topicOperator.resources }}
       resources:
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+    {{- else }}
+    topicOperator: {}
+    {{- end }}
 ---
 apiVersion: {{ $k.strimziApiVersion }}
 kind: KafkaNodePool

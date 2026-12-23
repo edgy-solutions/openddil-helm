@@ -246,5 +246,16 @@ else
   echo "FAIL E helm lint with broker.kind=kafka: $(printf '%s' "$lint" | tail -1)"; FAIL=1
 fi
 
+# Cleared resources must leave the topic operator on (an empty mapping), never a null key.
+R_EON="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set broker.kafka.entityOperator.topicOperator.resources=null 2>/dev/null)" || { echo "FAIL: cleared-resources render"; exit 1; }
+python3 -I - <(printf '%s' "$R_EON") <<'PYEOF' || FAIL=1
+import sys, yaml
+tops = [k["spec"]["entityOperator"].get("topicOperator", "absent")
+        for k in yaml.safe_load_all(open(sys.argv[1])) if k and k.get("kind") == "Kafka"]
+good = len(tops) >= 4 and all(t == {} for t in tops)
+print(("PASS" if good else "FAIL") + " E cleared resources keep the topic operator on, as an empty mapping" + ("" if good else ": " + str(tops[:2])))
+sys.exit(0 if good else 1)
+PYEOF
+
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "FAILED"
 exit "$FAIL"
