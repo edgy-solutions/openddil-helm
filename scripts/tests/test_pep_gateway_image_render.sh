@@ -197,11 +197,11 @@ elif mode == "g2":
     FIND += [
         "lrc=0; left=\"$(find \"/shared/app\" \"/shared/ontology\" \"/shared/baselines\" \\( \\( -type d ! -perm -555 \\) -o \\( -type f ! -perm -444 \\) \\) -print)\" || lrc=$?",
         "if [ \"$lrc\" != 0 ]; then echo \"bundle-loader: could not list every copy (find ended $lrc), so cannot tell that every user can read them\"; fi",
-        "if [ -n \"$left\" ]; then echo \"bundle-loader: not readable by every user after the mode step, first five:\"; echo \"$left\" | head -n 5; fi",
+        "if [ -n \"$left\" ]; then echo \"bundle-loader: not readable by every user after the mode step, first five:\"; printf \"%s\\n\" \"$left\" | head -n 5; fi",
         "if [ \"$lrc\" != 0 ] || [ -n \"$left\" ]; then exit 1; fi",
         "if [ \"$modefail\" != 0 ]; then",
         "echo \"bundle-loader: warning: a mode change failed, but every copy is readable by every user; going on\"",
-        "if [ -n \"$failed\" ]; then echo \"bundle-loader: the mode change failed on, first five:\"; echo \"$failed\" | head -n 5",
+        "if [ -n \"$failed\" ]; then echo \"bundle-loader: the mode change failed on, first five:\"; printf \"%s\\n\" \"$failed\" | head -n 5",
         "if [ \"$walkerr\" != 0 ]; then echo \"bundle-loader: a walk that changes modes also ended with an error, so the list above may not be whole\"; fi",
         "else echo \"bundle-loader: the walk that changes modes ended with an error and named no path\"; fi",
         "fi",

@@ -2482,10 +2482,10 @@ releasability:
     # that fails while every copy is readable is a warning and no stop; the
     # warning names the first five paths it failed on, and says under them
     # when a walk also ended with an error, so that the list may not be whole.
-    # Every container run of that last step so far used a bundle image built
-    # locally from its sources' default branches, never a bundle that a
-    # release pins. Run the loader once over the pinned bundle, in the bundle
-    # image, before this switch goes on anywhere.
+    # That last step runs in the bundle image, with that image's shell and
+    # find. Before this switch goes on anywhere, run the loader once over
+    # the bundle the release pins, in that bundle's image: a run over a
+    # bundle built from other sources does not show it.
     # Only folders and plain files are listed: a link is not, so a link in
     # the bundle to a file the image's user cannot read is not caught here.
     # After a stop the pod does not start. The loader is retried with a

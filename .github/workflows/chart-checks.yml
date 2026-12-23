@@ -337,7 +337,9 @@ jobs:
       # One plant, on its own copy: the listing's mask for files asks for the owner's read bit only (-400 for
       # -444), so a file its group or others cannot read is no longer listed. The test must exit non-zero AND
       # fail the five cases that hold a file of 600, 640 or 604 (R3, R4, R7 and the two mask rows), and no other:
-      # a count of the FAIL lines stands beside the named ones.
+      # a count of the FAIL lines stands beside the named ones. The five are counted from the test's cases as
+      # they stand. A new case that holds a file of 600, 640 or 604, or of any other mode that -400 lets by
+      # and -444 lists, fails here too: add it to the names below and raise the count with it.
       - name: PEP gateway loader run red-check, the listing's mask
         run: |
           cp -r openddil-demo /tmp/pep-gw-plant4
@@ -368,11 +370,16 @@ jobs:
           [ "$got" = 1 ] || { cat /tmp/pep-gw-red5.log; echo "RED CHECK FAILED: $got case(s) failed, and only the folder of 745 should"; exit 1; }
           echo "red-check green: the folder of 745 failed, and no other case"
 
-      # Three more plants, each on its own copy, each of which must make the test exit non-zero AND fail the
+      # Seven more plants, each on its own copy, each of which must make the test exit non-zero AND fail the
       # named cases and no other: (6) the loader's `set -e` line taken out, so a failed copy no longer stops it
-      # (R11 and R12); (7) the paths taken out of the warning, its naming line kept (R5, R9 and R13); (8) the
-      # line that says a walk also ended with an error taken out (R13). R12 needs a plain user: as root it is
-      # NOT RUN and plant 6 would fail one case, not two.
+      # (R11 and R12); (7) the paths taken out of the warning, its naming line kept (R5, R9, R13 to R16); (8) the
+      # line that says a walk also ended with an error taken out (R13 to R15); (9) a folder walk that ends with
+      # an error no longer remembered as one (R14, where only the first walk, a folder walk, errs); (10) the
+      # same for a file walk (R15, where only the last walk errs); (11) the stop's list printed with echo again
+      # (R17) and (12) the warning's list printed with echo again (R16). R12 needs a plain user: as root it is
+      # NOT RUN and plant 6 would fail one case, not two. Plants 11 and 12 need a loader shell whose echo reads
+      # backslash pairs, as the runner's `sh` does; under a shell whose echo does not, they pass, and this step
+      # then says so and fails.
       - name: PEP gateway loader run red-check, the stop at a failed copy and the warning's lines
         run: |
           red() {
@@ -390,8 +397,12 @@ jobs:
             echo "red-check green, plant $n: $* failed, and no other case"
           }
           red 6 '/^      set -e$/d' R11 R12
-          red 7 's/; echo "\$failed" | head -n 5$//' R5 R9 R13
-          red 8 '/a walk that changes modes also ended with an error/d' R13
+          red 7 's/; printf "%s\\n" "\$failed" | head -n 5$//' R5 R9 R13 R14 R15 R16
+          red 8 '/a walk that changes modes also ended with an error/d' R13 R14 R15
+          red 9 '/-type d ! -exec chmod/s/ || { modefail=1; walkerr=1; }/ || { modefail=1; }/' R14
+          red 10 '/-type f ! -exec chmod/s/ || { modefail=1; walkerr=1; }/ || { modefail=1; }/' R15
+          red 11 's/; printf "%s\\n" "\$left" | head -n 5; fi$/; echo "$left" | head -n 5; fi/' R17
+          red 12 's/; printf "%s\\n" "\$failed" | head -n 5$/; echo "$failed" | head -n 5/' R16
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments

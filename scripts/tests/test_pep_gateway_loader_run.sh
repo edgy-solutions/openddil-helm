@@ -59,9 +59,23 @@
 #       says a walk also ended with an error, so the list may not be whole.
 #       The stand-in walks everything; a real walk that fails may have
 #       stopped early, which is why the loader says so.
+#   R14 a readable bundle, chmod fails on one file, and the first of the
+#       walks that change modes stops before it starts and exits 1, while
+#       the others are the real find: the same four lines as R13. One walk
+#       erring is enough, whichever walk named the path.
+#   R15 the same with the last walk: it errs after another has named the
+#       path.
+#   R16 a readable bundle, chmod fails on a file whose name holds a
+#       backslash and a `t`: exit 0, the warning, and the path with that
+#       name unchanged. The loader prints its lists with printf: a shell
+#       whose echo reads backslash pairs would print a tab there.
+#   R17 a folder of mode 700 whose name holds the same, chmod changes
+#       nothing: exit 1, the stop line and the path unchanged. A folder,
+#       not a file, so that the count of cases holding an unreadable file
+#       stays what the workflow's plant of the files' mask says it is.
 #   S1  this test, run again as a child against a chart folder that is not
 #       there: exit 1, the no-loader-script FAIL line, and under it a line
-#       of the chart tool's own error
+#       of the chart tool's own error that names that folder
 #   S2  the same against a made-up chart that renders and holds no pep pod:
 #       exit 1, the FAIL line, and the line that says the chart tool
 #       printed no error
@@ -196,6 +210,11 @@ new_case() {
       mkdir "$first/probedir"; echo i > "$first/probedir/in.txt" ;;
     noread)
       echo n > "$first/noread.txt"; chmod 000 "$first/noread.txt" ;;
+    # the two names hold a backslash and a t, two characters, not a tab
+    backfile)
+      echo p > "$first/"'back\tslash.txt' ;;
+    backdir)
+      mkdir "$first/"'back\tdir'; echo i > "$first/"'back\tdir/in.txt'; chmod 700 "$first/"'back\tdir' ;;
   esac
   printf '%s\n' "$c"
 }
@@ -220,6 +239,11 @@ stand_in() {
     # exits 1; the listing (no -exec) gets the real find
     find-walkthenfails) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "-exec" ]; then "$REAL_FIND" "$@"; echo walked >> "$WALK_MARK"' \
       '  echo "find stand-in: walked, and exits 1" >&2; exit 1; fi; done' 'exec "$REAL_FIND" "$@"' > "$f" ;;
+    # every walk that changes modes (-exec) leaves a line in WALK_MARK; the one whose number is FAIL_WALK
+    # stops before it starts and exits 1; every other call gets the real find
+    find-failnth) printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "-exec" ]; then echo walk >> "$WALK_MARK"' \
+      '  if [ "$(grep -c walk "$WALK_MARK")" = "$FAIL_WALK" ]; then echo "find stand-in: walk $FAIL_WALK stops, and exits 1" >&2; exit 1; fi' \
+      '  break; fi; done' 'exec "$REAL_FIND" "$@"' > "$f" ;;
     # makes the copy with the real cp, then says it failed
     cp-partial) printf '%s\n' '#!/bin/sh' '"$REAL_CP" "$@"' 'echo "cp stand-in: copied, and exits 1" >&2' 'exit 1' > "$f" ;;
   esac
@@ -316,6 +340,31 @@ elif [ "$(printf '%s\n' "$OUT" | tail -n 1)" != "$ALSO" ]; then
   fail "$r13 (exit $RC; the last line is not that line; said: $(printf '%s' "$OUT" | tr '\n' '|' | sed "s|$R/||g"))"
 else want "$r13" 0 "$WARN" "$FAILED_ON" "$c/shared/app/probe.txt" "$ALSO"; fi
 
+# one_walk <case> <which walk, in words> <its number>: chmod fails on one file, and one walk that changes
+# modes stops with an error while the others are the real find.
+N_WALKS="$(printf '%s\n' "$SCRIPT" | grep -c -- ' -exec chmod ')"
+one_walk() {
+  local name="$1" which="$2" n="$3" c label seen
+  c="$(new_case "$(printf '%s' "$name" | tr 'R' 'r')" probe)"; stand_in "$c" chmod failone; stand_in "$c" find failnth
+  export FAIL_NAME="probe.txt" WALK_MARK="$c/walks" FAIL_WALK="$n"; run_case "$c"; unset FAIL_NAME WALK_MARK FAIL_WALK
+  label="$name chmod fails on one file and the $which of the $N_WALKS mode walks, alone, stops with an error: exit 0, the warning, that one path, and last the line that the list may not be whole"
+  seen="$(grep -c walk "$c/walks" 2>/dev/null)"; seen="${seen:-0}"
+  if [ "$N_WALKS" -lt 2 ] || [ "$seen" != "$N_WALKS" ]; then
+    fail "$label: the find stand-in saw $seen of $N_WALKS walk(s), so the case shows nothing (exit $RC)"
+  elif [ "$(printf '%s\n' "$OUT" | tail -n 1)" != "$ALSO" ]; then
+    fail "$label (exit $RC; the last line is not that line; said: $(printf '%s' "$OUT" | tr '\n' '|' | sed "s|$R/||g"))"
+  else want "$label" 0 "$WARN" "$FAILED_ON" "$c/shared/app/probe.txt" "$ALSO"; fi
+}
+one_walk R14 first 1
+one_walk R15 last "$N_WALKS"
+
+c="$(new_case r16 backfile)"; stand_in "$c" chmod failone
+export FAIL_NAME='back\tslash.txt'; run_case "$c"; unset FAIL_NAME
+want "R16 chmod fails on a file whose name holds a backslash: exit 0, the warning and that path unchanged" 0 "$WARN" "$FAILED_ON" "$c/shared/app/"'back\tslash.txt'
+
+c="$(new_case r17 backdir)"; stand_in "$c" chmod nothing; run_case "$c"
+want "R17 a 700 folder whose name holds a backslash, chmod changes nothing: exit 1, the stop line and that path unchanged" 1 "$STOP" "$c/shared/app/"'back\tdir'
+
 # The mask. mask <file|folder> <mode> <listed|not|listed-and-nolist|listed-with-inside-and-nolist>
 mask() {
   local kind="$1" mode="$2" exp="$3" name c p
@@ -363,8 +412,9 @@ NORENDER="FAIL the render gave no loader script for a pep pod"
 NOERROR="  helm printed no error: the render holds no pep pod whose bundle loader is sh -c <script>"
 if [ -z "${PEP_LOADER_RUN_CHILD:-}" ]; then
   child "$R/no-such-chart"
-  s1="S1 a chart folder that is not there: exit 1, the no-loader-script line and the chart tool's error under it"
-  if [ "$CRC" = 1 ] && [ "$(printf '%s\n' "$CO" | sed -n 1p)" = "$NORENDER" ] && printf '%s\n' "$CO" | sed -n 2p | grep -q '^  helm: .'; then pass "$s1"
+  s1="S1 a chart folder that is not there: exit 1, the no-loader-script line and under it the chart tool's error that names the folder"
+  if [ "$CRC" = 1 ] && [ "$(printf '%s\n' "$CO" | sed -n 1p)" = "$NORENDER" ] && printf '%s\n' "$CO" | sed -n 2p | grep -q '^  helm: .' \
+     && printf '%s\n' "$CO" | sed -n 2p | grep -qF -- "$R/no-such-chart"; then pass "$s1"
   else fail "$s1 (exit $CRC; said: $(printf '%s' "$CO" | tr '\n' '|' | sed "s|$R/||g"))"; fi
 
   mkdir -p "$R/empty-chart/templates"
