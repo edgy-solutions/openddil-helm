@@ -1043,9 +1043,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- include "openddil.bundleInit" (dict "pin" true "paths" (list
-            (dict "src" "contracts/gen/python" "dst" "proto")
-          ) "root" $root) | nindent 8 }}
+        {{- $projPaths := list (dict "src" "contracts/gen/python" "dst" "proto") }}
+        {{- if eq (include "openddil.projectorContractsLib" $root) "true" }}
+        {{- $projPaths = append $projPaths (dict "src" "contracts/lib/python" "dst" "contracts-lib") }}
+        {{- end }}
+        {{- include "openddil.bundleInit" (dict "pin" true "paths" $projPaths "root" $root) | nindent 8 }}
       containers:
         - name: projector
           image: {{ include "openddil.image" (dict "name" $root.Values.projector.image.name "tag" $root.Values.projector.image.tag "digest" $root.Values.projector.image.digest "root" $root) }}
@@ -1061,7 +1063,7 @@ spec:
             - name: LOG_LEVEL
               value: "INFO"
             - name: PYTHONPATH
-              value: "/proto:/app/src"
+              value: {{ include "openddil.projectorPythonPath" $root | quote }}
             - name: OPENDDIL_EDGE_ID
               value: {{ $edge.id | quote }}
             - name: OPENDDIL_REGION_ID
@@ -1137,6 +1139,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+            {{- if eq (include "openddil.projectorContractsLib" $root) "true" }}
+            - name: bundle-shared
+              mountPath: /contracts-lib
+              subPath: contracts-lib
+            {{- end }}
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
             {{- if $root.Values.edgeAssignment.configMap }}

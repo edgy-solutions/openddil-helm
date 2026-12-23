@@ -325,6 +325,51 @@ checksum/dis-condition-baselines: {{ . | sha256sum | quote }}
 {{- end }}
 
 {{/*
+openddil.projectorContractsLib -- renders `true` when projector.contractsLib.enabled
+is true, and nothing otherwise. Takes the chart root. The three workloads that run
+the projector image (the hub projector, each edge projector, each tier projector)
+read the switch only through this helper and openddil.projectorPythonPath.
+
+A projector block without a contractsLib key (an overlay may replace the whole
+block) reads as off. A value that is set but is not a boolean fails the render,
+naming projector.contractsLib.enabled: the string "false" would otherwise read
+as on.
+
+Pinned guard: when the switch is on, bundle.image.digest is set and
+bundle.contentDigests.bundleDigest equals it (the PINNED mode of
+openddil.bundleContent), bundle.contentDigests.paths must list
+contracts/lib/python, or the render fails: that bundle was read before the path
+existed. Outside PINNED mode the bundle's contents cannot be known at render
+time, so nothing is checked there; a bundle built without the path then fails in
+the loader at run time.
+*/}}
+{{- define "openddil.projectorContractsLib" -}}
+{{- $v := dig "contractsLib" "enabled" false (.Values.projector | default dict) -}}
+{{- if not (kindIs "bool" $v) -}}{{- fail (printf "projector.contractsLib.enabled must be a boolean (true or false), got %s %v" (kindOf $v) $v) -}}{{- end -}}
+{{- if $v -}}
+{{- $digest := .Values.bundle.image.digest -}}
+{{- $cd := .Values.bundle.contentDigests | default dict -}}
+{{- if and $digest (eq (toString $cd.bundleDigest) (toString $digest)) -}}
+{{- if not (index ($cd.paths | default dict) "contracts/lib/python") -}}{{- fail "projector.contractsLib.enabled is true, but the pinned bundle does not list contracts/lib/python in bundle.contentDigests.paths: use a bundle built with that path, or turn the switch off" -}}{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.projectorPythonPath -- the PYTHONPATH of the projector container. Takes
+the chart root. `/proto:/contracts-lib:/app/src` when
+openddil.projectorContractsLib renders true, else `/proto:/app/src`.
+*/}}
+{{- define "openddil.projectorPythonPath" -}}
+{{- if eq (include "openddil.projectorContractsLib" .) "true" -}}
+/proto:/contracts-lib:/app/src
+{{- else -}}
+/proto:/app/src
+{{- end -}}
+{{- end }}
+
+{{/*
 openddil.bundleLoaderDigest -- the digest a Deployment's or StatefulSet's
 bundle-loader image names. Takes
 (dict "root" $root "paths" <the list of dicts passed to openddil.bundleInit>).
