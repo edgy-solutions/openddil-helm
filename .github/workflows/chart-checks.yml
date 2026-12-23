@@ -239,6 +239,27 @@ jobs:
       - name: Projector consumer groups render test
         run: bash scripts/tests/test_projector_groups_render.sh
 
+      # The projector's contracts library switch. Off, the render is what it was before the switch. On, every
+      # workload that runs the projector image copies contracts/lib/python in its bundle loader, mounts it at
+      # /contracts-lib and has it on PYTHONPATH, and a pinned bundle that does not list the path is refused.
+      # Renders are piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
+      - name: Projector contracts library render test
+        run: bash scripts/tests/test_projector_contracts_lib.sh
+
+      # Red-check: the edge projector's PYTHONPATH typed back to the old literal, in a copy of the chart. The
+      # test must exit non-zero AND print the case it breaks. A plant that changes nothing fails the step.
+      - name: Projector contracts library red-check
+        run: |
+          rm -rf /tmp/pcl && cp -r openddil-demo /tmp/pcl
+          sed -i 's#value: {{ include "openddil.projectorPythonPath" $root | quote }}#value: "/proto:/app/src"#' /tmp/pcl/templates/edge.yaml
+          cmp -s openddil-demo/templates/edge.yaml /tmp/pcl/templates/edge.yaml \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if CHART=/tmp/pcl bash scripts/tests/test_projector_contracts_lib.sh > /tmp/pcl.log 2>&1; then
+            cat /tmp/pcl.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: B. on, default render" /tmp/pcl.log \
+            || { cat /tmp/pcl.log; echo "RED CHECK FAILED: failed, but without the named line"; exit 1; }
+          echo "red-check green: FAIL: B. on, default render"
+
       # The failure-episodes topics in every topic-init script, and their tier projector mappings. The render
       # is piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
       - name: Failure-episodes wiring render test

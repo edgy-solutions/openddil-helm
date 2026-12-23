@@ -221,6 +221,13 @@ for f in sorted(pathlib.Path(CHART, "templates").rglob("*")):
     if f.suffix in (".yaml", ".tpl") and f.is_file():
         srcs.update(re.findall(r'"src"\s+"([^"]+)"', f.read_text(encoding="utf-8")))
 srcs.add(LIB)
+# One bundle path is built by the template and so is not a "src" literal: the
+# policy corpus, demo/policy/<releasability.policyVariant>.yaml, which the tier
+# node render reads in pinned mode. It is added here from the chart's own
+# default, so the pinned cases can run with tier nodes on as well.
+VARIANT = (yaml.safe_load(open(os.path.join(CHART, "values.yaml"), encoding="utf-8")).get("releasability") or {}).get("policyVariant")
+if VARIANT:
+    srcs.add("demo/policy/%s.yaml" % VARIANT)
 BD = "sha256:" + "d" * 64
 LD = "sha256:" + "e" * 64
 
@@ -235,22 +242,20 @@ vh = os.path.join(TMP, "pinned-missing.yaml")
 vi = os.path.join(TMP, "pinned-listed.yaml")
 pinned_values(vh, False)
 pinned_values(vi, True)
-# Cases H and I run on the default render only: with tier nodes on, the
-# templates read a bundle path that is not written as a "src" literal, so a
-# fixture built by scanning the literals is short and the render fails on it
-# before it reaches the guard under test.
-for extra, label in (([], "default"),):
+# Cases H and I run on the default render and with tier nodes on, so each of
+# the three kinds of projector workload is rendered in pinned mode once.
+for extra, label, kinds in (([], "default", ("hq", "edge")), (TIER, "tier nodes", ("hq", "tier"))):
     rc, _, err = helm("-f", vh, *ON, *extra)
     say(rc != 0 and LIB in err and "projector.contractsLib.enabled" in err,
         "H. pinned, %s not listed, on (%s): refused naming path and switch" % (LIB, label))
     rc, docs, err = helm("-f", vh, *extra)
     say(rc == 0, "H. same values file, switch off (%s): renders %s" % (label, err if rc else ""))
-rc, docs, err = helm("-f", vi, *ON)
-if rc:
-    say(False, "I. pinned, path listed: render failed: " + err)
-else:
+    rc, docs, err = helm("-f", vi, *ON, *extra)
+    if rc:
+        say(False, "I. pinned, path listed (%s): render failed: %s" % (label, err))
+        continue
     pj = projectors(docs)
-    bad = []
+    bad = ["no %s projector rendered" % k for k in kinds if not pj.get(k)]
     for k in pj:
         for n, _, ps in pj[k]:
             bad += ["%s: %s" % (n, b) for b in shape(ps, True)]
@@ -258,7 +263,7 @@ else:
             if not (ld and ld[0]["image"].endswith("@" + BD)):
                 bad.append("%s: loader image %s" % (n, ld[0]["image"] if ld else None))
     say(not bad and sum(len(v) for v in pj.values()) > 0,
-        "I. pinned, path listed: renders; loaders carry the digest (%d projectors) %s" % (sum(len(v) for v in pj.values()), bad[:3]))
+        "I. pinned, path listed (%s): renders; loaders carry the digest (%d projectors) %s" % (label, sum(len(v) for v in pj.values()), bad[:3]))
 
 # ---- J
 p = subprocess.run([sys.executable, CHECK], capture_output=True, text=True)
