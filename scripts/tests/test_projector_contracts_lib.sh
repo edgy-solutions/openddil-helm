@@ -18,11 +18,19 @@
 #   C. on, with tier nodes: the same for the tier projectors.
 #   D. on changes no document other than the projector workloads.
 #   E. no other workload gets /contracts-lib in PYTHONPATH or a mount.
-#   F. a value that is not a boolean fails the render, naming the key.
-#   G. a projector block without the key, and the key set to null, read as off.
+#   F. a value that is not a boolean (the strings "false" and "true", the
+#      number 1) fails the render, naming the key.
+#   G. a projector block without the key, the key set to null, and
+#      `enabled: null` in a values file, read as off.
 #   H. pinned bundle that does not list the path: refused when on, renders off.
 #   I. pinned bundle that lists the path: renders; loaders carry the digest.
-#   J. check_bundle_sources.py passes, and fails on a Dockerfile without the COPY.
+#   J. check_bundle_sources.py passes, and fails on a Dockerfile without the
+#      COPY. It declares the one src it does not check as a path (built by
+#      printf from a value), with its count; it fails on that src's folder
+#      not being copied, and on a src in a form it cannot read.
+#   K. on, with a bundle digest and a path list read from ANOTHER bundle that
+#      does not list the path: renders. Nothing is checked there; the case
+#      records that, so a change to it is seen.
 # ===========================================================================
 set -u
 
@@ -200,6 +208,8 @@ for label, docs in (("default", on), ("tier nodes", on_t)):
 for v in ("false", "true"):
     rc, _, err = helm("--set-string", "projector.contractsLib.enabled=" + v)
     say(rc != 0 and "projector.contractsLib.enabled" in err, 'F. string "%s" fails, naming the key' % v)
+rc, _, err = helm("--set", "projector.contractsLib.enabled=1")
+say(rc != 0 and "projector.contractsLib.enabled" in err, "F. the number 1 fails, naming the key")
 
 # ---- G
 vf = os.path.join(TMP, "noproj.yaml")
@@ -214,6 +224,13 @@ if rc:
     say(False, "G. contractsLib=null fails: " + err)
 else:
     check_shape("G. contractsLib=null reads as off", docs, False, ["hq", "edge"])
+vn = os.path.join(TMP, "enabled-null.yaml")
+open(vn, "w").write("projector:\n  contractsLib:\n    enabled: null\n")
+rc, docs, err = helm("-f", vn)
+if rc:
+    say(False, "G. enabled: null in a values file fails: " + err)
+else:
+    check_shape("G. enabled: null in a values file reads as off", docs, False, ["hq", "edge"])
 
 # ---- H, I
 srcs = set()
@@ -265,9 +282,46 @@ for extra, label, kinds in (([], "default", ("hq", "edge")), (TIER, "tier nodes"
     say(not bad and sum(len(v) for v in pj.values()) > 0,
         "I. pinned, path listed (%s): renders; loaders carry the digest (%d projectors) %s" % (label, sum(len(v) for v in pj.values()), bad[:3]))
 
+# ---- K
+# The pin names another bundle, so the chart reads no path list: the switch on
+# renders whatever that list holds. Nothing is checked in this shape; with a
+# bundle that lacks the path the pods would stay in Init.
+OTHER = "sha256:" + "a" * 64
+vk = os.path.join(TMP, "pinned-other.yaml")
+yaml.safe_dump({"bundle": {"image": {"digest": BD},
+                           "contentDigests": {"bundleDigest": OTHER,
+                                              "paths": {s: "%064x" % (i + 1) for i, s in enumerate(sorted(srcs)) if s != LIB}}}},
+               open(vk, "w"))
+for extra, label, kinds in (([], "default", ["hq", "edge"]), (TIER, "tier nodes", ["hq", "tier"])):
+    rc, docs, err = helm("-f", vk, *ON, *extra)
+    if rc:
+        say(False, "K. on, path list of another bundle (%s): render failed: %s" % (label, err))
+    else:
+        check_shape("K. on, path list of another bundle, path not listed (%s): renders, NOTHING CHECKED" % label,
+                    docs, True, kinds)
+
 # ---- J
 p = subprocess.run([sys.executable, CHECK], capture_output=True, text=True)
 say(p.returncode == 0, "J. check_bundle_sources.py passes on the Dockerfile (rc=%d)" % p.returncode)
+# The one src built from a value (the policy corpus) is declared with its
+# count. A second one changes the count and turns this case red, so adding an
+# unchecked path is a decision and not a drift.
+declared = [l for l in p.stdout.splitlines() if l.startswith("NOT CHECKED: ")]
+say(len(declared) == 1 and declared[0].startswith("NOT CHECKED: 1 src path(s)") and "'demo/policy/%s.yaml'" in declared[0],
+    "J. the check declares the 1 src it does not check as a path: %s" % (declared[0][:60] if declared else p.stdout.strip()[-80:]))
+tdir = os.path.join(TMP, "tpl-built")
+os.makedirs(tdir)
+open(os.path.join(tdir, "t.yaml"), "w").write(
+    '(dict "src" "%s" "dst" "x")\n(dict "src" (printf "nowhere/%%s.yaml" $v))\n' % LIB)
+p2 = subprocess.run([sys.executable, CHECK, "--templates", tdir], capture_output=True, text=True)
+say(p2.returncode != 0 and "MISSING" in p2.stdout and "/bundle/nowhere/" in p2.stdout,
+    "J. a built src whose folder the Dockerfile does not copy fails, naming the folder (rc=%d)" % p2.returncode)
+tdir = os.path.join(TMP, "tpl-unread")
+os.makedirs(tdir)
+open(os.path.join(tdir, "t.yaml"), "w").write('(dict "src" "%s" "dst" "x")\n(dict "src" $somewhere)\n' % LIB)
+p3 = subprocess.run([sys.executable, CHECK, "--templates", tdir], capture_output=True, text=True)
+say(p3.returncode != 0 and "UNREADABLE" in p3.stdout and "t.yaml:2" in p3.stdout,
+    "J. a src in a form the check cannot read fails, naming the place (rc=%d)" % p3.returncode)
 planted = os.path.join(TMP, "Dockerfile.planted")
 lines = open(DOCKERFILE).read().splitlines(True)
 kept = [l for l in lines if not re.match(r"\s*COPY\s+\S*lib/python\s+/bundle/contracts/lib/python", l)]

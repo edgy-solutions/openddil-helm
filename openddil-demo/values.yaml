@@ -852,9 +852,15 @@ projector:
   # bundle loader also copies the bundle's contracts/lib/python, and the
   # projector container mounts it at /contracts-lib and gets
   # PYTHONPATH=/proto:/contracts-lib:/app/src. Needs a bundle built from a
-  # bundle/Dockerfile that copies that path: with an older bundle the loader
-  # fails with "can't stat" and the projector pods stay in Init. A projector
-  # image that does not import the library runs unchanged with it on.
+  # bundle/Dockerfile that copies that path. What the switch does with an
+  # older bundle depends on how the bundle is named:
+  #   - pinned with a path list (bundle.contentDigests.bundleDigest equals
+  #     bundle.image.digest): the render refuses, naming the missing path;
+  #   - any other way (a tag, a digest with no path list, or a path list
+  #     read from another bundle): nothing checks. The render passes, the
+  #     loader fails with "can't stat" and the projector pods stay in Init.
+  # A projector image that does not import the library runs unchanged with
+  # it on.
   contractsLib:
     enabled: false
 
