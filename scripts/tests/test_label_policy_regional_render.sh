@@ -145,7 +145,7 @@ refuse() { # $1 label, $2 expected text, then helm args (values doc on stdin via
   if [ "$rc" -ne 0 ] && grep -qF -- "$want" "$ERRF"; then echo "PASS 5 $label"
   else echo "FAIL 5 $label: exit $rc, expected text '$want'; error tail: $(tail -n 2 "$ERRF" | tr '\n' ' ' | cut -c1-200)"; FAIL=1; fi
 }
-VALS='labelPolicy: {regionalAggregator: true}' refuse "switch on without an index" "labelPolicy.policySet.index"
+VALS='labelPolicy: {regionalAggregator: true}' refuse "switch on without an index" "labelPolicy.regionalAggregator needs the policy set"
 VALS= refuse 'the string "yes" by --set-string' 'labelPolicy.regionalAggregator must be true or false, got the string "yes"' --set-string labelPolicy.regionalAggregator=yes
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
