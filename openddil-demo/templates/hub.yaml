@@ -568,9 +568,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /connect.yaml
               subPath: connect.yaml
+              readOnly: true
           resources:
             {{- toYaml .Values.redpandaConnect.resources | nindent 12 }}
       volumes:
