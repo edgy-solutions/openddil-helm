@@ -27,12 +27,17 @@
 #     PRECHECK_WOULD_CHANGE and counted as not checked.
 # A topic the broker lists but whose describe fails is PRECHECK_READ_FAILED
 # (not "missing", and none of its keys are judged). Its reason is exit_N (the
-# describe exited N), empty_answer (exit 0 and no output) or no_config_section
-# (exit 0 with output that holds no CONFIG section).
+# describe exited N), empty_answer (exit 0 and no output at all) or
+# no_config_section (exit 0 with output that holds no CONFIG section, or a
+# CONFIG section with no key under it).
 # The listing itself is read by its header row (TOPIC ... PARTITIONS ...), which
-# the client prints for an empty broker too. An answer without that row, empty
-# or not, is PRECHECK_LISTING_UNREAD and exit 5: "no topics" is never read out
-# of an answer that is not a listing.
+# the client prints for an empty broker too. The header is the first line that
+# is not blank. An answer without that row there, empty or not, is
+# PRECHECK_LISTING_UNREAD and exit 5: "no topics" is never read out of an
+# answer that is not a listing. No PRECHECK_RESULT line is printed then, so
+# exit 5 with no result line means the listing was not read. A notice the
+# client prints on stdout before the header stops the pre-check the same way
+# (reason=no_header).
 # Partition counts are not reported here: scripts/check-topic-partitions.sh does.
 #
 # The script passes no sign-in settings to the client, so it reaches only a

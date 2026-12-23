@@ -331,10 +331,16 @@ default `kafkactl`) and changes nothing on the broker. It reports
 known keys are the union of the keys listed for every topic it could read. A
 topic the broker lists but whose describe fails is
 `PRECHECK_READ_FAILED ... reason=exit_N|empty_answer|no_config_section detail="..."`,
-not a missing topic, and none of its keys are judged. The listing is read by
-its header row, which the client prints for an empty broker too; an answer
+not a missing topic, and none of its keys are judged. There `empty_answer`
+means the describe printed nothing at all, and `no_config_section` means it
+printed text with no CONFIG section, or a CONFIG section with no key under it.
+The listing is read by its header row, which the client prints for an empty
+broker too; the header must be the first line that is not blank. An answer
 without it is `PRECHECK_LISTING_UNREAD ... reason=empty_answer|no_header` and
-exit 5, and nothing is judged from it. It cannot tell whether a missing topic's create would succeed
+exit 5, and nothing is judged from it: no `PRECHECK_RESULT` line is printed, so
+exit 5 with no result line means the listing was not read. A notice the client
+prints on stdout before the header stops the pre-check the same way
+(`reason=no_header`). It cannot tell whether a missing topic's create would succeed
 (`PRECHECK_NOT_CHECKED ... reason=broker_does_not_validate`: the broker's
 `--validate-only` accepts bad keys and values, so it is not used), nor whether
 a changed value would be accepted; both count as not checked. The last line is
