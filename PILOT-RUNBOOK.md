@@ -1041,20 +1041,20 @@ The recording is the arc's proof, so this step places it, names it and indexes i
    - the operator's role, not their name;
    - every substitution declared for this run, from "Rehearsal substitutions";
    - what the recording does not show.
-3. **Check it before it is placed.** Until a recording has passed this step, it goes to one place only: from the operator to the holder of the recordings folder (step 4), by the hand-over below. It is not copied, uploaded, attached or shown anywhere else.
-   - **The operator** watches it end to end, and confirms that nothing outside the pilot's maintainer view and the terminal beside it is on screen. If you are not the recordings folder's holder, then hand both files to the holder, by the route your session brief names, and to no one else. The holder does the rest of this step.
+3. **Check it before it is placed.** Until a recording and its text file have passed this step, they make one trip only: the hand-over below, from the operator to the holder of the recordings folder (step 4). Nothing else copies, uploads, attaches or shows either file.
+   - **The operator** watches it end to end, and confirms that nothing outside the pilot's maintainer view and the terminal beside it is on screen. If anything else is on screen, stop watching: the recording is held back (below). If you are not the recordings folder's holder, then hand both files to the holder, by the route your session brief names, and to no one else. Do this whether or not the recording is held back, and if it is, say so at the hand-over. Once the holder has both files, delete your own copy of each, and say in section 6 that you did. The holder does the rest of this step.
    - **The holder** runs the project's evidence check (ADR-0037 VE-7) on the recording and its text file. The check is kept with the project's hygiene tooling, outside this repository. **The check is not built yet.** Until it is, the holder does it by hand, before placing the files:
      - Watch the recording end to end, whoever watched it first: the line below says the holder watched, so the holder does. Read the text file for a person's name or initials, a host name or a credential. None belongs in it.
      - If both are clean, add the **watch-through line** to the text file, on a line of its own:
 
        ```
-       <sha256 of the recording> <date, YYYY-MM-DD, UTC> holder watched end to end; nothing on screen outside the declared scope
+       <sha256 of the recording> <watch date, YYYY-MM-DD, UTC> holder watched end to end; nothing on screen outside the declared scope
        ```
 
-       The fields are separated by single spaces. The hash is the 64 lowercase hex digits that `sha256sum <date>-take-<N>.<ext>` prints first. The date is written as `YYYY-MM-DD`, in UTC. The line names no one, not even by initials: "holder" is the role word, and nothing but the sentence goes after it. The check, once built, accepts the recording only with this line in exactly this form, and it recomputes the hash. So the recording must not change after the line is written.
+       The fields are separated by single spaces. The hash is the 64 lowercase hex digits that `sha256sum <date>-take-<N>.<ext>` prints first. The date is the day the holder watched the recording end to end, not the take's date in the file name, and it is written as `YYYY-MM-DD`, in UTC. The line names no one, not even by initials: "holder" is the role word, and nothing but the sentence goes after it. The check, once built, accepts the recording only with this line in exactly this form, and it recomputes the hash. So the recording must not change after the line is written.
 
-   If the watch-through or the reading finds anything, the recording stays where it is, with no watch-through line, and section 6 says so.
-4. **Put both files in the project's recordings folder.** Your session brief gives its path. It is one folder on the project's server, outside every repository, readable only by its holder. It is not a git repository: recordings are large and don't belong in any history. The holder places the files; an operator who is not the holder has already handed them over in step 3. Never put a recording in this repository or any public one.
+   **Held back.** If either check finds anything, the operator's on screen or the holder's, the recording is held back, and so is its text file. A held-back recording gets no watch-through line and no index line, and it is not placed. If the operator held it back, the holder does not check it again. It is the holder's: the holder keeps both files apart from the recordings folder, where no one but the holder can read them, and shows them to no one. The holder deletes both once the take has been recorded again and the new take has passed this step. Section 6 says that the recording was held back, and by which check.
+4. **Put both files in the project's recordings folder.** Your session brief gives its path. It is one folder on the project's server, outside every repository, readable only by its holder. It is not a git repository: recordings are large and don't belong in any history. The holder places the files; an operator who is not the holder has already handed them over in step 3, and deleted their own copy. A held-back recording is not placed. Never put a recording in this repository or any public one.
 5. **Add one line to the evidence index (ADR-0037 VE-1, in the contracts repository's decisions folder):** the file name, the date, the take, the site, the rung, the chart version, and the check's result. Until the evidence check is built, the check's result is the watch-through line from step 3. **The index is not built yet either.** Until it is, write the line at the end of the text file. Once the index exists, the holder copies the watch-through line into it with this line.
 
 ---
@@ -1064,9 +1064,11 @@ The recording is the arc's proof, so this step places it, names it and indexes i
 - P2's cardinality number.
 - Whether every rung passed, and any "stop and report" branch you hit.
 - **The rung (iii) recording's file name and its index line** (the files themselves are already in the recordings folder).
-- **If a check held the recording back** (step 3 of "Place the recording"), say so, and why: which check failed and
-  where (the time in the recording, or the line of the text file). Never quote what it found: the report would carry
-  it on. The recording stays where the check found it, unplaced, with no watch-through line and no index line.
+- **If a check held the recording back** (step 3 of "Place the recording"), say so, and why: which check failed, the
+  operator's or the holder's, and where (the time in the recording, or the line of the text file). Never quote what
+  it found: the report would carry it on. The holder has both files, apart from the recordings folder, with no
+  watch-through line and no index line, until the take has been recorded again and has passed.
+- **If you handed the files to the holder:** that you deleted your own copy of both, and when, in UTC.
 - Whether the link-down flag appeared during severance (the caveat above).
 
 **Do not** roll out to other tiers yet. The pilot is deliberately one
