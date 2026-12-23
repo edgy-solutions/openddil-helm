@@ -118,7 +118,11 @@ spec:
   entityOperator:
     {{- /* Cleared resources still leave the topic operator on: an empty
            `topicOperator:` key would read as "no topic operator". */}}
-    {{- with $k.entityOperator.topicOperator.resources }}
+    {{- $eo := $k.entityOperator | default dict }}
+    {{- if ne (kindOf $eo.topicOperator) "map" }}
+    {{- fail "broker.kafka.entityOperator.topicOperator must be a mapping: the chart's topics are KafkaTopic objects, which need the topic operator. To clear its resources, set broker.kafka.entityOperator.topicOperator.resources to null." }}
+    {{- end }}
+    {{- with $eo.topicOperator.resources }}
     topicOperator:
       resources:
         {{- toYaml . | nindent 8 }}
@@ -181,7 +185,11 @@ spec:
 {{- range $spec := (include "openddil.topicSpecs" (dict "brokerId" $id "root" $root) | fromJsonArray) }}
 {{- $parts := splitn "|" 2 $spec }}
 {{- $topic := $parts._0 }}
-{{- $args := $parts._1 }}
+{{- $args := $parts._1 | default "" }}
+{{- $partitions := regexFind "-p [0-9]+" $args | trimPrefix "-p " | int }}
+{{- if or (not (contains "|" $spec)) (lt $partitions 1) }}
+{{- fail (printf "broker.kind kafka: topic spec %q of broker %s has no partition count; write it as \"<name>|-p <partitions> ...\"" $spec $id) }}
+{{- end }}
 {{- /* A topic name that is not a valid object name gets a sanitized one, with
        a short hash so two names cannot collapse into one object. */}}
 {{- $safe := regexReplaceAll "[^a-z0-9-]" (lower $topic) "-" }}
@@ -195,7 +203,7 @@ metadata:
     strimzi.io/cluster: {{ $cluster }}
 spec:
   topicName: {{ $topic }}
-  partitions: {{ regexFind "-p [0-9]+" $args | trimPrefix "-p " | int }}
+  partitions: {{ $partitions }}
   replicas: 1
   {{- $confs := regexFindAll "-c [^ ]+" $args -1 }}
   {{- if $confs }}

@@ -23,6 +23,9 @@
 #      the emptyDir switch reach the Kafka or KafkaNodePool; a topic name that
 #      is not a valid object name gets a valid object name and keeps its name
 #      in spec.topicName.
+#   G. kafka refuses a topic spec with no partition count (no "|", no "-p",
+#      "-p 0") and a cleared entity operator or topic operator, each with its
+#      message; the redpanda render of the same topic spec still succeeds.
 # ===========================================================================
 set -u
 
@@ -256,6 +259,60 @@ good = len(tops) >= 4 and all(t == {} for t in tops)
 print(("PASS" if good else "FAIL") + " E cleared resources keep the topic operator on, as an empty mapping" + ("" if good else ": " + str(tops[:2])))
 sys.exit(0 if good else 1)
 PYEOF
+
+# An empty mapping and empty children merge over the chart's defaults, so the
+# rendered value is the default resources: a mapping, never null, no null under it.
+R_EMM="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set-json 'broker.kafka.entityOperator.topicOperator.resources={}' 2>/dev/null)" || { echo "FAIL: empty-mapping render"; exit 1; }
+R_EMC="$(helm template t "$CHART" "${BASE[@]}" --set broker.kind=kafka --set-json 'broker.kafka.entityOperator.topicOperator.resources={"requests":{},"limits":{}}' 2>/dev/null)" || { echo "FAIL: empty-children render"; exit 1; }
+python3 -I - "empty mapping" <(printf '%s' "$R_EMM") "empty children" <(printf '%s' "$R_EMC") <<'PYEOF' || FAIL=1
+import sys, yaml
+
+DEFAULT = {"requests": {"cpu": "50m", "memory": "256Mi"}, "limits": {"memory": "384Mi"}}
+
+def has_null(v):
+    if v is None:
+        return True
+    if isinstance(v, dict):
+        return any(has_null(x) for x in v.values())
+    if isinstance(v, list):
+        return any(has_null(x) for x in v)
+    return False
+
+bad = False
+for label, path in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+    tops = [k["spec"]["entityOperator"].get("topicOperator", "absent")
+            for k in yaml.safe_load_all(open(path)) if k and k.get("kind") == "Kafka"]
+    good = (len(tops) >= 4 and all(isinstance(t, dict) for t in tops)
+            and not any(has_null(t) for t in tops)
+            and all(t == {"resources": DEFAULT} for t in tops))
+    print(("PASS" if good else "FAIL") + " E %s: topic operator is a mapping with the default resources, no null" % label + ("" if good else ": " + str(tops[:2])))
+    bad = bad or not good
+sys.exit(1 if bad else 0)
+PYEOF
+
+# ---- G. refusals ---------------------------------------------------------
+refuses() {  # label, message fragment, helm args...
+  local label="$1" want="$2"; shift 2
+  local out rc
+  out="$(helm template t "$CHART" "$@" 2>&1 >/dev/null)"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF -- "$want"; then
+    echo "PASS G $label fails with the message"
+  else
+    echo "FAIL G $label: rc=$rc $(printf '%s' "$out" | grep -v WARN | tail -2 | tr '\n' ' ')"; FAIL=1
+  fi
+}
+KT=(--set broker.kind=kafka --set releasability.enabled=true)
+refuses "topic spec with no |" 'topic spec "plain-topic" of broker hq has no partition count; write it as' "${KT[@]}" --set-json 'egress.hubTopics=["plain-topic"]'
+refuses "topic spec with no -p" 'topic spec "plain-topic|-r 1" of broker hq has no partition count; write it as' "${KT[@]}" --set-json 'egress.hubTopics=["plain-topic|-r 1"]'
+refuses "topic spec with -p 0" 'topic spec "plain-topic|-p 0 -r 1" of broker hq has no partition count; write it as' "${KT[@]}" --set-json 'egress.hubTopics=["plain-topic|-p 0 -r 1"]'
+EOMSG='broker.kafka.entityOperator.topicOperator must be a mapping: the chart'"'"'s topics are KafkaTopic objects, which need the topic operator. To clear its resources, set broker.kafka.entityOperator.topicOperator.resources to null.'
+refuses "entityOperator=null" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator=null
+refuses "topicOperator=null" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator.topicOperator=null
+if helm template t "$CHART" --set releasability.enabled=true --set-json 'egress.hubTopics=["plain-topic"]' >/dev/null 2>&1; then
+  echo "PASS G redpanda render of a topic spec with no partition count still succeeds"
+else
+  echo "FAIL G redpanda render of a topic spec with no partition count fails"; FAIL=1
+fi
 
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "FAILED"
 exit "$FAIL"
