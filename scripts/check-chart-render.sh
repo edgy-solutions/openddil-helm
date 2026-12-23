@@ -29,119 +29,236 @@ set -uo pipefail
 #
 # No Secret object is written into the folder. Charts render Secrets, and a render on disk is a
 # copy of every value in them, so:
-#   - Every render this script writes to a file goes through `drop_secrets` first. It drops each
-#     document that is a Secret: a block document whose top-level kind line reads Secret or
-#     SecretList (key or value quoted or not, a space before the colon, a tag such as !!str, a
-#     trailing comment, CRLF); a JSON or flow-style document with a Secret kind anywhere in it; and
-#     a document with a top-level `items` list in which any line reads as a Secret kind (the whole
-#     list goes). Every other document passes byte for byte, except that a missing final newline is
-#     added. Each call adds its count to the run's total, which is printed when the run ends.
-#     A render that is only piped, or held in a variable, is not filtered, so the guards that read
+#   - One program, _SECRET_DOC_PY, decides what a Secret is, for the filter and for the end check.
+#     It composes each YAML document into its node graph (so tags, anchors, aliases, duplicate keys,
+#     explicit keys, escapes, block scalars, flow style and indentation are read as the parser reads
+#     them) and calls a document a Secret when a mapping node ANYWHERE in it, at any depth, has the
+#     scalar key kind with the scalar value Secret or SecretList. A top-level list, an `items` list,
+#     a List kind and a Secret nested under another key are all caught.
+#   - The text is split into chunks at a line that starts, at column 0, with a document marker
+#     (`---` or `...`, alone or followed by a blank). Content on a `---` line, and the directive
+#     lines just before it, belong to the chunk it opens. Each chunk is composed on its own, and a
+#     chunk is a Secret when any document in it is. A chunk that does not compose cannot be walked,
+#     so it is searched as text instead, after its \x, \u and \U escapes are decoded: a kind key,
+#     then anchors, aliases, tags, block-scalar heads, quotes and blanks, then the Secret word.
+#   - `drop_secrets` writes every chunk that is not a Secret, byte for byte (a missing final
+#     newline is added), and counts the chunks it drops. Before it prints one byte it reads its
+#     whole output the way the end check reads a file; if that finds a Secret, it prints nothing.
+#     It also prints nothing, and fails, when the yaml module is missing, when any error occurs,
+#     when the count cannot be written and when there is no Python. Each refusal adds one line,
+#     `drop_secrets refused: <reason>`, to the run's record (never any input text), and fails the
+#     run when it ends. stdin is always read to its end first, so the producer is never cut off.
+#   - A render that is only piped, or held in a variable, is not filtered, so the guards that read
 #     one still see every object. (Guard 1 must: a lost separator can merge an object into a
 #     Secret, and a filter would drop both. Guard 19 counts its sentinels and its URLs with an
 #     inline password that way, Secrets included.)
 #   - `gone` removes a guard's own files and folders. It reads them first, as the end check does,
-#     so a Secret written into a folder that a guard removes still fails the run when it ends.
-#   - When the run ends, before the folder is removed, every file in it is read for a Secret by two
-#     readers: the filter's own line matcher, and a YAML parser that shares nothing with it. Either
-#     finding one fails the run, exit 1, naming the file and never printing its text. So does a
-#     file that cannot be read, a folder that cannot be listed, or a YAML reader that cannot run:
-#     the check fails closed. A packaged chart (a gzip file) is not read. A guard that already
-#     failed keeps its own exit code.
+#     and records the names. When the record cannot be written it removes nothing, says so, and
+#     the end check then reads those paths in place and fails the run.
+#   - When the run ends, before the folder is removed, every file in it is read by the same
+#     program. The run fails, exit 1, naming the file and never printing its text, when a file
+#     holds a Secret or cannot be read, a folder cannot be listed, there is no Python or no yaml
+#     module, a refusal or a failed removal record was written, the drop count cannot be read, the
+#     run's folder is gone, or the folder cannot be removed. The two bookkeeping files are skipped
+#     at the top of the folder only. A packaged chart (a gzip file) is not read. A guard that
+#     already failed keeps its own exit code.
 #   - scripts/tests/test_render_guard_temp_folder.sh fails when a render is written without the
 #     filter (redirect, tee, or a render held in a variable), when a removal does not go through
 #     `gone`, when the end check misses a Secret left in the folder, when the filter keeps a Secret
 #     in a form it names or in any form the chart renders, and when it changes another document.
-_SECRET_DOC_AWK='
-function flush() {
-  if (n) {
-    if (sec || (lst && itemsec)) { hit = 1; dropped++ }
-    else if (mode != "find") printf "%s", buf
-  }
-  buf = ""; n = 0; sec = 0; lst = 0; itemsec = 0; flow = 0; body = 0
-}
-/^---/ { flush() }
-{ buf = buf $0 "\n"; n++ }
-!body && !/^---/ && !/^[ \t]*(#.*)?\r?$/ { body = 1; if ($0 ~ /^[ \t]*[[{]/) flow = 1 }
-/^["\047]?kind["\047]?[ \t]*:[ \t]*(![^ \t]*[ \t]+)?["\047]?Secret(List)?["\047]?[ \t]*(#.*)?\r?$/ { sec = 1 }
-flow && /["\047]?kind["\047]?[ \t]*:[ \t]*(![^ \t]*[ \t]+)?["\047]?Secret(List)?["\047]?[ \t]*([,}\]#]|\r?$)/ { sec = 1 }
-/^["\047]?items["\047]?[ \t]*:/ { lst = 1 }
-/^[ \t-]+.*["\047]?kind["\047]?[ \t]*:[ \t]*(![^ \t]*[ \t]+)?["\047]?Secret(List)?["\047]?[ \t]*([,}\]#]|\r?$)/ { itemsec = 1 }
-END { flush(); if (mode == "find") exit hit; if (cf != "") print dropped + 0 >> cf }'
-# The second reader: a YAML parser. It takes file paths on stdin and prints, by name only, each
-# file holding a Secret (a document of kind Secret or SecretList, or a list or `items` holding
-# one) or that it cannot open. A file that does not parse as YAML is searched for a Secret kind
-# instead. It never prints a file's text.
 _SECRET_DOC_PY='
 import re, sys
-root = sys.argv[1].rstrip("/") + "/"
+WORDS = ("Sec" + "ret", "Sec" + "retList")  # the kind words
+TEXT_PAT = re.compile(r"(?:^|[\s{,\[])[\x22\x27]?kind[\x22\x27]?\s*:(?:[\s\x22\x27|>+0-9-]|[&*!]\S*\s)*Sec" + "ret(?:List)?(?![A-Za-z0-9_])", re.S | re.M)  # the text test
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+data = sys.stdin.buffer.read()
 try:
     import yaml
 except ImportError:
-    print("(the YAML reader has no yaml module: nothing was read)")
-    sys.exit(0)
-loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-q = "[\"\x27]?"
-loose = re.compile(r"(?:^|[\s{,\[])" + q + r"kind" + q + r"\s*:\s*(?:!\S*\s+)?" + q + r"Secret(?:List)?" + q + r"(?=\s*(?:[,}\]#]|$))", re.M)
-def secret(d):
-    if isinstance(d, dict):
-        if d.get("kind") in ("Secret", "SecretList"):
-            return True
-        d = d.get("items")
-    return isinstance(d, list) and any(secret(i) for i in d)
-for p in sys.stdin.read().splitlines():
-    if not p:
-        continue
-    name = p[len(root):] if p.startswith(root) else p
+    yaml = None
+LOADER = getattr(yaml, "CSafeLoader", None) or getattr(yaml, "SafeLoader", None)
+
+def refuse(why):
+    line = "drop_secrets refused: " + why + "\n"
     try:
-        with open(p, "rb") as fh:
-            data = fh.read()
-    except OSError:
-        print(name + " (unreadable)")
-        continue
-    if data[:2] == b"\x1f\x8b":
-        continue
-    text = data.replace(b"\0", b"").decode("utf-8", "replace")
+        with open(sys.argv[3], "ab") as fh:
+            fh.write(line.encode("ascii"))
+    except Exception:
+        sys.stderr.write(line)
+    sys.exit(1)
+
+def split_lines(raw):
+    # (original bytes, text with NUL removed) per line; a break is CRLF, CR or LF
+    return [(b, b.replace(b"\0", b"").decode("utf-8", "replace")) for b in re.findall(rb"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", raw)]
+
+def unescape(t):
+    def one(m):
+        n = int(m.group(1) or m.group(2) or m.group(3), 16)
+        return chr(n) if n <= 0x10FFFF else ""
+    return re.sub(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))", one, t)
+
+def has_secret(root):
+    # walks nodes, not objects; a node reached twice (an alias) is looked at once
+    seen, stack = set(), [root]
+    while stack:
+        n = stack.pop()
+        if id(n) in seen:
+            continue
+        seen.add(id(n))
+        if isinstance(n, yaml.MappingNode):
+            for k, v in n.value:
+                if isinstance(k, yaml.ScalarNode) and k.value == "kind" and isinstance(v, yaml.ScalarNode) and v.value in WORDS:
+                    return True
+                stack.append(k)
+                stack.append(v)
+        elif isinstance(n, yaml.SequenceNode):
+            stack.extend(n.value)
+    return False
+
+def chunk_secret(t):
     try:
-        hit = any(secret(d) for d in yaml.load_all(text, Loader=loader))
-    except Exception:  # not YAML, or a parser fault: search the text instead
-        hit = loose.search(text) is not None
-    if hit:
-        print(name)
+        roots = list(yaml.compose_all(t, Loader=LOADER))
+    except Exception:
+        return TEXT_PAT.search(unescape(t)) is not None
+    return any(has_secret(r) for r in roots if r is not None)
+
+def is_marker(c):
+    return c in ("---", "...") or c[:4] in ("--- ", "---\t", "... ", "...\t")
+
+def chunks(lines):
+    out, cur = [], []
+    for i, (_, t) in enumerate(lines):
+        c = t.rstrip("\r\n")
+        if is_marker(c):
+            moved = []
+            if c.startswith("---"):
+                while cur and lines[cur[-1]][1].startswith("%"):
+                    moved.insert(0, cur.pop())
+            out.append(cur)
+            cur = moved
+        cur.append(i)
+    out.append(cur)
+    return out
+
+def file_secret(raw):
+    lines = split_lines(raw)
+    try:
+        return any(has_secret(r) for r in yaml.compose_all("".join(t for _, t in lines), Loader=LOADER) if r is not None)
+    except Exception:
+        return any(chunk_secret("".join(lines[i][1] for i in ch)) for ch in chunks(lines))
+
+def filter_text(raw):
+    lines = split_lines(raw)
+    kept, dropped = [], 0
+    for ch in chunks(lines):
+        if not ch:
+            continue
+        drop = chunk_secret("".join(lines[i][1] for i in ch))  # the chunk decision
+        if drop:
+            dropped += 1
+            continue
+        b = b"".join(lines[i][0] for i in ch)
+        kept.append(b if b[-1:] in (b"\n", b"\r") else b + b"\n")
+    return b"".join(kept), dropped
+
+if mode == "drop":
+    try:
+        if yaml is None:
+            refuse("no yaml module")
+        out, dropped = filter_text(data)
+        if file_secret(out):
+            refuse("a Secret was still in the filtered text")
+        try:
+            with open(sys.argv[2], "ab") as fh:
+                fh.write(b"%d\n" % dropped)  # the drop count
+        except Exception:
+            refuse("the drop count could not be written")
+        sys.stdout.buffer.write(out)
+        sys.stdout.buffer.flush()
+    except Exception:
+        refuse("an error while filtering")
+elif mode == "find":
+    if yaml is None:
+        print("(the YAML reader has no yaml module: nothing was read)")
+        sys.exit(0)
+    root = sys.argv[2].rstrip("/") + "/"
+    for p in data.decode("utf-8", "replace").split("\n"):
+        if not p:
+            continue
+        name = p[len(root):] if p.startswith(root) else p
+        try:
+            with open(p, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            print(name + " (unreadable)")
+            continue
+        if raw[:2] == b"\x1f\x8b":
+            continue
+        try:
+            hit = file_secret(raw)
+        except Exception:
+            print(name + " (unreadable)")
+            continue
+        if hit:
+            print(name)
+else:
+    sys.stderr.write("unknown mode\n")
+    sys.exit(2)
 '
 _SECRET_PY=$(command -v python3 || command -v python || true)
-drop_secrets() { awk -v mode=drop -v cf="$RUN_TMP/.secret-drops" "$_SECRET_DOC_AWK"; }
+_GONE_FAILED=0
+_drop_secrets_run() {
+  if [ -z "$_SECRET_PY" ]; then
+    cat > /dev/null
+    { printf '%s\n' "drop_secrets refused: no Python" >> "$RUN_TMP/.secret-left"; } 2>/dev/null \
+      || echo "drop_secrets refused: no Python" >&2
+    return 1
+  fi
+  "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" drop "$RUN_TMP/.secret-drops" "$RUN_TMP/.secret-left"
+}
+drop_secrets() { _drop_secrets_run; }
 secret_left() { # $@ = files or folders in the run's folder -> one line, names only, per file that
                 # holds a Secret or cannot be read, and per folder that cannot be listed
-  local p f files
+  local p files
   for p in "$@"; do
     [ -e "$p" ] || continue
-    files=$(find "$p" -type f ! -name .secret-drops ! -name .secret-left -print 2>/dev/null) \
+    files=$(find "$p" -type f ! -path "$RUN_TMP/.secret-drops" ! -path "$RUN_TMP/.secret-left" -print 2>/dev/null) \
       || printf '%s (could not be listed)\n' "${p#"$RUN_TMP"/}"
     [ -n "$files" ] || continue
-    while IFS= read -r f; do
-      if [ ! -r "$f" ]; then printf '%s (unreadable)\n' "${f#"$RUN_TMP"/}"; continue; fi
-      [ "$(head -c 2 "$f" | od -An -tx1 | tr -d ' \n')" = 1f8b ] && continue  # a packaged chart
-      awk -v mode=find "$_SECRET_DOC_AWK" "$f" >/dev/null 2>&1 || printf '%s\n' "${f#"$RUN_TMP"/}"
-    done <<< "$files"
     if [ -z "$_SECRET_PY" ]; then echo "(no Python for the YAML reader: nothing was read)"; continue; fi
-    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" "$RUN_TMP" 2>/dev/null || echo "(the YAML reader failed: nothing was read)"
+    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" find "$RUN_TMP" 2>/dev/null || echo "(the YAML reader failed: nothing was read)"
   done | sort -u
 }
 secret_left_run() { { cat "$1/.secret-left" 2>/dev/null; secret_left "$1"; } | sort -u; }
 gone() { # $@ = files or folders in the run's folder: read for a Secret as the end check reads, then removed
-  secret_left "$@" >> "$RUN_TMP/.secret-left"
+  if ! secret_left "$@" >> "$RUN_TMP/.secret-left"; then
+    echo "gone: the removal record cannot be written; nothing was removed" >&2
+    _GONE_FAILED=1
+    return 1
+  fi
   rm -rf -- "$@"
 }
 run_tmp_end() { # $1 = the run's folder
   local rc=$? left total
   left=$(secret_left_run "$1")
-  total=$(awk '{ n += $1; w++ } END { printf "%d Secret document(s) dropped from %d written render(s)", n, w }' "$1/.secret-drops" 2>/dev/null) \
-    || total="0 Secret document(s) dropped from 0 written render(s)"
+  [ -d "$1" ] || left="${left:+$left$'\n'}(the run's folder is gone: nothing was read)"
+  [ "$_GONE_FAILED" != 1 ] || left="${left:+$left$'\n'}(a removal record could not be written)"
+  if [ ! -e "$1/.secret-drops" ]; then
+    total="0 Secret document(s) dropped from 0 written render(s)"
+  elif total=$(awk '!/^[0-9]+$/ { bad = 1 } { n += $1; w++ } END { if (bad) exit 1; printf "%d Secret document(s) dropped from %d written render(s)", n, w }' "$1/.secret-drops" 2>/dev/null); then
+    :
+  else
+    total="(the drop count could not be read)"
+    left="${left:+$left$'\n'}(the drop count could not be read)"
+  fi
   rm -rf "$1"
   echo "drop_secrets: $total"
+  if [ -e "$1" ]; then
+    echo "FAIL: this run's temp folder could not be removed" >&2
+    [ "$rc" -ne 0 ] || rc=1
+  fi
   if [ -n "$left" ]; then
-    echo "FAIL: this run's temp folder held a Secret object, or a file the end check could not read, in (names only):" >&2
+    echo "FAIL: this run's temp folder held a Secret object, a write the filter refused, or a file the end check could not read, in (names only):" >&2
     printf '%s\n' "$left" | sed 's/^/  /' >&2
     [ "$rc" -ne 0 ] || rc=1
   fi
@@ -2161,12 +2278,13 @@ g19_flags=(--set releasability.enabled=true --set releasability.keycloak.enabled
 render "${g19_flags[@]}" | drop_secrets > "$G19_DIR/default.yaml"
 render --set tierNode.enabled=true "${g19_flags[@]}" | drop_secrets > "$G19_DIR/tier.yaml"
 # The files above and below hold no Secret objects (drop_secrets), so whether a chart Secret
-# still carries a sentinel is counted here, from the same render in a pipe, and passed in.
-G19_EXT_HITS=$(render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | grep -c -F -e "$G19_S1" -e "$G19_S2" -e "$G19_S3")
+# still carries a sentinel is counted here, from the same render in a pipe, and passed in. A count
+# whose render or counter failed reads `failed`, never 0 (grep -c exits 1 on a count of 0).
+G19_EXT_HITS=$(set -o pipefail; render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | { grep -c -F -e "$G19_S1" -e "$G19_S2" -e "$G19_S3" || [ $? -eq 1 ]; }) || G19_EXT_HITS=failed
 render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | drop_secrets > "$G19_DIR/existing.yaml"
 # The URL scan reads the whole render, Secrets included, as it did when the files still held
 # them, so a Secret carrying a URL with an inline password fails as before. Counted from a pipe.
-G19_URL_HITS=$( { render "${g19_flags[@]}"; render --set tierNode.enabled=true "${g19_flags[@]}"; } | grep -c -E '://[^/:@ ]+:[^@ $]+@')
+G19_URL_HITS=$(set -o pipefail; { render "${g19_flags[@]}" && render --set tierNode.enabled=true "${g19_flags[@]}"; } | { grep -c -E '://[^/:@ ]+:[^@ $]+@' || [ $? -eq 1 ]; }) || G19_URL_HITS=failed
 "$PY" - "$G19_S1" "$G19_S2" "$G19_S3" "$G19_DIR/default.yaml" "$G19_DIR/tier.yaml" "$G19_DIR/existing.yaml" "$G19_EXT_HITS" "$G19_URL_HITS" <<'G19PY' || fail=1
 import sys, re, json, yaml
 s1, s2, s3, f_def, f_tier, f_ext, ext_hits, url_hits = sys.argv[1:9]
@@ -2249,12 +2367,20 @@ for label, p in (("default", f_def), ("tierNode", f_tier)):
     print("  %-8s credential-named literal env entries examined=%d, allowlist size=%d" % (label, nr, len(G19_ALLOW)))
     stats[label] = (len(consumers), refs, checked)
     print("  %-8s consumers=%d secretKeyRefs=%d non-Secret objects checked=%d" % (label, len(consumers), refs, checked))
-if int(url_hits or 0) > 0:
+def strict_count(v, what):
+    # a count is all digits; anything else means a render or the counter failed, which is not a zero
+    if re.fullmatch(r"[0-9]+", v):
+        return int(v)
+    errs.append("the %s count could not be taken: a render or the count failed" % what)
+    return 0
+url_n = strict_count(url_hits, "URL")
+if url_n > 0:
     errs.append("%s rendered line(s), Secrets included, are a URL with an inline password" % url_hits)
 ext_names = {"ext-hq-pg", "ext-tier-pg", "ext-kc-pg"}
+ext_n = strict_count(ext_hits, "sentinel")
 text = open(f_ext, encoding="utf-8").read()
 # The file holds no Secret objects; ext_hits counts the sentinel lines of the whole render.
-if int(ext_hits or 0) > 0 or any(s in text for s in sentinels):
+if ext_n > 0 or any(s in text for s in sentinels):
     errs.append("existingSecret: a sentinel password is rendered somewhere (a chart Secret still carries it)")
 refs = 0
 for d in docs_of(f_ext):
