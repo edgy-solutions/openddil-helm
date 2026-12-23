@@ -26,6 +26,8 @@ WORKDIR /bundle
 COPY openddil-contracts/proto       /bundle/contracts/proto/
 COPY openddil-contracts/ontology    /bundle/contracts/ontology/
 COPY openddil-contracts/gen/python  /bundle/contracts/gen/python/
+# Read by the projector at /contracts-lib when projector.contractsLib.enabled is true.
+COPY openddil-contracts/lib/python  /bundle/contracts/lib/python/
 COPY openddil-contracts/bootstrap   /bundle/contracts/bootstrap/
 COPY openddil-contracts/baselines   /bundle/contracts/baselines/
 
