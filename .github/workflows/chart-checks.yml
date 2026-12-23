@@ -332,17 +332,19 @@ jobs:
         run: bash scripts/tests/test_region_withheld_tally_render.sh
 
       # One plant: the tally added to the tier uplink topic list. The test must exit non-zero AND print the
-      # uplink config that would carry it.
+      # uplink config that would carry it. The planted copy and the log sit in a folder of this step's own,
+      # removed on every exit, so a second run on one machine starts clean.
       - name: Withheld tally red-check
         run: |
-          cp -r openddil-demo /tmp/wtt-uplink
-          sed -i 's#"region-wear-trends" "link-heartbeat"#"region-wear-trends" "region-withheld-tally" "link-heartbeat"#' /tmp/wtt-uplink/templates/_helpers.tpl
-          cmp -s openddil-demo/templates/_helpers.tpl /tmp/wtt-uplink/templates/_helpers.tpl \
+          scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+          cp -r openddil-demo "$scratch/openddil-demo"
+          sed -i 's#"region-wear-trends" "link-heartbeat"#"region-wear-trends" "region-withheld-tally" "link-heartbeat"#' "$scratch/openddil-demo/templates/_helpers.tpl"
+          cmp -s openddil-demo/templates/_helpers.tpl "$scratch/openddil-demo/templates/_helpers.tpl" \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
-          if CHART=/tmp/wtt-uplink bash scripts/tests/test_region_withheld_tally_render.sh > /tmp/wtt-red.log 2>&1; then
-            cat /tmp/wtt-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qE -- "^FAIL B configmap .*tier-uplink-config.* lacks region-withheld-tally" /tmp/wtt-red.log \
-            || { cat /tmp/wtt-red.log; echo "RED CHECK FAILED: failed, but without the uplink config line"; exit 1; }
+          if CHART="$scratch/openddil-demo" bash scripts/tests/test_region_withheld_tally_render.sh > "$scratch/red.log" 2>&1; then
+            cat "$scratch/red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qE -- "^FAIL B configmap .*tier-uplink-config.* lacks region-withheld-tally" "$scratch/red.log" \
+            || { cat "$scratch/red.log"; echo "RED CHECK FAILED: failed, but without the uplink config line"; exit 1; }
           echo "red-check green: FAIL B a tier uplink config lacks region-withheld-tally"
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with

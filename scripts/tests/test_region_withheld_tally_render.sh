@@ -19,10 +19,21 @@
 #   B. no bridge / uplink / relay topic list or config carries it (the checked
 #      kinds are printed). Control: the same sweep finds region-top-factors in
 #      a tier uplink config, so it can see a rollup topic where one rides.
+#      B looks for the topic's literal name. A rule that carried topics by
+#      prefix or by pattern (region-.* for one) would pass it; the chart has
+#      no such rule today, and one that arrives needs its own case here.
+#      B sweeps two kinds of place and no other: every Deployment env
+#      variable whose name holds TOPICS, UPLINK, BRIDGE, RELAY or MIRROR,
+#      and the data of every ConfigMap whose name holds bridge, connect,
+#      relay, uplink or mirror. A topic list in a StatefulSet's or a Job's
+#      env, or in a ConfigMap named otherwise, is not swept.
 #   C. nothing declares a writer or a reader for it: no produces-topics or
 #      consumer-groups annotation names it and no tier projector config maps
 #      it. A writer or reader is declared with the image that carries it, not
 #      before; the change that brings one replaces this case.
+#
+# The render goes from helm to the checker through a pipe. It is never
+# written to a file, on any exit path.
 #
 # Exit 0 all ok, 1 a FAIL line, 2 not run (no python with PyYAML).
 # ===========================================================================
@@ -65,14 +76,15 @@ tiers:
   - {id: edge-d, kind: edge, parent: "", hasChildren: false, label: edge-d, publicOrigin: "", directIngest: true, region: ""}
 YAML
 
-helm template t "$CHART" -f "$TMP/values.yaml" > "$TMP/out.yaml" 2> "$TMP/err" \
-  || { echo "FAIL render failed:"; head -5 "$TMP/err"; exit 1; }
-
-"$PY" - "$TMP/out.yaml" <<'PYEOF'
+# The checker is a file because its input, the render, has to be the pipe.
+cat > "$TMP/check.py" <<'PYEOF'
 import sys, re, yaml
 T = "region-withheld-tally"
 SIB = "region-top-factors"
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+docs = [d for d in yaml.safe_load_all(sys.stdin.buffer.read()) if d]
+if not docs:
+    print("FAIL the render is empty")
+    sys.exit(1)
 fail = 0
 def ok(cond, msg):
     global fail
@@ -147,6 +159,10 @@ ok(anns > 0 and not ann_hits, "C none of %d produces/consumer-groups annotations
 ok(cfgs > 0 and not cfg_hits, "C none of %d projector configs maps %s %s" % (cfgs, T, cfg_hits or ""))
 sys.exit(fail)
 PYEOF
-rc=$?
+
+helm template t "$CHART" -f "$TMP/values.yaml" 2> "$TMP/err" | "$PY" "$TMP/check.py"
+st=("${PIPESTATUS[@]}")
+[ "${st[0]}" -eq 0 ] || { echo "FAIL render failed:"; head -5 "$TMP/err"; exit 1; }
+rc=${st[1]}
 [ $rc -eq 0 ] && echo "PASS test_region_withheld_tally_render" || echo "FAILED test_region_withheld_tally_render"
 exit $rc
