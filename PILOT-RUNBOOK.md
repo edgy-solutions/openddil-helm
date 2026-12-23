@@ -1028,13 +1028,30 @@ reconnect, no reload, no gap. Keep recording until convergence.
 > operator — (c) reads the store, the freshness indicator is a separate
 > claim — and that any tier but the pilot behaves this way.
 
+### Place the recording — before you report back
+
+The recording is the arc's proof, so this step places it, names it and indexes it. Do this before section 6.
+
+1. **Stop the recording** after rung (iv) heals.
+2. **Name it** `<date>-take-<N>.<ext>`, with the date in UTC as YYYY-MM-DD and N the take number for that date, counting from 1. Next to it, write a text file with the same name and the extension `.txt`. It holds:
+   - the site, the rung and the take number;
+   - start and end times in UTC;
+   - the chart version and the bundle digest, from section P0.1 a.;
+   - the sever command used;
+   - the operator's role, not their name;
+   - every substitution declared for this run, from "Rehearsal substitutions";
+   - what the recording does not show.
+3. **Check it before it leaves this machine.** Watch it end to end. Confirm that nothing outside the pilot's maintainer view and the terminal beside it is on screen, and run the project's evidence check on the text file. If either fails, the recording stays where it is, and section 6 says so.
+4. **Put both files in the project's recordings folder.** Your session brief gives its path. It is one folder on the project's server, outside every repository, readable only by its holder. It is not a git repository: recordings are large and don't belong in any history. If you are not its holder, hand both files to the holder, who places them. Never put a recording in this repository or any public one.
+5. **Add one line to the evidence index:** the file name, the date, the take, the site, the rung, the chart version, and the check's result.
+
 ---
 
 ## 6. Report back
 
 - P2's cardinality number.
 - Whether every rung passed, and any "stop and report" branch you hit.
-- **The rung (iii) recording.**
+- **The rung (iii) recording's file name and its index line** (the files themselves are already in the recordings folder).
 - Whether the link-down flag appeared during severance (the caveat above).
 
 **Do not** roll out to other tiers yet. The pilot is deliberately one
