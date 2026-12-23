@@ -2850,10 +2850,13 @@ combination. Called from postgres-tls.yaml on every render.
 {{- if not (has $s (list "disable" "allow" "prefer" "require" "verify-ca" "verify-full")) -}}
 {{- fail (printf "%s.sslmode=%q: must be one of disable, allow, prefer, require, verify-ca, verify-full" $p $s) -}}
 {{- end -}}
-{{- if and $t.enabled (not (has $s (list "verify-full" "verify-ca"))) -}}
-{{- fail (printf "%s.tls.enabled needs %s.sslmode verify-full (or verify-ca); anything weaker does not check the server (got %q)" $p $p $s) -}}
+{{- if eq $s "verify-ca" -}}
+{{- fail (printf "%s.sslmode=verify-ca is not taken: it checks the CA chain but not the server's host name. Use verify-full with %s.tls.enabled=true" $p $p) -}}
 {{- end -}}
-{{- if and (not $t.enabled) (has $s (list "verify-full" "verify-ca")) -}}
+{{- if and $t.enabled (ne $s "verify-full") -}}
+{{- fail (printf "%s.tls.enabled needs %s.sslmode verify-full; anything weaker does not check the server's certificate and name (got %q)" $p $p $s) -}}
+{{- end -}}
+{{- if and (not $t.enabled) (eq $s "verify-full") -}}
 {{- fail (printf "%s.sslmode=%s needs %s.tls.enabled=true: without it no CA is mounted for the client to verify against" $p $s $p) -}}
 {{- end -}}
 {{- if and (not $t.enabled) (eq $s "require") -}}

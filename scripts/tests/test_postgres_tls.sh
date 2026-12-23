@@ -18,10 +18,12 @@
 #   C. Electric in B: sslmode=$(PGSSLMODE_ELECTRIC), require, CA file mounted.
 #   D. ca.configMap instead of ca.secret: a configMap volume.
 #   E. require false: no hba ConfigMap, no hba_file arg, ssl args present.
-#   F. guards 1-7 each fail the render naming their values path.
+#   F. guards 1-8 each fail the render naming their values path. F8: verify-ca
+#      is refused, with TLS on and with TLS off; TLS on takes verify-full only.
 #   G. HQ enabled, tiers off: tier consumers as default, HQ consumers enabled.
+#   H. tiers enabled, HQ off: HQ consumers as default, tier consumers enabled.
 #
-# Cases A, B and G also cover the three containers that run pg_isready or psql
+# Cases A, B, G and H also cover the three containers that run pg_isready or psql
 # without the full PG env: the helm test pod (container psql), the HQ
 # schema-init wait-postgres and each tier schema-init wait-postgres. Found by
 # kind, name and container name. Default: no PGSSLMODE, PGSSLROOTCERT or pg-ca-*
@@ -218,6 +220,8 @@ for P in postgresHq tierNode.postgres; do
   failcase "F6 $P no CA source"       "$P.tls.ca"                 "${ON[@]}" --set $P.tls.ca.secret=
   failcase "F6 $P both CA sources"    "$P.tls.ca"                 "${ON[@]}" --set $P.tls.ca.configMap=cm
   failcase "F7 $P bad min version"    "$P.tls.minProtocolVersion" --set $P.tls.minProtocolVersion=TLSv1.1
+  failcase "F8 $P verify-ca, TLS on"  "$P.sslmode=verify-ca is not taken" "${ON[@]}" --set $P.sslmode=verify-ca
+  failcase "F8 $P verify-ca, TLS off" "$P.sslmode=verify-ca is not taken" --set $P.sslmode=verify-ca
 done
 
 # G
@@ -227,5 +231,14 @@ tier plain"
 got="$(render clients "$TMP/g2.err" "${HQ_ON[@]}")" || { echo "FAIL G: clients render failed"; cat "$TMP/g2.err"; exit 1; }
 check "G test pod and HQ wait-postgres verified, tier wait-postgres as default" "$(printf '%s\n' "$got" | awk '{print $1, $2}' | sort -u)" "hq tls
 tier none"
+
+# H
+got="$(render consumers:all "$TMP/h.err" "${TIER_ON[@]}")" || { echo "FAIL H: render failed"; cat "$TMP/h.err"; exit 1; }
+check "H tiers enabled, HQ off: tier consumers tls, HQ consumers plain" "$(printf '%s\n' "$got" | awk '{print $1, $2}' | sort -u)" "hq plain
+tier tls"
+got="$(render clients "$TMP/h2.err" "${TIER_ON[@]}")" || { echo "FAIL H: clients render failed"; cat "$TMP/h2.err"; exit 1; }
+check "H tier wait-postgres verified, test pod and HQ wait-postgres as default" "$(printf '%s\n' "$got" | awk '{print $1, $2}' | sort -u)" "hq none
+tier tls"
+check "H no HQ hba ConfigMap, the tier one present" "$(render hba "$TMP/h3.err" "${TIER_ON[@]}")" "['t-tier-pg-hba']"
 
 exit "$FAIL"
