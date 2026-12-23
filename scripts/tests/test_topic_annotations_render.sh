@@ -125,7 +125,7 @@ SHAPES = [
     ("tier-node", ["--set", "tierNode.enabled=true"]),
     ("fixture", ["-f", FIXTURE]),
     ("link-control", ["-f", FIXTURE, "--set", "linkControl.enabled=true"]),
-    ("egress-config", ["-f", FIXTURE, "-f", extra]),
+    ("egress-config", ["-f", FIXTURE, "-f", extra, "--set", "egress.tak.enabled=true"]),
 ]
 FIXTURE_SHAPE = "fixture"
 
