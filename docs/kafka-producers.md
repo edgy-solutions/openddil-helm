@@ -43,7 +43,7 @@ All paths below are relative to the repository root that contains the sibling re
 | # | repo:path:line | library | idempotence | deployed by the chart? | fails fast? | liveness probe? | verdict |
 |---|---|---|---|---|---|---|---|
 | 1 | openddil-sensor-ingest:dis_ingestor.py:367 | confluent-kafka | explicit `"enable.idempotence": True` (L357) | Yes: edge.yaml:66 Deployment `sensor-ingest-<edge>`; image `sensor-ingest`, `command: ["python","dis_ingestor.py"]` | Yes: `error_cb` (L358) and delivery cb (L394) call `_die_if_fatal` → `_exit_process(70)` (L341) | Yes: edge.yaml:179, httpGet `/healthz/live` (stall rule, `stall.note_output()` at L407) | FAILS FAST |
-| 2 | openddil-sensor-ingest:asterix_ingestor.py:153 | confluent-kafka | explicit `"enable.idempotence": True` (L148) | No: same image, but the chart's command is `dis_ingestor.py` and nothing in the chart references `asterix_ingestor` | No: no `error_cb`; `_on_delivery` (L167) only counts and logs | n/a | WHY NOT: not deployed by the chart (alternate entrypoint, not run by any template). Would be a GAP if deployed. |
+| 2 | openddil-sensor-ingest:asterix_ingestor.py:153 | confluent-kafka | explicit `"enable.idempotence": True` (L148) | No: same image; the chart runs it per edge only when `asterixIngest.enabled` is true (off by default) | No: no `error_cb`; `_on_delivery` (L167) only counts and logs | n/a | WHY NOT: off by default (`asterixIngest.enabled`). A GAP wherever it is enabled: the gaps in this row still stand. |
 | 3 | openddil-sensor-ingest:dds_ingestor.py:44 | confluent-kafka | defaulted (false); conf sets `retries`, `message.timeout.ms`, no idempotence key | No: no template references `dds_ingestor` | No: `delivery_report` logs only | n/a | WHY NOT: not deployed by the chart (alternate entrypoint). Non-idempotent. |
 | 4 | openddil-cm-service:src/main.py:97 | confluent-kafka | explicit `"enable.idempotence": True` (L94) | Yes: hub.yaml:376 Deployment `cm-service`; tier-node.yaml:1504 Deployment `tier-cm-<tier>`; image `cm-service` | Yes: `error_cb` (L95) and `_on_delivery` call `producer_health.die_if_fatal` → exit 70 (`producer_health.py:84`) | Yes: hub.yaml:417 and tier-node.yaml:1548, httpGet `/healthz/live` | FAILS FAST |
 | 5 | openddil-cm-service:cli/submit_cm_event.py:116 | confluent-kafka | defaulted (false); conf is `{"bootstrap.servers","acks":"all"}` | No: CLI, not in any template | Yes (one-shot): `flush(timeout=10)`, process ends after one produce | n/a | WHY NOT: one-shot CLI: a failed produce fails the process (there is no long-running loop). Note the code does not check the delivery result, so a timed-out flush still exits 0. |
@@ -101,7 +101,8 @@ None.
   the client being non-idempotent and on the state being re-published. If either producer is ever made idempotent,
   it needs a fatal-error exit.
 - **Row 2 (`asterix_ingestor.py`)** has an idempotent producer with no `error_cb` and a log-only delivery callback.
-  It is a GAP the day any template runs it.
+  The chart can now deploy it per edge when `asterixIngest.enabled` is true (off by default); the gaps above still
+  stand (no `error_cb`, log-only delivery callback), so it is a GAP wherever it is enabled.
 
 ## How this table was built
 

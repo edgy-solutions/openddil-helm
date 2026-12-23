@@ -460,7 +460,11 @@ spec:
                 fi
                 sleep 2
               done
-              {{- include "openddil.topicInitCreateLoop" (dict "broker" $brokerAddr "extra" (include "openddil.regionFanInSpecs" (dict "brokerId" $edge.id "root" $) | fromJsonArray)) | nindent 14 }}
+              {{- $edgeExtraTopics := include "openddil.regionFanInSpecs" (dict "brokerId" $edge.id "root" $) | fromJsonArray }}
+              {{- if $.Values.asterixIngest.enabled }}
+              {{- $edgeExtraTopics = append $edgeExtraTopics "ingress-asterix-raw|-p 8 -r 1 -c retention.ms=86400000 -c compression.type=zstd" }}
+              {{- end }}
+              {{- include "openddil.topicInitCreateLoop" (dict "broker" $brokerAddr "extra" $edgeExtraTopics) | nindent 14 }}
 ---
 {{- end }}
 {{- end }}
