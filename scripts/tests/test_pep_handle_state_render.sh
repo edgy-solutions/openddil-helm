@@ -29,7 +29,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0; N=0; FAILED=""
 
 cat > "$TMP/tiers.yaml" <<'YEOF'
@@ -41,21 +42,11 @@ tiers:
   - {id: edge-a2, kind: edge, parent: region-a, hasChildren: false, label: edge-a2, publicOrigin: "http://edge-a2.test", directIngest: true, region: region-a}
 YEOF
 
-# Secret-stripping filter: stdin -> stdout, drops whole documents whose
-# top-level kind is Secret.
-cat > "$TMP/strip.py" <<'PYEOF'
-import re, sys
-text = sys.stdin.read()
-docs = re.split(r"(?m)^---[ \t]*$", text)
-keep = [d for d in docs if not re.search(r"(?m)^kind:[ \t]*Secret[ \t]*$", d)]
-sys.stdout.write("---".join(keep))
-PYEOF
-
 # $1 = out file (filtered), rest = extra --set flags. Nothing but the
 # filter writes the render.
 render() {
   local out="$1"; shift
-  helm template t "$CHART" -f "$TMP/tiers.yaml" "$@" 2> "$out.err" | "$PY" "$TMP/strip.py" > "$out"
+  helm template t "$CHART" -f "$TMP/tiers.yaml" "$@" 2> "$out.err" | drop_secrets > "$out"
   if [ "${PIPESTATUS[0]}" != 0 ]; then echo "render failed:"; cat "$out.err"; exit 1; fi
 }
 

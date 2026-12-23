@@ -39,7 +39,8 @@ for c in python3 python "py -3"; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with yaml"; exit 2; }
 
-TMP="${KEEP_TMP:-$(mktemp -d)}"; [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 fail() { echo "FAIL $*"; FAIL=1; }
 pass() { echo "PASS $*"; }
@@ -106,7 +107,7 @@ PYEOF
 
 render() { # label, then helm args
   local label="$1"; shift
-  helm template t "$CHART" --set tierNode.enabled=true "$@" 2>"$TMP/h.err" | $PY "$TMP/filter.py" > "$TMP/$label.jsonl" \
+  helm template t "$CHART" --set tierNode.enabled=true "$@" 2>"$TMP/h.err" | drop_secrets | $PY "$TMP/filter.py" > "$TMP/$label.jsonl" \
     || { fail "$label: render/filter: $(tail -1 "$TMP/h.err")"; return 1; }
   [ -s "$TMP/$label.jsonl" ] || { fail "$label: no relay Deployments rendered: $(tail -1 "$TMP/h.err")"; return 1; }
 }

@@ -38,7 +38,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 DA="sha256:$(printf 'a%.0s' $(seq 64))"
@@ -108,7 +109,7 @@ PYEOF
 # helm's exit status in $TMP/<name>.rc, stderr in $TMP/<name>.err.
 render() {
   local name="$1" vf="$2"; shift 2
-  helm template t "$CHART" -f "$vf" "$@" 2> "$TMP/$name.err" | "$PY" "$FILTER" > "$TMP/$name.json" 2>> "$TMP/$name.err"
+  helm template t "$CHART" -f "$vf" "$@" 2> "$TMP/$name.err" | drop_secrets | "$PY" "$FILTER" > "$TMP/$name.json" 2>> "$TMP/$name.err"
   echo "${PIPESTATUS[0]}" > "$TMP/$name.rc"
 }
 rc() { cat "$TMP/$1.rc"; }

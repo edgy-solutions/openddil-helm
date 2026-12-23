@@ -43,7 +43,8 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
 
 DA="sha256:$(printf 'a%.0s' $(seq 64))"
@@ -122,7 +123,7 @@ PYEOF
 
 render() {  # <name> <values-file>: $TMP/<name>.json, .rc, .err
   local name="$1" vf="$2"; shift 2
-  helm template t "$CHART" -f "$vf" "$@" 2> "$TMP/$name.err" | "$PY" "$FILTER" > "$TMP/$name.json" 2>> "$TMP/$name.err"
+  helm template t "$CHART" -f "$vf" "$@" 2> "$TMP/$name.err" | drop_secrets | "$PY" "$FILTER" > "$TMP/$name.json" 2>> "$TMP/$name.err"
   echo "${PIPESTATUS[0]}" > "$TMP/$name.rc"
 }
 rc() { cat "$TMP/$1.rc"; }
@@ -192,7 +193,7 @@ policy() {
   local out; out="$("$PY" "$PCHECK" "$@" | tr -d '\r')"; echo "$out"
   case "$out" in FAIL*) FAIL=1;; esac
 }
-failed() {  # <case> <name> <needle>: the render must fail and name <needle>
+failed() {  # args: case, name, needle. The render must fail and name the needle
   if [ "$(rc "$2")" = 0 ]; then echo "FAIL $1: the render succeeded"; FAIL=1
   elif grep -qF -- "$3" "$TMP/$2.err"; then echo "PASS $1 (names $3)"
   else echo "FAIL $1: failed without naming $3:"; tail -3 "$TMP/$2.err"; FAIL=1; fi

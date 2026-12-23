@@ -19,6 +19,10 @@ on:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
       - "scripts/tests/test_render_guard_temp_folder.sh"
+      - "scripts/lib/render-secrets.sh"
+      - "scripts/tests/render_writes.py"
+      - "scripts/tests/test_render_tests_filter_secrets.sh"
+      - "scripts/tests/*.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
@@ -51,6 +55,10 @@ on:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
       - "scripts/tests/test_render_guard_temp_folder.sh"
+      - "scripts/lib/render-secrets.sh"
+      - "scripts/tests/render_writes.py"
+      - "scripts/tests/test_render_tests_filter_secrets.sh"
+      - "scripts/tests/*.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
@@ -183,6 +191,12 @@ jobs:
       # check the filter against every Secret the chart can emit: it needs helm and PyYAML, set up above.
       - name: Render guard temp folder test
         run: bash scripts/tests/test_render_guard_temp_folder.sh
+
+      # The chart render tests write a render only through the guard's own Secret filter, loaded by
+      # scripts/lib/render-secrets.sh. This reads every test's text for a render written without it, and
+      # runs the loader on stand-in renders. It renders no chart.
+      - name: Render tests filter Secrets
+        run: bash scripts/tests/test_render_tests_filter_secrets.sh
 
       # Four plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
       # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and

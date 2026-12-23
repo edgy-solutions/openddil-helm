@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# The chart render tests write a render only through the render guard's own Secret filter.
+#
+#   ./scripts/tests/test_render_tests_filter_secrets.sh
+#
+# WHAT THIS RUNS. Not the render tests, and not the guard. It reads the tests' text, and it runs the
+# loader scripts/lib/render-secrets.sh in small scratch scripts with stand-in renders. No chart is
+# rendered and no helm is needed.
+#
+# WHAT IT CHECKS
+#   S1  every script in scripts/tests that writes a render to a file sources scripts/lib/render-secrets.sh,
+#       writes none of them raw (without drop_secrets or write_render), and sets no EXIT trap after
+#       the source line. A script with no render write is listed as an exception, with its count.
+#   S2  the loader works: a filtered write runs clean and prints the dropped count; a raw write of a
+#       Secret fails the run, naming the file; the script's own exit code is kept; write_render
+#       returns the render command's exit code
+#   S3  the loader takes the guard's filter and no other: a guard whose filter keeps everything fails
+#       S2's filtered write, and a guard without its begin marker makes sourcing fail
+#   S4  the loader refuses to be run
+#   S5  the sweep catches a raw write, an EXIT trap after the source line, a missing source line,
+#       and a script the reader ends inside a heredoc, on copies of a converted test
+#
+# SWEEP_DIR=<folder> sweeps another folder of tests (a plant uses it).
+# Exit 0 = every case ok. Exit 1 = a case failed.
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+SWEEP_DIR="${SWEEP_DIR:-$here}"
+LOADER="$here/../lib/render-secrets.sh"
+GUARD="$here/../check-chart-render.sh"
+PY=$(command -v python3 || command -v python || echo py)
+SCAN="$here/render_writes.py"
+SK=Secret
+fail=0
+ok()  { echo "  ok   $1"; }
+bad() { echo "  FAIL $1"; fail=1; }
+
+WORK="$(mktemp -d)" || { echo "  FAIL cannot make a work folder"; exit 1; }
+trap 'rm -rf "$WORK"' EXIT
+
+# sweep <file>: one line, `exception N` for a script with no render write, else `ok N` or
+# `bad N: why`, N being the number of render writes the reader found. A script the reader did not
+# read to its end, or that ends with a heredoc open, is bad whatever it found: a misread heredoc
+# opener hides every line after it, writes included.
+sweep() {
+  local f="$1" writes raw gones rms traps src lines hd t late="" want
+  read -r writes raw gones rms traps src lines hd < <("$PY" -I "$SCAN" "$f" "" "" --learn)
+  if [ -z "${writes:-}" ]; then echo "bad 0: the reader printed nothing"; return; fi
+  want=$(wc -l < "$f" | tr -d ' ')
+  if [ "${lines:-}" != "$want" ] || [ "${hd:-}" != 0 ]; then
+    echo "bad $writes: the reader read ${lines:-?} of $want line(s), heredoc open at the end: ${hd:-?};"; return
+  fi
+  if [ "$writes" -eq 0 ]; then echo "exception 0"; return; fi
+  local why=""
+  [ "$raw" = - ] || why="$why raw write at line $raw;"
+  [ "$src" != - ] || why="$why no line sources lib/render-secrets.sh;"
+  if [ "$traps" != - ] && [ "$src" != - ]; then
+    for t in ${traps//,/ }; do [ "$t" -gt "$src" ] && late="$late $t"; done
+    [ -z "$late" ] || why="$why EXIT trap after the source line at line$late;"
+  elif [ "$traps" != - ]; then
+    why="$why EXIT trap at line $traps;"
+  fi
+  if [ -n "$why" ]; then echo "bad $writes:$why"; else echo "ok $writes"; fi
+}
+
+# S1: the sweep.
+scanned=0; with=0; total=0; exc=0; s1_bad=""; s1_exc=""
+for f in "$SWEEP_DIR"/*.sh; do
+  n=$(basename "$f")
+  { [ "$n" = test_render_guard_temp_folder.sh ] || [ "$n" = test_render_tests_filter_secrets.sh ]; } && continue
+  scanned=$((scanned + 1))
+  v=$(sweep "$f")
+  case "$v" in
+    exception*) exc=$((exc + 1)); s1_exc="$s1_exc $n" ;;
+    ok*)  with=$((with + 1)); total=$((total + ${v#ok })) ;;
+    bad*) with=$((with + 1)); s1_bad="$s1_bad
+    $n: ${v#bad }" ;;
+  esac
+done
+if [ "$scanned" -gt 0 ] && [ "$with" -gt 0 ] && [ "$total" -gt 0 ] && [ -z "$s1_bad" ]; then
+  ok "S1 $scanned script(s) scanned, $with with render writes ($total write(s), none raw, each sources the loader, no EXIT trap after it), $exc exception(s) with no render write"
+  echo "       exceptions ($exc):$s1_exc" | fold -s -w 110 | sed '2,$s/^/         /'
+else
+  bad "S1 $scanned scanned, $with with render writes, $total write(s) (zero scanned, zero scripts with writes or zero writes also fails: the sweep would prove nothing):$s1_bad"
+fi
+
+# S2: the loader works. Each scratch script sources the loader with RENDER_GUARD set, then runs a body.
+# Fake Secret text is built from $SK, so no file here holds a Secret kind line.
+mkdir -p "$WORK/s2"
+cat > "$WORK/s2/stand.sh" <<'EOF'
+stand_secret() { printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: a' '---' 'apiVersion: v1'; printf 'kind: %s\n' "$SK"; printf '%s\n' 'metadata:' '  name: s'; }
+stand_fail() { printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: a'; return 5; }
+EOF
+# s2_run <guard> <body>: runs a scratch script that sources the loader and then the body; sets
+# s2_rc, s2_out and s2_err. The scratch folder is this test's own, removed by its trap.
+s2_run() {
+  { printf '%s\n' '. "$STAND"' '. "$LOADER" || exit 1'
+    printf '%s\n' "$2"; } > "$WORK/s2/run.sh"
+  s2_out=$(STAND="$WORK/s2/stand.sh" LOADER="$LOADER" RENDER_GUARD="$1" SK="$SK" \
+           bash "$WORK/s2/run.sh" 2> "$WORK/s2/err"); s2_rc=$?
+  s2_err=$(cat "$WORK/s2/err")
+}
+BODY_A='write_render "$RUN_TMP/r.yaml" stand_secret'
+BODY_B='{ printf "kind: %s\n" "$SK"; printf "metadata:\n  name: s\n"; } > "$RUN_TMP/raw.yaml"'
+BODY_C='write_render "$RUN_TMP/r.yaml" stand_secret; exit 3'
+BODY_D='write_render "$RUN_TMP/x.yaml" stand_fail; echo "rc=$?"'
+WANT_A='drop_secrets: 1 Secret document(s) dropped from 1 written render(s)'
+
+s2_bad=""
+s2_run "$GUARD" "$BODY_A"
+{ [ "$s2_rc" = 0 ] && [ "$s2_out" = "$WANT_A" ]; } || s2_bad="$s2_bad (a) rc=$s2_rc out='$s2_out', want rc 0 and '$WANT_A';"
+s2_run "$GUARD" "$BODY_B"
+{ [ "$s2_rc" = 1 ] && printf '%s' "$s2_err" | grep -q 'raw.yaml'; } || s2_bad="$s2_bad (b) rc=$s2_rc, stderr names raw.yaml: $(printf '%s' "$s2_err" | grep -c 'raw.yaml');"
+s2_run "$GUARD" "$BODY_C"
+[ "$s2_rc" = 3 ] || s2_bad="$s2_bad (c) rc=$s2_rc, want 3;"
+s2_run "$GUARD" "$BODY_D"
+printf '%s\n' "$s2_out" | grep -qx 'rc=5' || s2_bad="$s2_bad (d) write_render did not return 5: '$(printf '%s' "$s2_out" | head -c 80)';"
+if [ -z "$s2_bad" ]; then
+  ok "S2 write_render drops the Secret and counts it (a), a raw write fails the run naming the file (b), the script's exit code 3 is kept (c), write_render returns the render's exit code 5 (d)"
+else bad "S2$s2_bad"; fi
+
+# S3: the loader takes the guard's own filter. A guard whose filter keeps every document must fail S2(a).
+sed 's/^drop_secrets() .*$/drop_secrets() { cat; }/' "$GUARD" > "$WORK/guard-keep-all.sh"
+sed "/^# --- the run's temp folder: begin ---\$/d" "$GUARD" > "$WORK/guard-no-begin.sh"
+s3_bad=""
+cmp -s "$GUARD" "$WORK/guard-keep-all.sh" && s3_bad="$s3_bad the filter line was not found, nothing was planted;"
+cmp -s "$GUARD" "$WORK/guard-no-begin.sh" && s3_bad="$s3_bad the begin marker was not found, nothing was planted;"
+s2_run "$WORK/guard-keep-all.sh" "$BODY_A"
+[ "$s2_rc" = 1 ] || s3_bad="$s3_bad a guard that keeps every document gave rc=$s2_rc, want 1;"
+s2_run "$WORK/guard-no-begin.sh" "$BODY_A"
+{ [ "$s2_rc" = 1 ] && printf '%s' "$s2_err" | grep -q 'no temp-folder header'; } || s3_bad="$s3_bad no begin marker: rc=$s2_rc, stderr 'no temp-folder header' found: $(printf '%s' "$s2_err" | grep -c 'no temp-folder header');"
+if [ -z "$s3_bad" ]; then
+  ok "S3 with the guard's filter replaced by cat the filtered write fails the run (rc 1); with no begin marker sourcing fails naming 'no temp-folder header'"
+else bad "S3$s3_bad"; fi
+
+# S4: the loader refuses to run.
+bash "$LOADER" > /dev/null 2>&1; rc=$?
+if [ "$rc" = 2 ]; then ok "S4 running the loader as a script exits 2"
+else bad "S4 running the loader as a script exited $rc, want 2"; fi
+
+# S5: the sweep catches what it should, on copies of one converted test.
+mkdir -p "$WORK/s5"
+SRC_T="$here/test_entity_assignment.sh"
+s5_bad=""
+cp "$SRC_T" "$WORK/s5/clean.sh"
+[ "$(sweep "$WORK/s5/clean.sh")" = "ok 9" ] || s5_bad="$s5_bad the unplanted copy reads '$(sweep "$WORK/s5/clean.sh")', want 'ok 9';"
+# (1) one write without drop_secrets
+sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// > "$M\/fallback-only-render.yaml"/' "$SRC_T" > "$WORK/s5/raw.sh"
+cmp -s "$SRC_T" "$WORK/s5/raw.sh" && s5_bad="$s5_bad raw plant: target not found;"
+v=$(sweep "$WORK/s5/raw.sh"); case "$v" in "bad 9: raw write at line 164;") ;; *) s5_bad="$s5_bad raw plant read '$v', want one raw write at line 164;" ;; esac
+# (2) an EXIT trap after the source line
+sed '/render-secrets\.sh/a trap '"'"'rm -rf "$M"'"'"' EXIT' "$SRC_T" > "$WORK/s5/trap.sh"
+cmp -s "$SRC_T" "$WORK/s5/trap.sh" && s5_bad="$s5_bad trap plant: target not found;"
+v=$(sweep "$WORK/s5/trap.sh"); case "$v" in "bad 9: EXIT trap after the source line"*) ;; *) s5_bad="$s5_bad trap plant read '$v', want an EXIT trap flagged;" ;; esac
+# (3) the source line removed
+sed '/render-secrets\.sh/d' "$SRC_T" > "$WORK/s5/nosrc.sh"
+cmp -s "$SRC_T" "$WORK/s5/nosrc.sh" && s5_bad="$s5_bad source plant: target not found;"
+v=$(sweep "$WORK/s5/nosrc.sh"); case "$v" in "bad 9: no line sources"*) ;; *) s5_bad="$s5_bad source plant read '$v', want the missing source flagged;" ;; esac
+# (4) a heredoc that never closes: the reader stops seeing writes, so the sweep must refuse the file
+{ cat "$SRC_T"; printf '%s\n' "cat <<'NEVER_CLOSED'"; } > "$WORK/s5/open.sh"
+s5_n=$(wc -l < "$WORK/s5/open.sh" | tr -d ' ')
+v=$(sweep "$WORK/s5/open.sh"); case "$v" in "bad 9: the reader read $s5_n of $s5_n line(s), heredoc open at the end: 1;") ;; *) s5_bad="$s5_bad heredoc plant read '$v', want the open heredoc flagged;" ;; esac
+if [ -z "$s5_bad" ]; then
+  ok "S5 the sweep reads the copy clean, then flags one raw write, an EXIT trap after the source line, a missing source line, and a heredoc left open"
+else bad "S5$s5_bad"; fi
+
+echo
+[ "$fail" -eq 0 ] && echo "render tests filter secrets: clean" || echo "render tests filter secrets: FAILED"
+exit "$fail"

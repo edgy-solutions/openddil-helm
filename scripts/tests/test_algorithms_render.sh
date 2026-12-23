@@ -4,8 +4,8 @@
 # (values.yaml), its faust-edge wiring, and its ten render refusals.
 #
 # Render values: --set tierNode.enabled=true (the chart's default edges then
-# yield faust-edge apps). Renders go to a mktemp dir and are filtered in the
-# pipe so no Secret document is ever written to disk.
+# yield faust-edge apps). Renders go to the run's temp folder and go through the
+# render guard's Secret filter, so no Secret document is ever written to disk.
 #
 # Cases:
 #   A. defaults  -> every faust-edge Deployment carries ALGORITHMS_DIR,
@@ -35,24 +35,14 @@ for c in python python3 py; do
 done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$HERE/../lib/render-secrets.sh" || exit 1
+TMP="$RUN_TMP"
 FAIL=0
-
-# Drops every document whose top-level kind is Secret, so nothing sensitive is saved.
-nosecret() {
-  "$PY" -c '
-import re, sys
-text = sys.stdin.read()
-keep = [d for d in re.split(r"(?m)^---[ \t]*$", text)
-        if not re.search(r"(?m)^kind:[ \t]*[\"\x27]?Secret[\"\x27]?[ \t]*$", d)]
-sys.stdout.write("---".join(keep))
-'
-}
 
 CHART_USE="$CHART"
 render() {  # $1 = out file, rest = extra helm flags
   local out="$1"; shift
-  helm template t "$CHART_USE" --set tierNode.enabled=true "$@" 2> "$out.err" | nosecret > "$out"
+  helm template t "$CHART_USE" --set tierNode.enabled=true "$@" 2> "$out.err" | drop_secrets > "$out"
   return "${PIPESTATUS[0]}"
 }
 
