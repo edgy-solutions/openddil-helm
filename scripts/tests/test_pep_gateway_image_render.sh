@@ -10,11 +10,14 @@
 #
 # Cases (per shape where noted):
 #   G0  nothing rolls: the off render equals BASE_CHART's, as raw text
-#       (NOT RUN without BASE_CHART)
+#       (NOT RUN without BASE_CHART). The realm shape is compared parsed,
+#       without the values of one credential every render generates anew.
 #   G1  every container named pep runs the gateway image, and their count is
 #       the one typed for the shape (a count of 0 fails)
 #   G2  nothing else moves: with the pep images put back, the on and off
-#       renders are equal; the realm init steps still use the stock image
+#       renders are equal; the containers typed for the shape (the two realm
+#       init steps, the exercise control adapter) are rendered and still use
+#       the stock image
 #   G3  every pep container keeps its command, its /app mount and its bundle
 #       init container
 #   G4  a tag instead of a digest; with both, the digest wins
@@ -47,16 +50,24 @@ GW="ghcr.io/edgy-solutions/openddil/gateway"
 ON_ARGS=(--set releasability.pep.gatewayImage.enabled=true --set "releasability.pep.gatewayImage.digest=$DIGEST")
 
 # shape name -> helm args, and the number of pep containers it renders. The
-# exercise shape also renders the exercise control adapter, which must stay on
-# the stock image (G2 sees it move if the helper reaches it).
+# exercise shape also renders the exercise control adapter, and the realm shape
+# the two realm init steps (the users merge at the hub, the import at a tier
+# with an identity replica); all three must stay on the stock image (G2 sees
+# one move if the helper reaches it). The args are split on spaces, with
+# globbing off, so no value holds a space.
+REALM_EDGES='[{"id":"edge-01","region":"region-east","udpPort":62040,"publicOrigin":"http://edge-01.example.test","identity":{"replica":true}}]'
+REALM_USERS='"[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"username\":\"extra-user\"}]"'
 declare -A SHAPE_ARGS=(
   [hub]="--set releasability.enabled=true"
   [tiers]="--set releasability.enabled=true --set tierNode.enabled=true"
   [fixture]="-f $FIXTURE"
   [exercise]="--set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=http://adapter.invalid:8080"
+  [realm]="--set releasability.enabled=true --set tierNode.enabled=true --set releasability.keycloak.enabled=true --set releasability.oidc.enabled=true --set-json edges=$REALM_EDGES --set-json releasability.deploymentLayer.realmUsersJson=$REALM_USERS"
   [defaults]=""
 )
-declare -A SHAPE_PEPS=([hub]=1 [tiers]=6 [fixture]=2 [exercise]=1 [defaults]=0)
+declare -A SHAPE_PEPS=([hub]=1 [tiers]=6 [fixture]=2 [exercise]=1 [realm]=4 [defaults]=0)
+# shape name -> containers that must be rendered on the stock image with the switch on
+declare -A SHAPE_STOCK=([hub]="" [tiers]="" [fixture]="" [exercise]="exercise-control" [realm]="merge-realm-users,import-realm")
 
 FAIL=0
 pass() { echo "PASS $1"; }
@@ -70,6 +81,13 @@ READER='
 import sys, json, yaml
 mode = sys.argv[1]
 docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+
+# The admin credential of a tier identity replica is generated anew by every
+# render, so two renders of the same chart never agree on it. Its values are
+# left out of every comparison; the object itself is still compared.
+for d in docs:
+    if d.get("kind") == "Secret" and "-tier-keycloak-admin-" in d["metadata"]["name"]:
+        d["data"] = sorted(d.get("data") or {})
 
 def pods(d):
     spec = (((d.get("spec") or {}).get("template") or {}).get("spec")) or {}
@@ -120,9 +138,9 @@ elif mode == "dump":
 
 images() { "$PY" -c "$READER" images; }
 
-for shape in hub tiers fixture exercise defaults; do
+for shape in hub tiers fixture exercise realm defaults; do
   # shellcheck disable=SC2206
-  args=(${SHAPE_ARGS[$shape]})
+  set -f; args=(${SHAPE_ARGS[$shape]}); set +f
   OFF="$(render "$CHART" "${args[@]}")"
   ON="$(render "$CHART" "${args[@]}" "${ON_ARGS[@]}")"
   [ -n "$OFF" ] || { fail "render $shape: off render is empty"; continue; }
@@ -130,7 +148,12 @@ for shape in hub tiers fixture exercise defaults; do
   # G0
   if [ -n "$BASE_CHART" ]; then
     BASE="$(render "$BASE_CHART" "${args[@]}")"
-    if [ "$OFF" = "$BASE" ]; then pass "G0 $shape: off render equals BASE_CHART's"; else fail "G0 $shape: off render differs from BASE_CHART's"; fi
+    if [ "$shape" = realm ]; then
+      # parsed, with the generated credential's values left out (see the reader)
+      if [ -n "$BASE" ] && [ "$(printf '%s' "$OFF" | "$PY" -c "$READER" dump)" = "$(printf '%s' "$BASE" | "$PY" -c "$READER" dump)" ]; then
+        pass "G0 $shape: off render equals BASE_CHART's (parsed; the generated admin credential's values not compared)"
+      else fail "G0 $shape: off render differs from BASE_CHART's"; fi
+    elif [ "$OFF" = "$BASE" ]; then pass "G0 $shape: off render equals BASE_CHART's"; else fail "G0 $shape: off render differs from BASE_CHART's"; fi
   else
     echo "NOT RUN G0 $shape: set BASE_CHART to compare with another chart"
   fi
@@ -160,8 +183,10 @@ print("ok" if n > 0 and len(imgs) == n and all(i == img for i in imgs) else "bad
 import sys, json
 r = json.load(sys.stdin)
 shape = sys.argv[1]
-print("ok" if r["equal"] and (shape != "tiers" or r["stock"]) else "bad equal=%s stock=%s" % (r["equal"], r["stock"]))
-' "$shape")"
+need = [n for n in sys.argv[2].split(",") if n]
+missing = [n for n in need if n not in r["stock"]]
+print("ok" if r["equal"] and (shape != "tiers" or r["stock"]) and not missing else "bad equal=%s stock=%s not on the stock image=%s" % (r["equal"], r["stock"], missing))
+' "$shape" "${SHAPE_STOCK[$shape]}")"
   if [ "$g2ok" = ok ]; then pass "G2 $shape: nothing but the pep images moves ($(printf '%s' "$g2" | "$PY" -c 'import sys,json; print(",".join(json.load(sys.stdin)["stock"]) or "no stock-image container")'))"
   else fail "G2 $shape: $g2ok"; fi
 
