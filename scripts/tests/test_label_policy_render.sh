@@ -28,6 +28,9 @@
 #   J. labelPolicy.policySet set to null: renders, and matches the off render.
 #   K. a tier turns the set on while the top-level policySet is null: renders
 #      as "no set" (the same as a tier policySet: true with an empty index).
+#   N. the bare words: yes and on in a values document are true and off is
+#      false, read so before the chart sees them; by --set they are strings
+#      and are refused; 0 is refused either way.
 # ===========================================================================
 set -u
 
@@ -323,6 +326,52 @@ refuse "empty string, top level" 'labelPolicy: {declarationDims: ""}' 'labelPoli
 refuse "a number, tier switch" 'labelPolicy: {tiers: {hq: {projectorAppend: 1}}}' 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the'
 refuse "string false, inventory switch" 'labelPolicy: {projectorInventoryFromRecord: "false"}' 'labelPolicy.projectorInventoryFromRecord must be true or false, got the string "false"'
 refuse "string false, inventory switch at a tier" 'labelPolicy: {tiers: {hq: {projectorInventoryFromRecord: "false"}}}' 'labelPolicy.tiers.hq.projectorInventoryFromRecord must be true or false, got the string "false"'
+
+# --- N: the bare words yes and on, and the number 0 ---
+# A values document reads a bare yes or on as true, and a bare no or off as
+# false, before the chart sees it; the same word given by --set arrives as a
+# string and is refused. 0 is a number either way and is refused.
+same_as() { # $1 label, $2 values doc, $3 the same doc with true or false typed
+  local a b
+  a="$(render "$2" "${BASE[@]}" | sha256sum)"; b="$(render "$3" "${BASE[@]}" | sha256sum)"
+  if [ -n "$(render "$3" "${BASE[@]}" | head -c 1)" ] && [ "$a" = "$b" ]; then
+    echo "PASS N $1"
+  else
+    echo "FAIL N $1: the two renders differ, or the typed one is empty"; FAIL=1
+  fi
+}
+same_as "a bare yes in a values document is true" "$SET_ON
+  keyFilter: yes" "$SET_ON
+  keyFilter: true"
+same_as "a bare on in a values document is true" "$SET_ON
+  tiers:
+    hq: {projectorAppend: on}" "$SET_ON
+  tiers:
+    hq: {projectorAppend: true}"
+same_as "a bare off in a values document is false" "$SET_ON
+  keyFilter: off" "$SET_ON
+  keyFilter: false"
+# The yes render must differ from the off render, or the three lines above prove nothing.
+if [ "$(render "$SET_ON
+  keyFilter: yes" "${BASE[@]}" | sha256sum)" != "$(render "$SET_ON
+  keyFilter: off" "${BASE[@]}" | sha256sum)" ]; then
+  echo "PASS N yes and off render differently"
+else
+  echo "FAIL N yes and off render the same: the comparison cannot tell true from false"; FAIL=1
+fi
+refuse "a bare 0 in a values document" 'labelPolicy: {keyFilter: 0}' 'labelPolicy.keyFilter must be true or false, got the float64 0'
+refuse_set() { # $1 label, $2 a --set argument, $3 expected text
+  local err rc
+  err="$(helm template t "$CHART" "${BASE[@]}" --set "$2" 2>&1 >/dev/null)"; rc=$?
+  if [ "$rc" -ne 0 ] && grep -qF -- "$3" <<<"$err"; then
+    echo "PASS N $1"
+  else
+    echo "FAIL N $1: rc=$rc, expected text '$3' not in the error"; FAIL=1
+  fi
+}
+refuse_set "yes by --set is a string" 'labelPolicy.keyFilter=yes' 'labelPolicy.keyFilter must be true or false, got the string "yes"'
+refuse_set "on by --set is a string" 'labelPolicy.tiers.hq.projectorAppend=on' 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the string "on"'
+refuse_set "0 by --set is a number" 'labelPolicy.keyFilter=0' 'labelPolicy.keyFilter must be true or false, got the int64 0'
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: all PASS"
