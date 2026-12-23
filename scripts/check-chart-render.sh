@@ -3319,6 +3319,25 @@ render --set tierNode.enabled=true | "$PY" -c "$g31_py" tiernode || fail=1
 render --set tierNode.enabled=true --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-linkcontrol || fail=1
 render --set tierNode.enabled=true --set 'tierNode.tiers={region-east}' | "$PY" -c "$g31_py" tiernode-one-region || fail=1
 render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g31_py" tiernode-cmreports || fail=1
+# The root node is no tier under any spelling: a tier list that names it, and
+# a root node with another id, must not send a region to a broker of that name.
+render --set tierNode.enabled=true --set 'tierNode.tiers={region-east,root}' | "$PY" -c "$g31_py" tiernode-list-names-root || fail=1
+render --set tierNode.enabled=true --set tierNode.rootId=top | "$PY" -c "$g31_py" tiernode-root-renamed || fail=1
+# An empty tier list means every derived tier, so it renders exactly what the
+# list naming each of them renders. The ids are the default values' edges and
+# regions. An empty render cannot pass: the shapes above refuse one, and the
+# hash of nothing is refused here.
+g31_all='tierNode.tiers={edge-01,edge-02,edge-03,region-east,region-west}'
+g31_none=$(printf '' | sha256sum)
+g31_empty=$(render --set tierNode.enabled=true | sha256sum)
+g31_named=$(render --set tierNode.enabled=true --set "$g31_all" | sha256sum)
+if [ "$g31_empty" = "$g31_none" ] || [ "$g31_named" = "$g31_none" ]; then
+  echo "  FAIL [empty-list-equals-all]: a render came back empty -- this check proved nothing"; fail=1
+elif [ "$g31_empty" = "$g31_named" ]; then
+  echo "  ok   [empty-list-equals-all]: the empty tier list renders the same bytes as the list naming every tier"
+else
+  echo "  FAIL [empty-list-equals-all]: the empty tier list and the list naming every tier render differently"; fail=1
+fi
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"
