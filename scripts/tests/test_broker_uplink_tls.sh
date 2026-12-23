@@ -31,10 +31,14 @@
 #
 #   H. start record: switch on, all four relay Deployments (three edge
 #      bridges, one tier uplink) have a command whose script records the
-#      mounted client certificate and then execs the relay (after the gate
-#      loop when the gate is on; alone when relayGate.enabled=false). With
-#      restartRelayOnRenewal=false: no record line, and no command at all when
-#      the gate is off.
+#      mounted client certificate, stops with exit 1 if the record is not
+#      there afterwards, and only then execs the relay (after the gate loop
+#      when the gate is on, with the record emptied first; alone when
+#      relayGate.enabled=false). Each has the uplink-cert-record scratch
+#      volume with a size limit, mounted writable, and no other object has
+#      it. With restartRelayOnRenewal=false: no record step, no such volume,
+#      and no command at all when the gate is off. Switch off: no such
+#      volume anywhere.
 #   I. liveness term: switch on, every relay has an exec liveness probe that
 #      compares the mounted certificate with the record, then runs the stall
 #      probe script (stall probe on) or exits 0 (stall probe off, the probe
@@ -43,7 +47,10 @@
 #   J. the scripts run: the rendered liveness and start scripts of one edge
 #      bridge and one tier uplink, with the fixed paths pointed at a temp
 #      folder, run under sh and bash against made-up certificate text. A
-#      record that cannot be written is said aloud and the relay still starts.
+#      record that cannot be written, a record cut short, and an empty or
+#      missing mounted certificate each end the start script with exit 1 and
+#      its message, and the relay is NOT started. Under the gate, a record
+#      left by an earlier start is empty while the gate waits.
 #   K. relayFsGroup rule: 0, empty, negative and a word fail the render with
 #      the message; 2000 and 3000 render. With the switch on, every Deployment
 #      has the uplink-tls volume if and only if its pod fsGroup equals the
@@ -346,7 +353,30 @@ miss = []
 def need(cond, msg):
     if not cond: miss.append(msg)
 
-RECORD = 'cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start || echo "relay start: the client certificate could not be recorded; a renewal will not restart this relay"'
+RECPATH = "/uplink-cert-record/tls.crt.at-start"
+NOSTART = "not starting, because a relay without its record is never restarted on a renewal"
+RECORD = ['r=' + RECPATH,
+          'cat /etc/uplink-tls/tls.crt > "$r"',
+          'if [ ! -f "$r" ] || [ ! -s "$r" ] || [ "$(cat "$r")" != "$(cat /etc/uplink-tls/tls.crt)" ]; then',
+          '  echo "relay start: the client certificate could not be recorded at $r; ' + NOSTART + '"',
+          '  exit 1',
+          'fi']
+CLEAR = ('cat /dev/null > ' + RECPATH + ' || { echo "relay start: the certificate record at ' + RECPATH
+         + ' cannot be written; ' + NOSTART + '"; exit 1; }')
+VOL = "uplink-cert-record"
+
+def record_volume(d, c):
+    vols = [v for v in d["spec"]["template"]["spec"].get("volumes") or [] if v["name"] == VOL]
+    mnts = [m for m in c.get("volumeMounts") or [] if m["name"] == VOL]
+    return vols, mnts
+
+def holders(docs):
+    out = []
+    for d in docs:
+        spec = ((d.get("spec") or {}).get("template") or {}).get("spec") or {}
+        if any(v.get("name") == VOL for v in spec.get("volumes") or []):
+            out.append(d["metadata"]["name"])
+    return sorted(out)
 EXEC = 'exec /redpanda-connect "$@"'
 STALL = "exec /bin/sh /probe/relay-stall-probe.sh"
 
@@ -377,21 +407,31 @@ if mode == "start":
         if rec:
             sc = script_of(n, c)
             lines = sc.splitlines()
-            need(lines.count(RECORD) == 1, n + ": record line count " + str(lines.count(RECORD)))
             need(lines.count(EXEC) == 1, n + ": exec line count " + str(lines.count(EXEC)))
-            if RECORD in lines and EXEC in lines:
-                need(lines.index(EXEC) == lines.index(RECORD) + 1, n + ": exec is not directly after the record line")
+            need(lines[-len(RECORD) - 1:] == RECORD + [EXEC], n + ": the script does not end with the record step and then the exec: " + str(lines[-len(RECORD) - 1:]))
+            need(lines.count(RECORD[1]) == 1 and lines.count("  exit 1") == 1, n + ": record step count")
+            vols, mnts = record_volume(d, c)
+            need(len(vols) == 1 and vols[0].get("emptyDir") == {"sizeLimit": "1Mi"}, n + ": record volume " + str(vols))
+            need(len(mnts) == 1 and mnts[0].get("mountPath") == "/uplink-cert-record" and not mnts[0].get("readOnly"), n + ": record mount " + str(mnts))
             need(c["command"][3] == ("relay-gate" if gate else "relay-start"), n + ": name argument " + str(c["command"][3:]))
             if gate:
                 need("while ! nc -z" in sc, n + ": gate loop missing")
+                need(lines[:1] == [CLEAR] and lines.count(CLEAR) == 1, n + ": the gate script does not empty the record first: " + str(lines[:1]))
             else:
-                need(lines == [RECORD, EXEC], n + ": script is not only record and exec: " + str(lines))
+                need(lines == RECORD + [EXEC], n + ": script is not only the record step and the exec: " + str(lines))
             need(c.get("args"), n + ": args missing")
         else:
+            vols, mnts = record_volume(d, c)
+            need(not vols and not mnts, n + ": record volume or mount present with restart off")
             if gate:
                 need("tls.crt" not in script_of(n, c), n + ": record line present with restart off")
             else:
                 need("command" not in c, n + ": command present: " + str(c.get("command")))
+    need(holders(renders[0]) == (sorted(rl) if rec else []), "objects holding the record volume: " + str(holders(renders[0])))
+
+if mode == "novol":
+    need(holders(renders[0]) == [], "objects holding the record volume: " + str(holders(renders[0])))
+    need(VOL not in parts[0], "the render names " + VOL)
 
 if mode == "live":
     stall = arg.startswith("stall:")
@@ -405,7 +445,7 @@ if mode == "live":
             cmd = lp["exec"]["command"]
             need(len(cmd) == 3 and cmd[:2] == ["/bin/sh", "-c"], n + ": probe command " + str(cmd[:2]))
             sc = cmd[2] if len(cmd) == 3 else ""
-            need('[ "$now" != "$(cat "$s")" ]' in sc and "exit 1" in sc and "/etc/uplink-tls/tls.crt" in sc and "/tmp/uplink-client-cert.at-start" in sc, n + ": comparison missing")
+            need('[ "$now" != "$(cat "$s")" ]' in sc and "exit 1" in sc and "/etc/uplink-tls/tls.crt" in sc and sc.splitlines()[:1] == ["s=" + RECPATH], n + ": comparison missing")
             last = sc.splitlines()[-1] if sc else ""
             need(last == (STALL if stall else "exit 0"), n + ": last line " + last)
             need(lp.get("initialDelaySeconds") == 180 and lp.get("periodSeconds") == 60 and lp.get("failureThreshold") == 3 and lp.get("timeoutSeconds") == 10, n + ": timing fields " + str(lp))
@@ -417,7 +457,7 @@ if mode == "live":
 if mode == "extract":
     # argv: extract <dir> <tag> <jpath>
     outdir, tag, jp = sys.argv[2], sys.argv[3], sys.argv[4]
-    subs = [("/tmp/uplink-client-cert.at-start", jp + "/rec"), ("/etc/uplink-tls", jp + "/mnt"),
+    subs = [("/uplink-cert-record", jp + "/recdir"), ("/etc/uplink-tls", jp + "/mnt"),
             ("/probe/relay-stall-probe.sh", jp + "/stall.sh"), ("/redpanda-connect", jp + "/relay")]
     rl = relays(renders[0])
     for kind, n in (("edge", "t-edge-hq-bridge-edge-a1"), ("tier", "t-tier-uplink-region-a")):
@@ -426,8 +466,12 @@ if mode == "extract":
                          ("start", (c.get("command") or [None] * 3)[2:3])):
             if not sc or sc[0] is None:
                 continue
-            t = sc[0]
-            for a, b in subs: t = t.replace(a, b)
+            t = rest = sc[0]
+            for a, b in subs: t = t.replace(a, b); rest = rest.replace(a, "")
+            # A script that still names a path outside the temp folder is not written, so it is never run here.
+            if "/tmp/" in rest or "/etc/" in rest or "/var/" in rest:
+                print("not extracted, a path outside the temp folder is left in it: %s.%s.%s" % (tag, kind, what))
+                continue
             open("%s/%s.%s.%s.sh" % (outdir, tag, kind, what), "w").write(t)
 
 if mode == "fsk":
@@ -480,6 +524,7 @@ pycheck "H start record, gate on" "$R_G1" -- start gate:rec
 pycheck "H start record, gate off" "$R_NOGATE" -- start nogate:rec
 pycheck "H restartRelayOnRenewal=false, gate on: no record line" "$R_NORS" -- start gate:norec
 pycheck "H restartRelayOnRenewal=false, gate off: no command" "$R_NORS_NOGATE" -- start nogate:norec
+pycheck "H switch off: no record volume anywhere" "$R_A" -- novol
 
 # ---- I -------------------------------------------------------------------
 pycheck "I liveness term, stall probe on" "$R_G1" -- live stall:on
@@ -490,12 +535,18 @@ pycheck "I switch off, stall probe on: probe unchanged" "$R_A" -- live stall:off
 pycheck "I switch off, stall probe off: no probe" "$R_OFF_NOSTALL" -- live nostall:off
 
 # ---- J -------------------------------------------------------------------
-J="$TMP/j"; mkdir -p "$J/mnt" "$J/bin" "$J/scripts"
-printf '#!/bin/sh\nexit 0\n' > "$J/bin/nc"
-printf '#!/bin/sh\necho ran > "%s/relay-ran"\n[ -f "%s/rec" ] && cmp -s "%s/rec" "%s/mnt/tls.crt"\n' "$J" "$J" "$J" "$J" > "$J/relay"
+J="$TMP/j"; mkdir -p "$J/mnt" "$J/bin" "$J/bin2" "$J/scripts" "$J/recdir"
+REC="$J/recdir/tls.crt.at-start"
+# nc stand-in: the destination answers at once; it notes whether the record held anything at that moment.
+printf '#!/bin/sh\nif [ -s "%s" ]; then echo held > "%s/nc-saw"; else echo empty > "%s/nc-saw"; fi\nexit 0\n' "$REC" "$J" "$J" > "$J/bin/nc"
+printf '#!/bin/sh\necho ran > "%s/relay-ran"\n[ -f "%s" ] && cmp -s "%s" "%s/mnt/tls.crt"\n' "$J" "$REC" "$REC" "$J" > "$J/relay"
+# cat stand-in, used by one case only: its first read of the mounted certificate gives the first line only.
+REALCAT="$(command -v cat)"
+printf '#!/bin/sh\nif [ "$1" = "%s/mnt/tls.crt" ] && [ ! -e "%s/cat-cut" ]; then : > "%s/cat-cut"; exec head -n 1 "$1"; fi\nexec "%s" "$@"\n' "$J" "$J" "$J" "$REALCAT" > "$J/bin2/cat"
+chmod +x "$J/bin2/cat"
 printf '#!/bin/sh\necho ran > "%s/stall-ran"\n' "$J" > "$J/stall.sh"
 chmod +x "$J/bin/nc" "$J/relay" "$J/stall.sh"
-extract() { printf '%s\n' "$2" | "$PY" -c "$PYREL" extract "$J/scripts" "$1" "$J"; }
+extract() { printf '%s\n' "$2" | "$PY" -c "$PYREL" extract "$J/scripts" "$1" "$J" | sed 's/^/    /'; }
 extract gate "$R_G1"
 extract nogate "$R_NOGATE"
 extract nostall "$R_NOSTALL"
@@ -504,12 +555,19 @@ extract nostall "$R_NOSTALL"
 JOUT=""; JRC=0
 jrun() {
   rm -f "$J/stall-ran"
-  JOUT="$(env PATH="$J/bin:$PATH" DEST_HOST=dest DEST_PORT=1 "$1" -c "$(cat "$2")" relay-start 2>&1)"; JRC=$?
+  JOUT="$(env PATH="${JPRE:+$JPRE:}$J/bin:$PATH" DEST_HOST=dest DEST_PORT=1 "$1" -c "$(cat "$2")" relay-start 2>&1)"; JRC=$?
+}
+JPRE=""
+# refused <label> <what>: the last jrun ended non-zero with the message and the relay was not started.
+refused() {
+  [ "$JRC" != 0 ] || jfail "$1: $2: exit 0"
+  case "$JOUT" in *"$NOSTART_MSG"*) ;; *) jfail "$1: $2: message missing";; esac
+  [ ! -f "$J/relay-ran" ] || jfail "$1: $2: the relay was started"
 }
 jfail() { echo "FAIL J $1"; FAIL=1; JBAD=1; }
 JBAD=0
 CHANGED_MSG="uplink client certificate changed since this relay started"
-NOREC_MSG="the client certificate could not be recorded; a renewal will not restart this relay"
+NOSTART_MSG="not starting, because a relay without its record is never restarted on a renewal"
 for sh_ in sh bash; do
   for tag in gate nostall; do
     for kind in edge tier; do
@@ -517,7 +575,7 @@ for sh_ in sh bash; do
       lbl="$sh_ $tag $kind liveness"
       [ -s "$f" ] || { jfail "$lbl: script not extracted"; continue; }
       # same certificate
-      printf '%s\n' fake-cert-one > "$J/mnt/tls.crt"; printf '%s\n' fake-cert-one > "$J/rec"
+      printf '%s\n' fake-cert-one > "$J/mnt/tls.crt"; printf '%s\n' fake-cert-one > "$REC"
       jrun "$sh_" "$f"
       [ "$JRC" = 0 ] || jfail "$lbl: same certificate exit $JRC"
       if [ "$tag" = gate ]; then [ -f "$J/stall-ran" ] || jfail "$lbl: stall probe not run"; else [ ! -f "$J/stall-ran" ] || jfail "$lbl: stall probe run with it off"; fi
@@ -527,12 +585,15 @@ for sh_ in sh bash; do
       [ "$JRC" = 1 ] || jfail "$lbl: changed certificate exit $JRC"
       case "$JOUT" in *"$CHANGED_MSG"*) ;; *) jfail "$lbl: changed certificate message missing";; esac
       [ ! -f "$J/stall-ran" ] || jfail "$lbl: stall probe run after a change"
-      # no record file
-      rm -f "$J/rec"
+      # no record file, and an empty one (the gate still waiting): not judged
+      rm -f "$REC"
       jrun "$sh_" "$f"
       [ "$JRC" = 0 ] || jfail "$lbl: no record exit $JRC"
+      : > "$REC"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 0 ] || jfail "$lbl: empty record exit $JRC"
       # mounted certificate missing
-      printf '%s\n' fake-cert-one > "$J/rec"; rm -f "$J/mnt/tls.crt"
+      printf '%s\n' fake-cert-one > "$REC"; rm -f "$J/mnt/tls.crt"
       jrun "$sh_" "$f"
       [ "$JRC" = 0 ] || jfail "$lbl: mounted certificate missing exit $JRC"
       # mounted certificate empty
@@ -546,16 +607,38 @@ for sh_ in sh bash; do
       f="$J/scripts/$tag.$kind.start.sh"
       lbl="$sh_ $tag $kind start"
       [ -s "$f" ] || { jfail "$lbl: script not extracted"; continue; }
-      printf '%s\n' fake-cert-one > "$J/mnt/tls.crt"; rm -f "$J/rec"
+      # a record left by an earlier start, and a two-line certificate
+      printf '%s\n' fake-cert-one line-two > "$J/mnt/tls.crt"; printf '%s\n' fake-cert-old > "$REC"; rm -f "$J/relay-ran" "$J/nc-saw"
       jrun "$sh_" "$f"
       [ "$JRC" = 0 ] || jfail "$lbl: relay did not find the record equal to the mounted certificate (exit $JRC)"
-      cmp -s "$J/rec" "$J/mnt/tls.crt" || jfail "$lbl: record differs from the mounted certificate"
-      # the record cannot be written (a folder sits at its path): said aloud, and the relay still starts
-      rm -f "$J/rec" "$J/relay-ran"; mkdir "$J/rec"
+      [ -f "$J/relay-ran" ] || jfail "$lbl: relay not started"
+      cmp -s "$REC" "$J/mnt/tls.crt" || jfail "$lbl: record differs from the mounted certificate"
+      if [ "$tag" = gate ]; then
+        [ "$(cat "$J/nc-saw" 2>/dev/null)" = empty ] || jfail "$lbl: the old record was not emptied before the gate waited (nc saw: $(cat "$J/nc-saw" 2>/dev/null))"
+      fi
+      # the record cannot be written: a folder sits at its path
+      rm -f "$REC" "$J/relay-ran"; mkdir "$REC"
       jrun "$sh_" "$f"
-      case "$JOUT" in *"$NOREC_MSG"*) ;; *) jfail "$lbl: no message when the record cannot be written";; esac
-      [ -f "$J/relay-ran" ] || jfail "$lbl: relay not started when the record cannot be written"
-      rmdir "$J/rec"
+      refused "$lbl" "a folder at the record path"
+      rmdir "$REC"
+      # the record cannot be written: its folder is not a folder
+      rm -f "$J/relay-ran"; rmdir "$J/recdir"; : > "$J/recdir"
+      jrun "$sh_" "$f"
+      refused "$lbl" "no record folder"
+      rm -f "$J/recdir"; mkdir "$J/recdir"
+      # the record is cut short: the first read of the certificate gives one line of two
+      rm -f "$J/relay-ran" "$J/cat-cut"
+      JPRE="$J/bin2"; jrun "$sh_" "$f"; JPRE=""
+      [ -e "$J/cat-cut" ] || jfail "$lbl: the cut-short stand-in was not used"
+      refused "$lbl" "a record cut short"
+      # the mounted certificate is empty, then missing
+      rm -f "$REC" "$J/relay-ran"; : > "$J/mnt/tls.crt"
+      jrun "$sh_" "$f"
+      refused "$lbl" "mounted certificate empty"
+      rm -f "$REC" "$J/relay-ran" "$J/mnt/tls.crt"
+      jrun "$sh_" "$f"
+      refused "$lbl" "mounted certificate missing"
+      rm -f "$REC"
     done
   done
 done

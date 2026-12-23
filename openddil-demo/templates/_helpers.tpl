@@ -3653,6 +3653,9 @@ Connect image is busybox: /bin/sh and /bin/nc exist.
 Usage: include "openddil.relayGateScript" $root
 */}}
 {{- define "openddil.relayGateScript" -}}
+{{- if include "openddil.relayRestartOnRenewal" . -}}
+{{ include "openddil.relayClearRecordLine" . }}
+{{ end -}}
 n=0
 while ! nc -z -w 2 "$DEST_HOST" "$DEST_PORT" 2>/dev/null; do
   [ $((n % 15)) -eq 0 ] && echo "relay gate: $DEST_HOST:$DEST_PORT unreachable; waiting, not exiting (probe $n)"
@@ -3685,13 +3688,45 @@ true
 {{- end }}
 
 {{/*
-The one line that records the certificate; placed directly before the exec of
-the relay. A record that cannot be written (no writable /tmp in the image) is
-said in the container log, because the liveness term does not judge a missing
-record and the relay would otherwise keep its old certificate in silence.
+Where the start record lives: a scratch volume of the relay pod's own
+(uplink-cert-record, with a size limit), mounted writable, so the record does
+not depend on the image having a writable /tmp.
+*/}}
+{{- define "openddil.relayCertRecordDir" -}}
+/uplink-cert-record
+{{- end }}
+{{- define "openddil.relayCertRecordPath" -}}
+{{ include "openddil.relayCertRecordDir" . }}/tls.crt.at-start
+{{- end }}
+
+{{/*
+The record step; placed directly before the exec of the relay. It writes the
+record and then compares it with the mounted certificate. A record that is
+empty or differs (the volume not writable, a partial write, an empty or missing
+mounted certificate) stops the script with exit 1 BEFORE the relay starts: a
+relay that runs without its record is never restarted on a renewal and keeps
+its old certificate until it expires, and the only sign would be a log line.
+A relay that does not start shows as a restarting container.
 */}}
 {{- define "openddil.relayRecordCertLine" -}}
-cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start || echo "relay start: the client certificate could not be recorded; a renewal will not restart this relay"
+r={{ include "openddil.relayCertRecordPath" . }}
+cat /etc/uplink-tls/tls.crt > "$r"
+if [ ! -f "$r" ] || [ ! -s "$r" ] || [ "$(cat "$r")" != "$(cat /etc/uplink-tls/tls.crt)" ]; then
+  echo "relay start: the client certificate could not be recorded at $r; not starting, because a relay without its record is never restarted on a renewal"
+  exit 1
+fi
+{{- end }}
+
+{{/*
+First line of the gate script: empty the record before waiting for the
+destination. The scratch volume outlives a container restart, so a record left
+by the last start would otherwise differ from a renewed certificate while the
+gate is still waiting in a cut, and liveness would restart the waiting
+container on every round. An empty record is not judged by liveness. A record
+that cannot be emptied cannot be written either: stop here, with exit 1.
+*/}}
+{{- define "openddil.relayClearRecordLine" -}}
+cat /dev/null > {{ include "openddil.relayCertRecordPath" . }} || { echo "relay start: the certificate record at {{ include "openddil.relayCertRecordPath" . }} cannot be written; not starting, because a relay without its record is never restarted on a renewal"; exit 1; }
 {{- end }}
 
 {{/* Start script of a relay that has no gate: record the certificate, then exec the relay. */}}
@@ -3702,12 +3737,16 @@ exec /redpanda-connect "$@"
 
 {{/*
 Liveness script of a relay under openddil.relayRestartOnRenewal: fails when the
-mounted certificate differs from the one recorded at start. A missing record
-or an unreadable or empty mounted file is not judged. Then the stall probe
-when it is on, else exit 0.
+mounted certificate differs from the one recorded at start. A missing or empty
+record is not judged: the start script never starts the relay without a
+record, so no record means the relay has not started yet (the gate is waiting
+for the destination), and a cut must not become a restart loop. An unreadable
+or empty mounted file is not judged either: the running relay still holds a
+working certificate, and a restart could not load a better one. Then the stall
+probe when it is on, else exit 0.
 */}}
 {{- define "openddil.relayLivenessScript" -}}
-s=/tmp/uplink-client-cert.at-start
+s={{ include "openddil.relayCertRecordPath" . }}
 if [ -s "$s" ]; then
   now="$(cat /etc/uplink-tls/tls.crt 2>/dev/null)"
   if [ -n "$now" ] && [ "$now" != "$(cat "$s")" ]; then

@@ -939,9 +939,11 @@ spec:
           # CLIENT CERTIFICATE -> LIVENESS. The relay reads its client
           # certificate once, when it starts; this container records it just
           # before that, and liveness fails once the mounted certificate
-          # differs, so the kubelet restarts the container on a renewal. A
-          # missing record or an unreadable or empty mounted file is not
-          # judged.
+          # differs, so the kubelet restarts the container on a renewal. The
+          # record is on the pod's own uplink-cert-record scratch volume, and
+          # the relay does not start without it. A missing or empty record
+          # (the gate still waiting) or an unreadable or empty mounted file
+          # is not judged.
           {{- end }}
           {{- if or $root.Values.relayStallProbe.enabled (include "openddil.relayRestartOnRenewal" $root) }}
           livenessProbe:
@@ -973,6 +975,10 @@ spec:
               mountPath: /etc/uplink-tls
               readOnly: true
             {{- end }}
+            {{- if include "openddil.relayRestartOnRenewal" $root }}
+            - name: uplink-cert-record
+              mountPath: {{ include "openddil.relayCertRecordDir" $root }}
+            {{- end }}
           resources:
             {{- toYaml $root.Values.edgeHqBridge.resources | nindent 12 }}
       volumes:
@@ -981,6 +987,12 @@ spec:
           secret:
             secretName: {{ $root.Release.Name }}-uplink-client-tls-{{ $edge.id }}
             defaultMode: 0440
+        {{- end }}
+        {{- if include "openddil.relayRestartOnRenewal" $root }}
+        # The start record of the client certificate. A few kilobytes; bounded.
+        - name: uplink-cert-record
+          emptyDir:
+            sizeLimit: 1Mi
         {{- end }}
         {{- if $root.Values.relayStallProbe.enabled }}
         - name: stall-probe

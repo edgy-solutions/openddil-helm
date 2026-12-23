@@ -334,7 +334,8 @@ postgresHq:
 #   that CA. Nothing maps a certificate to a principal yet.
 #   Rotation: a relay reads its client certificate when it starts. With
 #   restartRelayOnRenewal (on by default) the relay records the certificate at
-#   start and its liveness probe fails once the mounted one differs, so the
+#   start, on a small scratch volume of its own, and does not start if it
+#   cannot. Its liveness probe fails once the mounted one differs, so the
 #   kubelet restarts the container and it loads the new one. The restart
 #   follows the kubelet's refresh of the mounted Secret and three failed
 #   probes. With it off, restarting the relays after a renewal is the
