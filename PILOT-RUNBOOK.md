@@ -329,9 +329,12 @@ default `kafkactl`) and changes nothing on the broker. It reports
 `PRECHECK_WOULD_FAIL` for a wanted config key the broker does not know, and
 `PRECHECK_WOULD_CHANGE` for a topic whose live value differs from the spec. The
 known keys are the union of the keys listed for every topic it could read. A
-topic the broker lists but whose describe fails or answers nothing is
-`PRECHECK_READ_FAILED ... reason=exit_N|empty_answer detail="..."`, not a
-missing topic, and none of its keys are judged. It cannot tell whether a missing topic's create would succeed
+topic the broker lists but whose describe fails is
+`PRECHECK_READ_FAILED ... reason=exit_N|empty_answer|no_config_section detail="..."`,
+not a missing topic, and none of its keys are judged. The listing is read by
+its header row, which the client prints for an empty broker too; an answer
+without it is `PRECHECK_LISTING_UNREAD ... reason=empty_answer|no_header` and
+exit 5, and nothing is judged from it. It cannot tell whether a missing topic's create would succeed
 (`PRECHECK_NOT_CHECKED ... reason=broker_does_not_validate`: the broker's
 `--validate-only` accepts bad keys and values, so it is not used), nor whether
 a changed value would be accepted; both count as not checked. The last line is
@@ -340,7 +343,7 @@ codes: 0 nothing would fail and nothing is unchecked; 1 at least one step would
 fail; 2 usage error, or the broker could not be reached or refused the session
 (`PRECHECK_BROKER_UNREACHABLE_OR_REFUSED`); 3 nothing would fail but something
 is not checked; 4 internal (a write verb was asked for); 5 nothing would fail
-but a topic the broker lists could not be read. The script passes no sign-in
+but the listing, or a topic it names, could not be read. The script passes no sign-in
 settings to the client, so it reaches only a broker that needs none, or one
 whose settings are in the admin client's own configuration; a broker that
 refuses the session and one that cannot be reached look the same here. Partition counts are not part of it: `scripts/check-topic-partitions.sh`

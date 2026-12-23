@@ -65,6 +65,8 @@ grep -q 'x.extra.key' "$TMP/hub-extrakey.sh" && [ "$(grep -o 'no.such.key' "$TMP
 #   STUB_READ_EMPTY="t.."  the listing names these, describe exits 0 and prints nothing
 #   STUB_READ_FAIL="t.."   the listing names these, describe exits 1 with $STUB_ERR on stderr
 #   STUB_EXTRA=topic:key   that topic lists one more key than the others
+#   STUB_LIST=empty|noheader   the listing exits 0 with no output, or with its rows and no header row
+#   STUB_READ_NOCONFIG="t.."   the listing names these, describe exits 0 with partition rows and no CONFIG section
 cat > "$TMP/bin/kafkactl" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
@@ -74,7 +76,8 @@ if [ -n "${STUB_DOWN:-}" ]; then
 fi
 case "$1 $2" in
   "get topics")
-    echo "TOPIC PARTITIONS REPLICATION FACTOR"
+    [ "${STUB_LIST:-}" != "empty" ] || exit 0
+    [ "${STUB_LIST:-}" = "noheader" ] || echo "TOPIC PARTITIONS REPLICATION FACTOR"
     case "${STUB_EXISTING:-all}" in
       all) grep -oE '"[a-z0-9._-]+\|-p [0-9]+ ' "$STUB_SPECS" | sed 's/^"//; s/|.*//' ;;
       none) ;;
@@ -89,6 +92,7 @@ case "$1 $2" in
     esac
     case " ${STUB_READ_EMPTY:-} " in *" $t "*) exit 0 ;; esac
     case " ${STUB_READ_FAIL:-} " in *" $t "*) echo "${STUB_ERR:-describe failed}" >&2; exit 1 ;; esac
+    case " ${STUB_READ_NOCONFIG:-} " in *" $t "*) printf 'PARTITION OLDEST_OFFSET NEWEST_OFFSET\n0 0 0\n'; exit 0 ;; esac
     echo "CONFIG VALUE"
     [ "${STUB_EXTRA:-}" = "" ] || [ "${STUB_EXTRA%%:*}" != "$t" ] || echo "${STUB_EXTRA#*:} 1"
     # the spec's own keys at the spec's values, then the keys the broker lists
@@ -193,6 +197,18 @@ suite() {
   run mix-with-would-fail "$TMP/hub-badkey2.sh" STUB_EXISTING="$mix_exist" STUB_READ_FAIL="$T2"
   expect_rc 1
   printf '%s\n' "$LAST" | grep -q '^PRECHECK_RESULT would_fail=[1-9].* described='"$((NTOPICS - 2))"' read_failed=1 ' || { echo "FAIL: mixed result line"; FAIL=1; }
+  # G. the listing exits 0 without its header row: not a listing, nothing is judged from it
+  run listing-empty "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=empty
+  expect_rc 5; expect_line "PRECHECK_LISTING_UNREAD broker=$B step=list reason=empty_answer"
+  expect_none '^PRECHECK_NOT_CHECKED\|^PRECHECK_RESULT\|^PRECHECK_WOULD'
+  [ "$(grep -c '^describe ' "$TMP/calls.log")" -eq 0 ] || { echo "FAIL: a describe call after an unread listing"; FAIL=1; }
+  run listing-no-header "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=noheader
+  expect_rc 5; expect_line "PRECHECK_LISTING_UNREAD broker=$B step=list reason=no_header"
+  expect_none '^PRECHECK_NOT_CHECKED\|^PRECHECK_RESULT\|^PRECHECK_WOULD'
+  # H. describe exits 0 with text and no CONFIG section: its own reason word
+  run read-no-config-section "$TMP/hub.sh" STUB_EXISTING=all STUB_READ_NOCONFIG="$T1"
+  expect_rc 5; expect_line "PRECHECK_READ_FAILED topic=$T1 step=describe reason=no_config_section detail=\"\""
+  expect_none "step=create"
   # 6. no spec in the file; and a wrong argument count
   run no-spec "$TMP/empty.sh"
   expect_rc 2
@@ -203,7 +219,7 @@ suite
 echo "read-only proof: calls=$CALLS non-read=$VIOLATIONS runs=$RUNS"
 [ "$VIOLATIONS" -eq 0 ] || { echo "FAIL: $VIOLATIONS call(s) other than get/describe"; FAIL=1; }
 [ "$CALLS" -gt 100 ] || { echo "FAIL: only $CALLS calls recorded; the proof would be vacuous"; FAIL=1; }
-[ "$RUNS" -eq 17 ] || { echo "FAIL: ran $RUNS of 17 cases"; FAIL=1; }
+[ "$RUNS" -eq 20 ] || { echo "FAIL: ran $RUNS of 20 cases"; FAIL=1; }
 
 # Control 1: a copy that issues one alter (bypassing the call builder) must make the proof fail.
 awk '{print} /^if ! listing=/ && !d {getline; print; getline; print; getline; print; print "BROKERS=\"$BROKER\" \"${KAFKACTL:-kafkactl}\" alter topic probe -c a=b >/dev/null 2>&1"; d=1}' "$PRECHECK" > "$TMP/control-alter.sh"

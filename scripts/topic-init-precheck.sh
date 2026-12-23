@@ -25,8 +25,14 @@
 #     (PRECHECK_NOT_CHECKED reason=broker_does_not_validate);
 #   - whether a changed value would be accepted: it is reported as
 #     PRECHECK_WOULD_CHANGE and counted as not checked.
-# A topic the broker lists but whose describe fails or answers nothing is
-# PRECHECK_READ_FAILED (not "missing", and none of its keys are judged).
+# A topic the broker lists but whose describe fails is PRECHECK_READ_FAILED
+# (not "missing", and none of its keys are judged). Its reason is exit_N (the
+# describe exited N), empty_answer (exit 0 and no output) or no_config_section
+# (exit 0 with output that holds no CONFIG section).
+# The listing itself is read by its header row (TOPIC ... PARTITIONS ...), which
+# the client prints for an empty broker too. An answer without that row, empty
+# or not, is PRECHECK_LISTING_UNREAD and exit 5: "no topics" is never read out
+# of an answer that is not a listing.
 # Partition counts are not reported here: scripts/check-topic-partitions.sh does.
 #
 # The script passes no sign-in settings to the client, so it reaches only a
@@ -37,11 +43,12 @@
 # It has been run against a local broker only. A "would not fail" answer is
 # what the broker listed at that moment, not a promise about the upgrade.
 #
-# Exit: 1 at least one step would fail; 5 nothing would fail but a topic the
-#       broker lists could not be read; 3 nothing would fail but something is
+# Exit: 1 at least one step would fail; 5 nothing would fail but the listing,
+#       or a topic it names, could not be read; 3 nothing would fail but something is
 #       not checked; 0 nothing would fail, nothing unchecked; 2 usage error or
 #       broker unreachable or refused; 4 internal: a write verb was asked for.
-# Output: PRECHECK_BROKER_UNREACHABLE_OR_REFUSED, PRECHECK_WOULD_FAIL,
+# Output: PRECHECK_BROKER_UNREACHABLE_OR_REFUSED, PRECHECK_LISTING_UNREAD,
+#         PRECHECK_WOULD_FAIL,
 #         PRECHECK_NOT_CHECKED, PRECHECK_READ_FAILED, PRECHECK_WOULD_CHANGE, and
 #         a last line PRECHECK_RESULT would_fail=<n> not_checked=<n>
 #         would_change=<n> topics=<n> described=<n> read_failed=<n> broker=<b>
@@ -70,20 +77,28 @@ if ! listing=$(kc get topics 2>/dev/null); then
   echo "PRECHECK_BROKER_UNREACHABLE_OR_REFUSED broker=$BROKER"
   exit 2
 fi
-# The topic names the broker has (the first column, minus the header row).
-have_names=$(printf '%s\n' "$listing" | awk 'NR > 1 && $1 != "TOPIC" && NF {print $1}')
+# The header row is recognised by its words, never dropped by position. With
+# no such row the answer is not a listing: stop, and judge nothing from it.
+header=$(printf '%s\n' "$listing" | awk 'NF {print; exit}')
+if ! printf '%s\n' "$header" | grep -qE '^TOPIC[[:space:]]+PARTITIONS([[:space:]]|$)'; then
+  if [ -z "$header" ]; then reason=empty_answer; else reason=no_header; fi
+  echo "PRECHECK_LISTING_UNREAD broker=$BROKER step=list reason=$reason"
+  exit 5
+fi
+# The topic names the broker has: the first column of every row after the header.
+have_names=$(printf '%s\n' "$listing" | awk 'NF && !h {h=1; next} NF {print $1}')
 
 would_fail=0; not_checked=0; would_change=0; topics=0; described=0; read_failed=0
 known=""
 
-# One describe call. Sets D_RC, D_ERR (stderr) and D_CFG ("key value" lines
-# from the all-configs listing), without a temp file: stdout travels on fd 3,
+# One describe call. Sets D_RC, D_ERR (stderr), D_OUT (stdout) and D_CFG ("key
+# value" lines from the all-configs listing), without a temp file: stdout travels on fd 3,
 # stderr is captured, and both come back in one string split at a marker.
-D_RC=0; D_ERR=""; D_CFG=""
+D_RC=0; D_ERR=""; D_OUT=""; D_CFG=""
 describe_one() {
   local res rest out
   res=$( { e=$(kc describe topic "$1" --all-configs 2>&1 1>&3 3>&-); printf '\036%s\036%s' "$?" "$e"; } 3>&1 )
-  out="${res%%$'\036'*}"; rest="${res#*$'\036'}"
+  out="${res%%$'\036'*}"; rest="${res#*$'\036'}"; D_OUT="$out"
   D_RC="${rest%%$'\036'*}"; D_ERR="${rest#*$'\036'}"
   D_CFG=$(printf '%s\n' "$out" | awk '/^CONFIG[ \t]/ {on=1; next} on && NF==0 {exit} on {print $1, $2}')
 }
@@ -102,7 +117,9 @@ while IFS= read -r spec; do
     described=$((described + 1))
     known=$(printf '%s\n%s\n' "$known" "$(printf '%s\n' "$D_CFG" | awk '{print $1}')" | awk 'NF && !s[$0]++')
   else
-    if [ "$D_RC" -ne 0 ]; then reason="exit_$D_RC"; else reason="empty_answer"; fi
+    if [ "$D_RC" -ne 0 ]; then reason="exit_$D_RC"
+    elif [ -z "${D_OUT//[[:space:]]/}" ]; then reason="empty_answer"
+    else reason="no_config_section"; fi
     detail="${D_ERR%%$'\n'*}"; detail="${detail//\"/\'}"; detail="${detail:0:160}"
     FAILED[$t]="$reason|$detail"
   fi
