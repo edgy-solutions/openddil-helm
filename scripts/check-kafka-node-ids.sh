@@ -78,14 +78,16 @@ if [ -z "$POOLS" ]; then
   exit 0
 fi
 
-# shellcheck source=lib/require-cluster.sh
-. "$HERE/lib/require-cluster.sh"
-openddil_require_cluster
-
+# Before the guard: the guard itself calls kubectl, and without one it would
+# refuse with 78 where "not run" is the true answer.
 if ! command -v kubectl >/dev/null 2>&1; then
   echo "kubectl not found: GATE NOT RUN"
   exit 3
 fi
+
+# shellcheck source=lib/require-cluster.sh
+. "$HERE/lib/require-cluster.sh"
+openddil_require_cluster
 
 if ! kubectl get namespace "$NS" >/dev/null 2>&1; then
   echo "namespace not found or cluster unreachable: GATE NOT RUN"
