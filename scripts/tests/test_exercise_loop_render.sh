@@ -105,12 +105,23 @@ env = {e["name"]: e.get("value") for e in dep["spec"]["template"]["spec"]["conta
 check(env.get("EXERCISE_LOOP_FILE") == "/etc/exercise/loop.json", "P1 EXERCISE_LOOP_FILE")
 check(env.get("EXERCISE_LOOP_RECORD_CM") == "t-exercise-loop-record", "P1 EXERCISE_LOOP_RECORD_CM")
 srcs = [s for s in (env.get("EXERCISE_INFLIGHT_SOURCES") or "").split(",") if s]
-check(len(srcs) >= 1 and all(s.endswith(":4196/metrics") and "-relay-" in s and "-metrics" in s for s in srcs),
+# The per-edge mappers are found by their role label, and their metrics
+# Services by what they select, never by a substring of a name.
+mappers = [d for d in docs if d.get("kind") == "Deployment"
+           and (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") == "mapper"]
+def selects_a_mapper(svc):
+    sel = svc["spec"].get("selector") or {}
+    pods = [m["spec"]["template"]["metadata"].get("labels") or {} for m in mappers]
+    return bool(sel) and any(all(p.get(k) == v for k, v in sel.items()) for p in pods)
+svcs = [d for d in docs if d.get("kind") == "Service" and selects_a_mapper(d)]
+svc_names = {s["metadata"]["name"] for s in svcs}
+def host(url):
+    return url.split("//", 1)[-1].split(":", 1)[0].split(".", 1)[0]
+check(len(srcs) >= 1 and all(s.endswith(":4196/metrics") and host(s) in svc_names for s in srcs),
       "P1 EXERCISE_INFLIGHT_SOURCES names the Bento metrics Services on :4196 (%d)" % len(srcs))
-svcs = [d for d in docs if d.get("kind") == "Service"
-        and "-relay-" in d["metadata"]["name"] and d["metadata"]["name"].endswith("-metrics")]
-check(len(svcs) >= 1 and len(svcs) == len(srcs) and all(s["spec"].get("clusterIP") == "None" and s["spec"]["ports"][0]["port"] == 4196 for s in svcs),
-      "P1 one headless metrics Service per edge Bento on 4196")
+check(len(mappers) >= 1 and len(svcs) == len(srcs) == len(mappers)
+      and all(s["spec"].get("clusterIP") == "None" and s["spec"]["ports"][0]["port"] == 4196 for s in svcs),
+      "P1 one headless metrics Service per edge Bento on 4196 (%d mappers)" % len(mappers))
 np = get("NetworkPolicy", "t-exercise-control-only")
 ports = [p.get("port") for r in np["spec"]["egress"] for p in r.get("ports", [])]
 check(4196 in ports, "P1 NetworkPolicy egress allows the Bento metrics port")

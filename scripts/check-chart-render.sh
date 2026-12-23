@@ -2840,7 +2840,8 @@ render | "$PY" -c '
 import sys, yaml
 n = 0
 for d in yaml.safe_load_all(sys.stdin):
-    if not d or d.get("kind") != "Deployment" or "-relay-" not in d["metadata"]["name"]:
+    # The mapper is found by its role label, never by a substring of its name.
+    if not d or d.get("kind") != "Deployment" or (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") != "mapper":
         continue
     c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "relay"][0]
     e = {x["name"]: x.get("value") for x in c.get("env", [])}
