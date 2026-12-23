@@ -275,7 +275,8 @@ VL='labelPolicy:
     hq: {projectorAppend: true, projectorInventoryFromRecord: true}'
 S1="$(render "$VL" "${BASE[@]}" | summ)" judge L-on
 S1="$(render "$VL" | summ)" judge L-off
- refusal must fail the render and name its problem ---
+
+# --- F: each refusal must fail the render and name its problem ---
 refuse() { # $1 label, $2 values doc, $3 expected text
   local err rc
   err="$(helm template t "$CHART" "${BASE[@]}" -f - <<<"$2" 2>&1 >/dev/null)"; rc=$?
