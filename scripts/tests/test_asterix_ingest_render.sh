@@ -11,7 +11,10 @@
 #      topic-init script creates the topic, HQ's does not.
 #   c. multicastGroup set: the env is present.
 #   d. bad udpPort / multicastGroup: helm exits non-zero and names the key.
-#   e. sensor-ingest Deployments are byte-identical default vs enabled.
+#   e. sensor-ingest Deployments are byte-identical default vs enabled, and
+#      each render has at least one of them.
+# A render that is empty, or from a helm run that exits non-zero, fails every
+# case that reads it, with helm's error lines in the FAIL message.
 # ===========================================================================
 set -u
 
@@ -41,6 +44,9 @@ import sys, yaml
 mode = sys.argv[1]
 raw = sys.stdin.read()
 docs = [d for d in yaml.safe_load_all(raw) if d]
+if not docs:
+    print("empty render")
+    sys.exit()
 objs = [(d["kind"], d["metadata"]["name"], d) for d in docs]
 ai = [(k, n, d) for k, n, d in objs if "-asterix-ingest-" in n]
 if mode == "off":
@@ -92,9 +98,25 @@ if not mc:
 print("ok" if not errs else "; ".join(errs))
 '
 
+# helm_out <values file or ""> -- the render on stdout, held in memory by the
+# caller and never written to disk. On a non-zero exit or an empty render it
+# prints nothing and returns 1, leaving a one-line reason in $TMPD/why.
+helm_out() {
+  local out st
+  if [ -n "$1" ]; then out="$(helm template t "$CHART" -f "$1" 2>"$TMPD/err")"
+  else out="$(helm template t "$CHART" 2>"$TMPD/err")"; fi
+  st=$?
+  if [ $st -ne 0 ] || [ -z "$out" ]; then
+    printf 'helm exit %s, %s bytes: %s' "$st" "${#out}" "$(tail -n 3 "$TMPD/err" | tr '\n' ' ')" > "$TMPD/why"
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
 render() { # <values file or ""> <mode>
-  if [ -n "$1" ]; then helm template t "$CHART" -f "$1" 2>/dev/null | "$PY" -c "$READ" "$2"
-  else helm template t "$CHART" 2>/dev/null | "$PY" -c "$READ" "$2"; fi
+  local out
+  out="$(helm_out "$1")" || { cat "$TMPD/why"; return; }
+  printf '%s\n' "$out" | "$PY" -c "$READ" "$2"
 }
 
 R="$(render "" off)"; [ "$R" = ok ] && pass "default: no asterix object, no topic" || fail "default: $R"
@@ -113,8 +135,21 @@ refuse "udpPort == metricsPort" asterixIngest.udpPort 8081
 refuse "multicastGroup 10.0.0.1" asterixIngest.multicastGroup 10.0.0.1
 refuse "multicastGroup not-an-ip" asterixIngest.multicastGroup not-an-ip
 
-D="$(helm template t "$CHART" 2>/dev/null | "$PY" "$HERE/sensor_ingest_docs.py" | sha256sum)"
-E="$(helm template t "$CHART" -f "$TMPD/on.yaml" 2>/dev/null | "$PY" "$HERE/sensor_ingest_docs.py" | sha256sum)"
-[ -n "$D" ] && [ "$D" = "$E" ] && pass "sensor-ingest Deployments identical default vs enabled" || fail "sensor-ingest differs: $D vs $E"
+# si_docs <values file or ""> -- the sensor-ingest Deployments of one render;
+# returns 1 with a reason in $TMPD/why when the render failed or has none.
+si_docs() {
+  local out docs
+  out="$(helm_out "$1")" || return 1
+  docs="$(printf '%s\n' "$out" | "$PY" "$HERE/sensor_ingest_docs.py" 2>"$TMPD/err")"
+  if [ $? -ne 0 ] || [ -z "$docs" ]; then
+    printf 'no sensor-ingest Deployment: %s' "$(tail -n 1 "$TMPD/err")" > "$TMPD/why"
+    return 1
+  fi
+  printf '%s' "$docs" | sha256sum
+}
+if ! D="$(si_docs "")"; then fail "sensor-ingest identity, default render: $(cat "$TMPD/why")"
+elif ! E="$(si_docs "$TMPD/on.yaml")"; then fail "sensor-ingest identity, enabled render: $(cat "$TMPD/why")"
+elif [ "$D" = "$E" ]; then pass "sensor-ingest Deployments present and identical default vs enabled"
+else fail "sensor-ingest differs: $D vs $E"; fi
 
 exit $rc
