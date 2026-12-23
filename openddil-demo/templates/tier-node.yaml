@@ -1,3 +1,4 @@
+{{- include "openddil.labelPolicyValidate" . }}
 {{- /*
    tier-node.yaml — the TIER PRESENTATION NODE (ADR-0032 §d, Arc 1 Phase 3)
 
@@ -797,6 +798,9 @@ spec:
             {{- if $root.Values.edgeAssignment.configMap }}
             {{- include "openddil.edgeAssignmentEnv" $root | nindent 12 }}
             {{- end }}
+{{- with (include "openddil.labelPolicyProjectorEnv" (dict "id" $tier.id "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
           resources:
             {{- toYaml $root.Values.projector.resources | nindent 12 }}
           volumeMounts:
@@ -1386,6 +1390,9 @@ spec:
 {{- with (include "openddil.pepHandleState.env" (dict "root" $root "name" (printf "%s-tier-pep-%s" $root.Release.Name $tier.id))) }}
 {{- . | nindent 12 }}
 {{- end }}
+{{- with (include "openddil.labelPolicyPepEnv" (dict "id" $tier.id "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
           ports:
             - containerPort: 8080
               name: http
@@ -1418,6 +1425,9 @@ spec:
 {{- with (include "openddil.pepHandleState.mount" (dict "root" $root "name" (printf "%s-tier-pep-%s" $root.Release.Name $tier.id))) }}
 {{- . | nindent 12 }}
 {{- end }}
+{{- with (include "openddil.labelPolicyMount" (dict "id" $tier.id "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
       volumes:
         - name: bundle-shared
           emptyDir:
@@ -1434,6 +1444,9 @@ spec:
         {{- . | nindent 8 }}
         {{- end }}
 {{- with (include "openddil.pepHandleState.volume" (dict "root" $root "name" (printf "%s-tier-pep-%s" $root.Release.Name $tier.id))) }}
+{{- . | nindent 8 }}
+{{- end }}
+{{- with (include "openddil.labelPolicyVolume" (dict "id" $tier.id "root" $root)) }}
 {{- . | nindent 8 }}
 {{- end }}
 {{- if not $tier.hasChildren }}

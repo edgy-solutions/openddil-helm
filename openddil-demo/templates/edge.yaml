@@ -1,3 +1,4 @@
+{{- include "openddil.labelPolicyValidate" . }}
 {{- /*
    edge.yaml — per-edge services. Loops over .Values.edges to produce one
    of each below per edge:
@@ -589,6 +590,9 @@ spec:
             - name: METRICS_URL
               value: {{ printf "http://localhost:%v/metrics" $root.Values.redpandaConnect.httpPort | quote }}
             {{- end }}
+{{- with (include "openddil.labelPolicyStampEnv" (dict "id" $edge.id "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
           {{- if $root.Values.relayStallProbe.enabled }}
           # STALL -> LIVENESS, two-term (see files/relay-stall-probe.sh).
           # Caveat: the mapper drops some input by design, so a window in
@@ -623,6 +627,9 @@ spec:
             - name: stall-probe
               mountPath: /probe
             {{- end }}
+{{- with (include "openddil.labelPolicyMount" (dict "id" $edge.id "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
           resources:
             {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
       volumes:
@@ -637,6 +644,9 @@ spec:
         {{- with (include "openddil.ontologyDeploymentVolume" $root) }}
         {{- . | nindent 8 }}
         {{- end }}
+{{- with (include "openddil.labelPolicyVolume" (dict "id" $edge.id "root" $root)) }}
+{{- . | nindent 8 }}
+{{- end }}
 ---
 {{- /* faust-edge's own app id -- ONE expression, read by the consumer-
    groups annotation below, FAUST_APP_ID in env, and the changelog topics
@@ -1130,6 +1140,9 @@ spec:
             {{- if $root.Values.edgeAssignment.configMap }}
             {{- include "openddil.edgeAssignmentEnv" $root | nindent 12 }}
             {{- end }}
+{{- with (include "openddil.labelPolicyProjectorEnv" (dict "id" $edge.id "root" $root)) }}
+{{- . | nindent 12 }}
+{{- end }}
           ports:
             - name: metrics
               containerPort: {{ $root.Values.projector.port }}
