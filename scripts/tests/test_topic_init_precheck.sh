@@ -50,12 +50,21 @@ grep -q -- 'no.such.key' "$TMP/hub-badkey.sh" || { echo "FAIL: could not build t
 sed "s/\"$T1|\(-p [0-9]* -r [0-9]*\)/\"$T1|\1 -c no.such.key=1/" "$TMP/hub.sh" > "$TMP/hub-badkey.sh"
 grep -qE "\"$T1\|-p [0-9]+ -r [0-9]+ -c no.such.key=1" "$TMP/hub-badkey.sh" || { echo "FAIL: could not build the bad-key copy"; exit 1; }
 printf 'echo no specs here\n' > "$TMP/empty.sh"
+T2=ingress-dlq
+grep -q "\"$T2|-p " "$TMP/hub.sh" || { echo "FAIL: $T2 not in the hub script"; exit 1; }
+# the key only one topic lists (the stub adds it for $T2) wanted by $T1; and a key nobody lists wanted by two topics
+sed "s/\"$T1|\(-p [0-9]* -r [0-9]*\)/\"$T1|\1 -c x.extra.key=1/" "$TMP/hub.sh" > "$TMP/hub-extrakey.sh"
+sed "s/\"$T1|\(-p [0-9]* -r [0-9]*\)/\"$T1|\1 -c no.such.key=1/; s/\"$T2|\(-p [0-9]* -r [0-9]*\)/\"$T2|\1 -c no.such.key=1/" "$TMP/hub.sh" > "$TMP/hub-badkey2.sh"
+grep -q 'x.extra.key' "$TMP/hub-extrakey.sh" && [ "$(grep -o 'no.such.key' "$TMP/hub-badkey2.sh" | wc -l)" -eq 2 ] || { echo "FAIL: could not build the key copies"; exit 1; }
 
 # Stub kafkactl; every call is recorded in $STUB_LOG.
 #   STUB_DOWN=1            every call exits 1 with a connection error
 #   STUB_EXISTING=all|none|"t1 t2"   topics that exist (default all)
 #   STUB_DIFF=topic:key    that live value differs from the spec
 #   STUB_SPECS=<file>      the script the live values are taken from
+#   STUB_READ_EMPTY="t.."  the listing names these, describe exits 0 and prints nothing
+#   STUB_READ_FAIL="t.."   the listing names these, describe exits 1 with $STUB_ERR on stderr
+#   STUB_EXTRA=topic:key   that topic lists one more key than the others
 cat > "$TMP/bin/kafkactl" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
@@ -64,7 +73,13 @@ if [ -n "${STUB_DOWN:-}" ]; then
   echo "failed to create cluster admin: kafka: client has run out of available brokers"; exit 1
 fi
 case "$1 $2" in
-  "get topics") echo "TOPIC PARTITIONS REPLICATION FACTOR" ;;
+  "get topics")
+    echo "TOPIC PARTITIONS REPLICATION FACTOR"
+    case "${STUB_EXISTING:-all}" in
+      all) grep -oE '"[a-z0-9._-]+\|-p [0-9]+ ' "$STUB_SPECS" | sed 's/^"//; s/|.*//' ;;
+      none) ;;
+      *) for n in $STUB_EXISTING; do echo "$n"; done ;;
+    esac | awk '{print $1, 1, 1}' ;;
   "describe topic")
     t="$3"
     case "${STUB_EXISTING:-all}" in
@@ -72,7 +87,10 @@ case "$1 $2" in
       none) echo "topic '$t' does not exist"; exit 1 ;;
       *) case " $STUB_EXISTING " in *" $t "*) ;; *) echo "topic '$t' does not exist"; exit 1 ;; esac ;;
     esac
+    case " ${STUB_READ_EMPTY:-} " in *" $t "*) exit 0 ;; esac
+    case " ${STUB_READ_FAIL:-} " in *" $t "*) echo "${STUB_ERR:-describe failed}" >&2; exit 1 ;; esac
     echo "CONFIG VALUE"
+    [ "${STUB_EXTRA:-}" = "" ] || [ "${STUB_EXTRA%%:*}" != "$t" ] || echo "${STUB_EXTRA#*:} 1"
     # the spec's own keys at the spec's values, then the keys the broker lists
     # for every topic at a default (the chart's keys are all among them)
     {
@@ -117,16 +135,16 @@ spec_names() { grep -oE "$SPEC_RE" "$TMP/hub.sh" | sed 's/^"//; s/|.*//'; }
 suite() {
   # 1. everything exists at the wanted values
   run all-present "$TMP/hub.sh" STUB_EXISTING=all
-  expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS broker=$B"
+  expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
   expect_none '^PRECHECK_WOULD\|^PRECHECK_NOT'
   # 2. one topic missing: its create is not checked
   run one-missing "$TMP/hub.sh" STUB_EXISTING="$(spec_names | grep -vx "$T1" | tr '\n' ' ')"
   expect_rc 3; expect_line "PRECHECK_NOT_CHECKED topic=$T1 step=create reason=broker_does_not_validate"
-  expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=0 topics=$NTOPICS broker=$B"
+  expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=0 topics=$NTOPICS described=$((NTOPICS - 1)) read_failed=0 broker=$B"
   # 3. a wanted key the broker does not list: would fail
   run unknown-key-present "$TMP/hub-badkey.sh" STUB_EXISTING=all
   expect_rc 1; expect_line "PRECHECK_WOULD_FAIL topic=$T1 step=alter reason=unknown_key key=no.such.key"
-  expect_line "PRECHECK_RESULT would_fail=1 not_checked=0 would_change=0 topics=$NTOPICS broker=$B"
+  expect_line "PRECHECK_RESULT would_fail=1 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
   # 3b. the same key on a missing topic is checked against another topic's list
   run unknown-key-missing-topic "$TMP/hub-badkey.sh" STUB_EXISTING="$(spec_names | grep -vx "$T1" | tr '\n' ' ')"
   expect_rc 1; expect_line "PRECHECK_WOULD_FAIL topic=$T1 step=alter reason=unknown_key key=no.such.key"
@@ -134,15 +152,47 @@ suite() {
   # 3c. nothing exists: keys cannot be checked
   run none-present "$TMP/hub-badkey.sh" STUB_EXISTING=none
   expect_rc 3; expect_none '^PRECHECK_WOULD_FAIL'
-  expect_line "PRECHECK_RESULT would_fail=0 not_checked=$NTOPICS would_change=0 topics=$NTOPICS broker=$B"
+  expect_line "PRECHECK_RESULT would_fail=0 not_checked=$NTOPICS would_change=0 topics=$NTOPICS described=0 read_failed=0 broker=$B"
   # 4. a live value differs: reported, counted as not checked
   run value-differs "$TMP/hub.sh" STUB_EXISTING=all STUB_DIFF="$T1:retention.ms"
   expect_rc 3; expect_line "PRECHECK_WOULD_CHANGE topic=$T1 key=retention.ms live=changed wanted=-1"
-  expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=1 topics=$NTOPICS broker=$B"
+  expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=1 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
   # 5. the broker does not answer
   run broker-down "$TMP/hub.sh" STUB_DOWN=1
-  expect_rc 2; expect_line "PRECHECK_BROKER_UNREACHABLE broker=$B"
+  expect_rc 2; expect_line "PRECHECK_BROKER_UNREACHABLE_OR_REFUSED broker=$B"
   expect_none '^PRECHECK_WOULD_FAIL\|^PRECHECK_RESULT'
+  # A. the listing names a topic and its describe answers nothing: unread, not absent
+  run read-empty "$TMP/hub.sh" STUB_EXISTING=all STUB_READ_EMPTY="$T1"
+  expect_rc 5; expect_line "PRECHECK_READ_FAILED topic=$T1 step=describe reason=empty_answer detail=\"\""
+  expect_none "step=create"
+  expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$((NTOPICS - 1)) read_failed=1 broker=$B"
+  # B. describe exits 1 with a line on stderr; and a 300-character line holding a double quote
+  run read-exit1 "$TMP/hub.sh" STUB_EXISTING=all STUB_READ_FAIL="$T1" STUB_ERR="not authorized: no access"
+  expect_rc 5; expect_line "PRECHECK_READ_FAILED topic=$T1 step=describe reason=exit_1 detail=\"not authorized: no access\""
+  long="a\"$(printf 'b%.0s' $(seq 298))"
+  run read-long-detail "$TMP/hub.sh" STUB_EXISTING=all STUB_READ_FAIL="$T1" STUB_ERR="$long"
+  expect_rc 5
+  det=$(printf '%s\n' "$LAST" | sed -n 's/^PRECHECK_READ_FAILED .* detail="\(.*\)"$/\1/p')
+  [ "${#det}" -eq 160 ] || { echo "FAIL: detail is ${#det} characters, expected 160"; FAIL=1; }
+  case "$det" in *\"*) echo "FAIL: detail holds a double quote"; FAIL=1 ;; esac
+  # C. a topic not in the listing: the create line, and no describe call for it
+  run absent-no-describe "$TMP/hub.sh" STUB_EXISTING="$(spec_names | grep -vx "$T1" | tr '\n' ' ')"
+  expect_line "PRECHECK_NOT_CHECKED topic=$T1 step=create reason=broker_does_not_validate"
+  ! grep -q "^describe topic $T1 " "$TMP/calls.log" || { echo "FAIL: a describe call for the absent topic $T1"; FAIL=1; }
+  # D. the known keys are the union over the described topics
+  run union-known-keys "$TMP/hub-extrakey.sh" STUB_EXISTING=all STUB_EXTRA="ingress-dlq:x.extra.key"
+  expect_none "PRECHECK_WOULD_FAIL topic=$T1 .*key=x.extra.key"
+  run union-unknown-both "$TMP/hub-badkey2.sh" STUB_EXISTING=all
+  expect_rc 1
+  [ "$(printf '%s\n' "$LAST" | grep -c 'PRECHECK_WOULD_FAIL .*key=no.such.key')" -eq 2 ] || { echo "FAIL: expected one would-fail per wanting topic"; FAIL=1; }
+  # F. a mix of absent, read-failed and described topics
+  mix_exist="$(spec_names | grep -vx "$T1" | tr '\n' ' ')"
+  run mix "$TMP/hub.sh" STUB_EXISTING="$mix_exist" STUB_READ_FAIL="$T2"
+  expect_rc 5
+  expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=0 topics=$NTOPICS described=$((NTOPICS - 2)) read_failed=1 broker=$B"
+  run mix-with-would-fail "$TMP/hub-badkey2.sh" STUB_EXISTING="$mix_exist" STUB_READ_FAIL="$T2"
+  expect_rc 1
+  printf '%s\n' "$LAST" | grep -q '^PRECHECK_RESULT would_fail=[1-9].* described='"$((NTOPICS - 2))"' read_failed=1 ' || { echo "FAIL: mixed result line"; FAIL=1; }
   # 6. no spec in the file; and a wrong argument count
   run no-spec "$TMP/empty.sh"
   expect_rc 2
@@ -153,10 +203,10 @@ suite
 echo "read-only proof: calls=$CALLS non-read=$VIOLATIONS runs=$RUNS"
 [ "$VIOLATIONS" -eq 0 ] || { echo "FAIL: $VIOLATIONS call(s) other than get/describe"; FAIL=1; }
 [ "$CALLS" -gt 100 ] || { echo "FAIL: only $CALLS calls recorded; the proof would be vacuous"; FAIL=1; }
-[ "$RUNS" -eq 9 ] || { echo "FAIL: ran $RUNS of 9 cases"; FAIL=1; }
+[ "$RUNS" -eq 17 ] || { echo "FAIL: ran $RUNS of 17 cases"; FAIL=1; }
 
 # Control 1: a copy that issues one alter (bypassing the call builder) must make the proof fail.
-awk '{print} /^if ! kc get topics/ && !d {getline; print; getline; print; getline; print; print "BROKERS=\"$BROKER\" \"${KAFKACTL:-kafkactl}\" alter topic probe -c a=b >/dev/null 2>&1"; d=1}' "$PRECHECK" > "$TMP/control-alter.sh"
+awk '{print} /^if ! listing=/ && !d {getline; print; getline; print; getline; print; print "BROKERS=\"$BROKER\" \"${KAFKACTL:-kafkactl}\" alter topic probe -c a=b >/dev/null 2>&1"; d=1}' "$PRECHECK" > "$TMP/control-alter.sh"
 grep -q 'alter topic probe' "$TMP/control-alter.sh" || { echo "FAIL: control copy not built"; FAIL=1; }
 c_calls=0; c_viol=0
 SAVE_V=$VIOLATIONS; SAVE_C=$CALLS; VIOLATIONS=0; CALLS=0

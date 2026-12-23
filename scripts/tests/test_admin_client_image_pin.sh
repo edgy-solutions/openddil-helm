@@ -52,7 +52,10 @@ all() {
   local chart="$1"
   check "$chart" default pinned
   check "$chart" tiers-and-link-control pinned --set tierNode.enabled=true --set linkControl.enabled=true
-  check "$chart" mirror-values pinned -f "$MIRROR_VALUES"
+  # Shows only that the rendered lines carry the values.yaml digest under the
+  # mirror's registry name. It does NOT show that the mirror holds that digest:
+  # a mirror copy has its own, which the mirror script's pinned values file supplies.
+  check "$chart" mirror-values-render-only pinned -f "$MIRROR_VALUES"
   check "$chart" digest-emptied tag --set kafkaTool.image.digest=
 }
 all "$CHART"

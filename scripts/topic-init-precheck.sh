@@ -14,8 +14,10 @@
 # What it can tell, measured on a one-node Redpanda v26.1.7 with kafkactl
 # v5.22.0:
 #   - a wanted config key the broker does not know: the real alter fails on it
-#     (step=alter reason=unknown_key). The known keys are those the broker lists
-#     for a topic that exists; with no topic present they cannot be listed.
+#     (step=alter reason=unknown_key). The known keys are the union of the keys
+#     listed for every topic that was described, not the first topic's only: a
+#     key the broker lists for any topic is a key it knows. With no topic
+#     described, keys are not checked.
 # What it cannot tell:
 #   - whether a missing topic's create would succeed: the broker's
 #     --validate-only accepts bad keys, bad values and impossible replica
@@ -23,18 +25,26 @@
 #     (PRECHECK_NOT_CHECKED reason=broker_does_not_validate);
 #   - whether a changed value would be accepted: it is reported as
 #     PRECHECK_WOULD_CHANGE and counted as not checked.
+# A topic the broker lists but whose describe fails or answers nothing is
+# PRECHECK_READ_FAILED (not "missing", and none of its keys are judged).
 # Partition counts are not reported here: scripts/check-topic-partitions.sh does.
+#
+# The script passes no sign-in settings to the client, so it reaches only a
+# broker that needs none, or one whose settings are in the admin client's own
+# configuration; a broker that refuses the session and one that cannot be
+# reached look the same here (PRECHECK_BROKER_UNREACHABLE_OR_REFUSED).
 #
 # It has been run against a local broker only. A "would not fail" answer is
 # what the broker listed at that moment, not a promise about the upgrade.
 #
-# Exit: 0 nothing would fail, nothing unchecked; 1 at least one would fail;
-#       2 usage error or broker unreachable; 3 nothing would fail but
-#       something is not checked; 4 internal: a write verb was asked for.
-# Output: PRECHECK_BROKER_UNREACHABLE, PRECHECK_WOULD_FAIL,
-#         PRECHECK_NOT_CHECKED, PRECHECK_WOULD_CHANGE, and a last line
-#         PRECHECK_RESULT would_fail=<n> not_checked=<n> would_change=<n>
-#         topics=<n> broker=<b>
+# Exit: 1 at least one step would fail; 5 nothing would fail but a topic the
+#       broker lists could not be read; 3 nothing would fail but something is
+#       not checked; 0 nothing would fail, nothing unchecked; 2 usage error or
+#       broker unreachable or refused; 4 internal: a write verb was asked for.
+# Output: PRECHECK_BROKER_UNREACHABLE_OR_REFUSED, PRECHECK_WOULD_FAIL,
+#         PRECHECK_NOT_CHECKED, PRECHECK_READ_FAILED, PRECHECK_WOULD_CHANGE, and
+#         a last line PRECHECK_RESULT would_fail=<n> not_checked=<n>
+#         would_change=<n> topics=<n> described=<n> read_failed=<n> broker=<b>
 # ===========================================================================
 set -u
 
@@ -56,30 +66,45 @@ kc() {
 specs=$(grep -oE '"[a-z0-9._-]+\|-p [0-9]+ [^"]*"' "$SCRIPT" | tr -d '"')
 if [ -z "$specs" ]; then echo "usage: no topic spec in $SCRIPT" >&2; exit 2; fi
 
-if ! kc get topics >/dev/null 2>&1; then
-  echo "PRECHECK_BROKER_UNREACHABLE broker=$BROKER"
+if ! listing=$(kc get topics 2>/dev/null); then
+  echo "PRECHECK_BROKER_UNREACHABLE_OR_REFUSED broker=$BROKER"
   exit 2
 fi
+# The topic names the broker has (the first column, minus the header row).
+have_names=$(printf '%s\n' "$listing" | awk 'NR > 1 && $1 != "TOPIC" && NF {print $1}')
 
-would_fail=0; not_checked=0; would_change=0; topics=0; known=""
+would_fail=0; not_checked=0; would_change=0; topics=0; described=0; read_failed=0
+known=""
 
-
-# The broker's all-configs listing of one topic, as "key value" lines. Empty
-# when the topic does not exist.
-configs_of() {
-  kc describe topic "$1" --all-configs 2>/dev/null \
-    | awk '/^CONFIG[ \t]/ {on=1; next} on && NF==0 {exit} on {print $1, $2}'
+# One describe call. Sets D_RC, D_ERR (stderr) and D_CFG ("key value" lines
+# from the all-configs listing), without a temp file: stdout travels on fd 3,
+# stderr is captured, and both come back in one string split at a marker.
+D_RC=0; D_ERR=""; D_CFG=""
+describe_one() {
+  local res rest out
+  res=$( { e=$(kc describe topic "$1" --all-configs 2>&1 1>&3 3>&-); printf '\036%s\036%s' "$?" "$e"; } 3>&1 )
+  out="${res%%$'\036'*}"; rest="${res#*$'\036'}"
+  D_RC="${rest%%$'\036'*}"; D_ERR="${rest#*$'\036'}"
+  D_CFG=$(printf '%s\n' "$out" | awk '/^CONFIG[ \t]/ {on=1; next} on && NF==0 {exit} on {print $1, $2}')
 }
 
-# Pass 1: which topics exist; the known-key list comes from the first one.
+# Pass 1: describe every spec topic the broker lists; the known keys are the
+# union over all of them.
 declare -A LIVE
+declare -A FAILED
 while IFS= read -r spec; do
   [ -n "$spec" ] || continue
   t="${spec%%|*}"
-  out=$(configs_of "$t")
-  if [ -n "$out" ]; then
-    LIVE[$t]="$out"
-    [ -n "$known" ] || known=$(printf '%s\n' "$out" | awk '{print $1}')
+  printf '%s\n' "$have_names" | grep -qxF -- "$t" || continue
+  describe_one "$t"
+  if [ "$D_RC" -eq 0 ] && [ -n "$D_CFG" ]; then
+    LIVE[$t]="$D_CFG"
+    described=$((described + 1))
+    known=$(printf '%s\n%s\n' "$known" "$(printf '%s\n' "$D_CFG" | awk '{print $1}')" | awk 'NF && !s[$0]++')
+  else
+    if [ "$D_RC" -ne 0 ]; then reason="exit_$D_RC"; else reason="empty_answer"; fi
+    detail="${D_ERR%%$'\n'*}"; detail="${detail//\"/\'}"; detail="${detail:0:160}"
+    FAILED[$t]="$reason|$detail"
   fi
 done <<< "$specs"
 
@@ -89,6 +114,11 @@ while IFS= read -r spec; do
   t="${spec%%|*}"; args="${spec#*|}"
   topics=$((topics + 1))
   wanted=$(printf '%s\n' "$args" | grep -oE -- '-c [^ ]+' | sed 's/^-c //')
+  if [ -n "${FAILED[$t]+x}" ]; then
+    echo "PRECHECK_READ_FAILED topic=$t step=describe reason=${FAILED[$t]%%|*} detail=\"${FAILED[$t]#*|}\""
+    read_failed=$((read_failed + 1))
+    continue
+  fi
   if [ -z "${LIVE[$t]+x}" ]; then
     echo "PRECHECK_NOT_CHECKED topic=$t step=create reason=broker_does_not_validate"
     not_checked=$((not_checked + 1))
@@ -112,7 +142,8 @@ while IFS= read -r spec; do
   done <<< "$wanted"
 done <<< "$specs"
 
-echo "PRECHECK_RESULT would_fail=$would_fail not_checked=$not_checked would_change=$would_change topics=$topics broker=$BROKER"
+echo "PRECHECK_RESULT would_fail=$would_fail not_checked=$not_checked would_change=$would_change topics=$topics described=$described read_failed=$read_failed broker=$BROKER"
 [ "$would_fail" -eq 0 ] || exit 1
+[ "$read_failed" -eq 0 ] || exit 5
 [ "$not_checked" -eq 0 ] || exit 3
 exit 0
