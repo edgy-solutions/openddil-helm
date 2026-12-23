@@ -242,17 +242,25 @@ jobs:
       # openddil.io/consumer-topics and openddil.io/forwards-topics on every workload that carries them: grammar,
       # placement, brokers, each consumer bound to its groups' brokers, the bridges against the connect.yaml they
       # mount, and each config-backed consumer against what the render gives its process; the projector map is
-      # held against the projector checkout's config. Renders are piped, never saved. BASE_CHART is not set here.
+      # held against the projector checkout's config, and the regional app's typed topic names against the source
+      # file of the tactical-agents checkout (both checkouts are the default branch, not the deployed image).
+      # Renders are piped, never saved. BASE_CHART is not set here: case T0 compares one change with its own
+      # base, so it is run by hand for the change that adds or alters these annotations, and would fail on
+      # every later chart change if a base were pinned here.
       - name: Topic annotations render test
         env:
           PROJECTOR_CONFIG: ${{ github.workspace }}/produces-repos/openddil-projector/src/config/projector_config.yaml
+          REGIONAL_SOURCE_APP: ${{ github.workspace }}/produces-repos/openddil-tactical-agents/regional/source_app.py
         run: bash scripts/tests/test_topic_annotations_render.sh
 
-      # Two plants, each of which must make the test exit non-zero AND print the case it breaks: (1) the bridge's
-      # forwards-topics line removed from edge.yaml, (2) one topic of the projector map changed.
+      # Four plants, each of which must make the test exit non-zero AND print the case it breaks: (1) the bridge's
+      # forwards-topics line removed from edge.yaml, (2) one topic of the projector map changed, (3) one of the
+      # regional app's typed topic names changed in regional.yaml, (4) the logistics simulator's Deployment
+      # renamed, so that family renders nothing.
       - name: Topic annotations red-check
         env:
           PROJECTOR_CONFIG: ${{ github.workspace }}/produces-repos/openddil-projector/src/config/projector_config.yaml
+          REGIONAL_SOURCE_APP: ${{ github.workspace }}/produces-repos/openddil-tactical-agents/regional/source_app.py
         run: |
           plant() { # label, expected line, chart copy
             if CHART="$3" bash scripts/tests/test_topic_annotations_render.sh > /tmp/ta-red.log 2>&1; then
@@ -270,6 +278,16 @@ jobs:
           cmp -s openddil-demo/templates/_helpers.tpl /tmp/ta-map/templates/_helpers.tpl \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
           plant "projector map topic changed" "FAIL T8 projector topics [fixture]" /tmp/ta-map
+          cp -r openddil-demo /tmp/ta-reg
+          sed -i 's#(list "derived-sustainment" "asset-telemetry-windows"#(list "derived-sustainmentz" "asset-telemetry-windows"#' /tmp/ta-reg/templates/regional.yaml
+          cmp -s openddil-demo/templates/regional.yaml /tmp/ta-reg/templates/regional.yaml \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          plant "regional topic name changed" "FAIL T7c faust-regional names [fixture]" /tmp/ta-reg
+          cp -r openddil-demo /tmp/ta-sim
+          sed -i 's#^  name: {{ .Release.Name }}-logistics-sim$#  name: {{ .Release.Name }}-logistics-simz#' /tmp/ta-sim/templates/logistics-sim.yaml
+          cmp -s openddil-demo/templates/logistics-sim.yaml /tmp/ta-sim/templates/logistics-sim.yaml \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          plant "a consumer family renders nothing" "FAIL T7 logistics-sim [fixture]: 0 rendered" /tmp/ta-sim
 
       # The consumer groups the fixture render declares, against a committed list a template change updates in the
       # same pull request, and the one-owner rule. Not a comparison with a running deployment.

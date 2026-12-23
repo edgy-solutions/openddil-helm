@@ -17,17 +17,26 @@
 #   T1  grammar of all four keys: one "/" per token, broker id and name
 #       patterns, no token repeated within one annotation.
 #   T2  placement: none of the four keys is in any pod template.
-#   T3  every token's broker id is a broker the render has.
+#   T3  every token's broker id is a broker the render has. The one excused
+#       case (a bridge whose own output address dials a broker the render
+#       lacks) is held to the T3_DANGLING table: the shape, the bridge, the
+#       broker and the token count. Anything outside the table fails.
 #   T4  every workload with consumer-groups has consumer-topics, on the same
-#       broker ids as its groups. Exceptions are named with a count.
+#       broker ids as its groups. Exceptions are named with a count. A shape
+#       with no consumer fails.
 #   T5  each bridge's topics equal the topics of the connect.yaml it mounts;
-#       forwards-topics sit on the parent broker.
+#       forwards-topics sit on the parent broker. A shape with no bridge fails.
 #   T6  no workload other than a bridge carries forwards-topics.
-#   T7  config-backed consumers equal what the render gives the process.
+#   T7  config-backed consumers equal what the render gives the process. A
+#       family that renders no workload fails, unless the ABSENT table names
+#       it for that shape; a family the table names that renders fails too.
+#       T7c: the regional app's typed topic names against the app's own
+#       source file when REGIONAL_SOURCE_APP is set. Without it, NOT RUN.
 #   T8  the projectors: the expected topic set; T8c against the projector
 #       repository's config when PROJECTOR_CONFIG is set.
 #
-# Env: CHART (default ../../openddil-demo), BASE_CHART, PROJECTOR_CONFIG.
+# Env: CHART (default ../../openddil-demo), BASE_CHART, PROJECTOR_CONFIG,
+# REGIONAL_SOURCE_APP (openddil-tactical-agents regional/source_app.py).
 # Exit: 0 all pass, 1 a failure, 2 not run (no helm or no PyYAML).
 # ===========================================================================
 set -u
@@ -37,6 +46,7 @@ CHART="${CHART:-$HERE/../../openddil-demo}"
 export CHART
 export BASE_CHART="${BASE_CHART:-}"
 export PROJECTOR_CONFIG="${PROJECTOR_CONFIG:-}"
+export REGIONAL_SOURCE_APP="${REGIONAL_SOURCE_APP:-}"
 export FIXTURE="$HERE/../produces-fixture-values.yaml"
 export KUBECONFIG=/dev/null
 
@@ -70,11 +80,12 @@ projector-telemetry-latest=telemetry-latest-state
 projector-telemetry-windows=asset-telemetry-windows"
 
 READER='
-import copy, json, os, re, subprocess, sys, tempfile, yaml
+import ast, collections, copy, json, os, re, subprocess, sys, tempfile, yaml
 
 CHART = os.environ["CHART"]
 BASE = os.environ.get("BASE_CHART", "")
 PCONF = os.environ.get("PROJECTOR_CONFIG", "")
+RSRC = os.environ.get("REGIONAL_SOURCE_APP", "")
 FIXTURE = os.environ["FIXTURE"]
 REL = "t"
 NEW_KEYS = ["openddil.io/forwards-topics", "openddil.io/consumer-topics"]
@@ -128,6 +139,47 @@ SHAPES = [
     ("egress-config", ["-f", FIXTURE, "-f", extra, "--set", "egress.tak.enabled=true"]),
 ]
 FIXTURE_SHAPE = "fixture"
+
+# The families of case T7 that a shape renders no workload of, by the shape. A family that renders nothing
+# and is not named here fails; a family named here that renders fails too, so a stale row cannot stay.
+ABSENT = {
+    "defaults": {"tier-projector", "egress-gate-c2", "egress-cot-adapter-c2"},
+    "tier-node": {"egress-gate-c2", "egress-cot-adapter-c2"},
+    "fixture": {"egress-cot-adapter-c2"},
+    "link-control": {"egress-cot-adapter-c2"},
+    "egress-config": set(),
+}
+
+# The one excused case of T3: forwards-topics tokens on a bridge whose own output address dials a broker
+# the render lacks. Held to the shape, the bridge, the broker it dials and the token count. This is the
+# default tier list, whose two region tiers name a parent with no broker. When a chart change stops
+# rendering those two relays, this case fails until the table is emptied: take the rows out then.
+T3_DANGLING = {
+    "tier-node": {("tier-uplink-region-east", "root"): 14, ("tier-uplink-region-west", "root"): 14},
+}
+
+
+def regional_literals(path):
+    """The topic names the regional app types in its source file, by the function that builds each app."""
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    found = {}
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "topic" and node.args:
+                a = node.args[0]
+                if isinstance(a, ast.Constant) and isinstance(a.value, str):
+                    found.setdefault(fn.name, set()).add(a.value)
+    return found
+
+
+REGIONAL = None
+if RSRC:
+    try:
+        REGIONAL = regional_literals(RSRC)
+    except Exception as e:
+        REGIONAL = {"error": str(e)}
 
 # ---- the projector map, as typed here ----
 exp_pairs = os.environ["EXPECTED_PAIRS"].split()
@@ -252,12 +304,17 @@ def check_shape(shape, docs, fixture_bridges):
             for t in tokens(ann(d).get(k)):
                 if "/" in t and split_tok(t)[0] not in brokers:
                     if k == "openddil.io/forwards-topics" and dangling.get(short(d)) == split_tok(t)[0]:
-                        exc.append(short(d))
+                        exc.append((short(d), split_tok(t)[0]))
                     else:
                         bad.append(f"{short(d)} {k}: {t}")
     out("FAIL" if bad else "PASS", "T3 brokers", shape, "; ".join(bad[:4]) if bad else f"{len(brokers)} brokers")
-    if exc:
-        print(f"EXCEPTION T3 [{shape}]: {len(exc)} forwards-topics token(s) on {len(set(exc))} bridge(s) name a parent broker the render lacks, the same one the output address of the bridge itself dials: {sorted(set(exc))}")
+    got_exc = dict(collections.Counter(exc))
+    want_exc = T3_DANGLING.get(shape, {})
+    if got_exc != want_exc:
+        out("FAIL", "T3 excused tokens", shape, f"the table holds {sorted(want_exc.items())}, the render gives {sorted(got_exc.items())}")
+    elif got_exc:
+        out("PASS", "T3 excused tokens", shape, f"{len(exc)} tokens on {len(got_exc)} bridges, as the table holds")
+        print(f"EXCEPTION T3 [{shape}]: {len(exc)} forwards-topics token(s) on {len(got_exc)} bridge(s) name a parent broker the render lacks, the same one the output address of the bridge itself dials: {sorted(got_exc)}")
 
     # T4 every consumer is bound
     bad, exc = [], []
@@ -289,6 +346,8 @@ def check_shape(shape, docs, fixture_bridges):
     msg = f"{nconsumers} consumers"
     if bad:
         out("FAIL", "T4 consumers bound", shape, "; ".join(bad[:4]))
+    elif not nconsumers:
+        out("FAIL", "T4 consumers bound", shape, "0 consumers rendered")
     else:
         out("PASS", "T4 consumers bound", shape, msg)
     if exc:
@@ -329,7 +388,7 @@ def check_shape(shape, docs, fixture_bridges):
             if got_f != want_f:
                 bad.append(f"{name}: forwards-topics differ from connect.yaml ({sorted(got_f ^ want_f)[:3]})")
     if not bridges:
-        print(f"EXCEPTION T5 [{shape}]: 0 bridges rendered")
+        out("FAIL", "T5 bridges", shape, "0 bridges rendered")
     else:
         out("FAIL" if bad else "PASS", "T5 bridges", shape, "; ".join(bad[:4]) if bad else f"{len(bridges)} bridges")
 
@@ -340,7 +399,15 @@ def check_shape(shape, docs, fixture_bridges):
 
     # T7 config-backed consumers
     def t7(label, bad, n):
-        out("FAIL" if bad else "PASS", f"T7 {label}", shape, "; ".join(bad[:4]) if bad else f"{n} workload(s)")
+        absent = label in ABSENT[shape]
+        if not n and absent:
+            print(f"EXCEPTION T7 {label} [{shape}]: 0 rendered, as the ABSENT table holds for this shape")
+        elif not n:
+            out("FAIL", f"T7 {label}", shape, "0 rendered, and the ABSENT table does not name it for this shape")
+        elif absent:
+            out("FAIL", f"T7 {label}", shape, f"{n} rendered, but the ABSENT table names it for this shape")
+        else:
+            out("FAIL" if bad else "PASS", f"T7 {label}", shape, "; ".join(bad[:4]) if bad else f"{n} workload(s)")
 
     def consumed(d):
         return toks_by_broker(ann(d).get("openddil.io/consumer-topics"))
@@ -358,15 +425,12 @@ def check_shape(shape, docs, fixture_bridges):
             got = consumed(d)
             if not want or set().union(*got.values()) != want or len(got) != 1:
                 bad.append(f"{short(d)}: {sorted(set().union(*got.values()) ^ want)[:3]}")
-    if n:
-        t7("tier-projector", bad, n)
-    else:
-        print(f"EXCEPTION T7 tier-projector [{shape}]: 0 rendered")
+    t7("tier-projector", bad, n)
 
     for label, wname, envn in (("logistics-sim", "logistics-sim", "LOGISTICS_SIM_INPUT_TOPIC"), ("asset-registry-service", "asset-registry-service", "ASSET_REGISTRY_INPUT_TOPIC")):
         d = by_short.get(wname)
         if not d:
-            print(f"EXCEPTION T7 {label} [{shape}]: 0 rendered")
+            t7(label, [], 0)
             continue
         v = env_of(d, envn)
         gb = {split_tok(t)[0] for t in tokens(ann(d).get("openddil.io/consumer-groups"))}
@@ -374,7 +438,7 @@ def check_shape(shape, docs, fixture_bridges):
         got = set(tokens(ann(d).get("openddil.io/consumer-topics")))
         t7(label, [] if v and got == want else [f"{wname}: {sorted(got ^ want)[:3]}"], 1)
 
-    bad, n = [], 0
+    bad, badc, n = [], [], 0
     for d in workloads:
         if d["kind"] == "Deployment" and "-faust-regional-" in d["metadata"]["name"]:
             n += 1
@@ -383,10 +447,38 @@ def check_shape(shape, docs, fixture_bridges):
             for envn in ("REGIONAL_FAN_IN_TOPIC", "REGIONAL_ASSET_REGISTRY_TOPIC"):
                 if env_of(d, envn) not in gotn:
                     bad.append(f"{short(d)}: {envn} value {env_of(d, envn)} not among the tokens")
-    if n:
-        t7("faust-regional", bad, n)
-    else:
-        print(f"EXCEPTION T7 faust-regional [{shape}]: 0 rendered")
+            if REGIONAL is None:
+                continue
+            # T7c: per broker, the names the annotation carries against the names the app reads there: the
+            # literals of the app that reads that broker, the two names the render hands it by variable, and
+            # nothing else but the topics the aggregator app makes for itself (its group id, a dash, a suffix).
+            if set(REGIONAL) != {"make_source_app", "make_hq_source_app"}:
+                badc.append(f"{short(d)}: the source file gives topic literals in {sorted(REGIONAL)}, not in the two app builders")
+                continue
+            want = {}
+            agg = None
+            for g in tokens(ann(d).get("openddil.io/consumer-groups")):
+                b, gid = split_tok(g)
+                want.setdefault(b, set())
+                if gid.endswith("-aggregator"):
+                    agg = gid
+                    want[b].add(env_of(d, "REGIONAL_FAN_IN_TOPIC"))
+                elif gid.endswith("-hq-source"):
+                    want[b] |= REGIONAL["make_hq_source_app"] | {env_of(d, "REGIONAL_ASSET_REGISTRY_TOPIC")}
+                else:
+                    want[b] |= REGIONAL["make_source_app"]
+            gotb = {}
+            for t in got:
+                b, name = split_tok(t)
+                if agg and name.startswith(agg + "-"):
+                    continue
+                gotb.setdefault(b, set()).add(name)
+            if gotb != want:
+                diff = sorted(f"{b}/{x}" for b in set(gotb) | set(want) for x in gotb.get(b, set()) ^ want.get(b, set()))
+                badc.append(f"{short(d)}: {diff[:4]}")
+    t7("faust-regional", bad, n)
+    if n and REGIONAL is not None:
+        out("FAIL" if badc else "PASS", "T7c faust-regional names", shape, "; ".join(badc[:4]) if badc else f"{n} workload(s) against the app source")
 
     d = by_short.get("egress-gate-c2")
     if d:
@@ -397,7 +489,7 @@ def check_shape(shape, docs, fixture_bridges):
         got = {split_tok(t)[1] for t in tokens(ann(d).get("openddil.io/consumer-topics"))}
         t7("egress-gate-c2", [] if got == want and None not in want else [f"{sorted(got ^ want, key=str)[:3]}"], 1)
     else:
-        print(f"EXCEPTION T7 egress-gate-c2 [{shape}]: 0 rendered")
+        t7("egress-gate-c2", [], 0)
 
     d = by_short.get("egress-cot-adapter-c2")
     if d:
@@ -405,7 +497,7 @@ def check_shape(shape, docs, fixture_bridges):
         got = set(tokens(ann(d).get("openddil.io/consumer-topics")))
         t7("egress-cot-adapter-c2", [] if got == want else [f"{sorted(got ^ want)[:3]}"], 1)
     else:
-        print(f"EXCEPTION T7 egress-cot-adapter-c2 [{shape}]: 0 rendered")
+        t7("egress-cot-adapter-c2", [], 0)
 
     if shape == "egress-config":
         for label, wname, fields in (("egress-assembler", "egress-assembler", ("trigger_topic", "parts_topic", "posture_topic")), ("egress-forwarder", "egress-forwarder", ("sink_topic",))):
@@ -503,6 +595,12 @@ if PCONF:
     out("PASS" if ok else "FAIL", "T8c map equals projector config", "all", f"{len(found)} pairs in the file + 1" + ("" if ok else f"; differ: {sorted(want ^ set(exp_pairs))[:4]}"))
 else:
     print("NOT RUN T8c: set PROJECTOR_CONFIG to the openddil-projector src/config/projector_config.yaml")
+
+if not RSRC:
+    print("NOT RUN T7c: set REGIONAL_SOURCE_APP to the openddil-tactical-agents regional/source_app.py")
+elif "error" in REGIONAL:
+    out("FAIL", "T7c source file", "all", "cannot read " + RSRC + ": " + REGIONAL["error"])
+    REGIONAL = None
 
 if not BASE:
     print("NOT RUN T0: set BASE_CHART to a checkout of the base chart")
