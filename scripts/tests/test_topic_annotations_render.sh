@@ -471,7 +471,7 @@ def check_shape(shape, docs, fixture_bridges):
             # them: the stream library builds each from the group id of the app, as <group>-sweep-tick for its
             # timer and <group>-<table>-changelog for each table. Exactly these names are left out, and
             # only on the broker the aggregator group is on: the timer, and the changelog of each table in
-            # AGGREGATOR_TABLES (three names while that list holds two), with the region id read out of the
+            # AGGREGATOR_TABLES (one name more than that list holds), with the region id read out of the
             # group id. Any other name that starts with the group id (say <group>-input, or the changelog
             # of a table that is not in that list) is compared like any other and fails. The count left out
             # is printed.
