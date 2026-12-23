@@ -654,8 +654,6 @@ if ($failed.Count -gt 0) {
     exit 1
 }
 
-if ($noSbom) { exit 1 }
-
 if ($mirrored.Count -eq 0) {
     Write-Host "All images already up to date at $RepoBase -- no bytes transferred." -ForegroundColor Cyan
 } else {
@@ -866,3 +864,11 @@ Write-Host "  helm install openddil oci://$RepoBase/edgy-solutions/openddil/char
 Write-Host "    --version 0.1.4 ``" -ForegroundColor White
 Write-Host "    --namespace openddil --create-namespace ``" -ForegroundColor White
 Write-Host "    -f values-mycorp.yaml" -ForegroundColor White
+
+# Last, so that a run whose copies all succeeded still writes values-pinned.yaml:
+# the digests it pins are right whether or not an SBOM was made.
+if ($noSbom) {
+    Write-Host ""
+    Write-Host "Exit 1: the copies finished, but no SBOM was made (see above)." -ForegroundColor Red
+    exit 1
+}

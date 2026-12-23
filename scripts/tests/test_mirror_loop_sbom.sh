@@ -111,7 +111,7 @@ run() {
       CRANE_SALT="${SALT:-}" CRANE_COPY_FAIL="${COPY_FAIL:-}" SYFT_FAIL="${SYFT_FAILS:-}" \
       "$PWSH" -NoProfile -NonInteractive -File "$SCRIPT" \
         -RepoBase registry.example/mirror -Method crane -SbomDir "$sd" \
-        -PinnedValuesPath '' "$@" > "$TMP/$name.out" 2>&1
+        -PinnedValuesPath "${PINNED:-}" "$@" > "$TMP/$name.out" 2>&1
   RC=$?
 }
 
@@ -208,12 +208,15 @@ has L7 "No SBOM was made" && bad "L7 printed No SBOM was made" || ok "L7 no No-S
 
 # ---- L8: every SBOM fails, no old index -------------------------------------
 REG8="$TMP/reg8"; SD8="$TMP/sbom8"
-SALT=a SYFT_FAILS=all run L8 "$REG8" "$SD8"
+PINNED="$TMP/pinned8.yaml" SALT=a SYFT_FAILS=all run L8 "$REG8" "$SD8"
 got="$(sbomline L8)"
 [ "$got" = "written 0, exists 0, failed $N" ] && ok "L8 every SBOM failed" || bad "L8 sbom line: '$got'"
 [ ! -e "$SD8/index.tsv" ] && ok "L8 no index.tsv created" || bad "L8 index.tsv exists"
 has L8 "No index written: this run made no SBOM row." && ok "L8 No index written line" || bad "L8 No index line missing"
 [ "$RC" = 1 ] && ok "L8 exit 1" || bad "L8 rc=$RC"
+# The copies succeeded, so the pinned values are still written before the exit.
+[ "$(grep -c 'digest: *"\{0,1\}sha256:' "$TMP/pinned8.yaml" 2>/dev/null)" -ge 1 ] && ok "L8 pinned values written before the exit" || bad "L8 pinned values missing or empty"
+has L8 "Exit 1: the copies finished, but no SBOM was made (see above)." && ok "L8 closing exit line" || bad "L8 closing exit line missing"
 has L8 "No SBOM was made: $N image(s) needed one and every attempt failed. The copies stand; rerun to retry." && ok "L8 No SBOM was made line" || bad "L8 No SBOM was made line missing"
 
 # ---- L9: dry run over an empty folder ---------------------------------------
