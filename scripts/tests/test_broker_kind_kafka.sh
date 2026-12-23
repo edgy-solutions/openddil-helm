@@ -24,7 +24,8 @@
 #      is not a valid object name gets a valid object name and keeps its name
 #      in spec.topicName.
 #   G. kafka refuses a topic spec with no partition count (no "|", no "-p",
-#      "-p 0") and a cleared entity operator or topic operator, each with its
+#      "-p 0") and an entity operator or topic operator that is cleared or
+#      is not a mapping (a string, a list, a number, a boolean), each with its
 #      message; the redpanda render of the same topic spec still succeeds.
 # ===========================================================================
 set -u
@@ -312,6 +313,12 @@ refuses "entityOperator a string" "$EOMSG" --set broker.kind=kafka --set broker.
 refuses "entityOperator a list" "$EOMSG" --set broker.kind=kafka --set-json 'broker.kafka.entityOperator=["topicOperator"]'
 refuses "topicOperator a string" "$EOMSG" --set broker.kind=kafka --set broker.kafka.entityOperator.topicOperator=none
 refuses "topicOperator a list" "$EOMSG" --set broker.kind=kafka --set-json 'broker.kafka.entityOperator.topicOperator=["resources"]'
+# --set reads 1, 0, true and false as numbers and booleans, as an unquoted values line would be. 0 and false
+# are the two a template takes for "empty", so each is tried beside its non-empty twin.
+for v in 1 0 true false; do
+  refuses "entityOperator=$v" "$EOMSG" --set broker.kind=kafka --set "broker.kafka.entityOperator=$v"
+  refuses "topicOperator=$v" "$EOMSG" --set broker.kind=kafka --set "broker.kafka.entityOperator.topicOperator=$v"
+done
 if helm template t "$CHART" --set releasability.enabled=true --set-json 'egress.hubTopics=["plain-topic"]' >/dev/null 2>&1; then
   echo "PASS G redpanda render of a topic spec with no partition count still succeeds"
 else
