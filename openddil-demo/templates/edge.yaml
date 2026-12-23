@@ -610,15 +610,19 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: bundle-shared
               mountPath: /connect.yaml
               subPath: connect.yaml
+              readOnly: true
             - name: bundle-shared
               mountPath: /mappings
               subPath: mappings
+              readOnly: true
             {{- if $root.Values.relayStallProbe.enabled }}
             - name: stall-probe
               mountPath: /probe
