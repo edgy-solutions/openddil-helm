@@ -66,7 +66,11 @@ def _follow_broker(opener, alias: str, page_url: str, page: str):
     if link is None:
         raise SystemExit(f'step 1b: no "{alias}" sign-in link at '
                          f'{_origin(page_url)}')
-    url = urllib.parse.urljoin(page_url, html.unescape(link))
+    try:
+        url = urllib.parse.urljoin(page_url, html.unescape(link))
+    except ValueError:
+        raise SystemExit(f'step 1b: the "{alias}" sign-in link at '
+                         f'{_origin(page_url)} is {_UNPARSED}')
     try:
         with opener.open(url, timeout=20) as r:
             return r.geturl(), r.read().decode("utf-8", "replace")
@@ -81,22 +85,45 @@ def _follow_broker(opener, alias: str, page_url: str, page: str):
         raise SystemExit(_unread("step 1b", url, e))
 
 
-def _hostport(url: str) -> tuple[str, int | None]:
-    p = urllib.parse.urlsplit(url)
+_UNPARSED = "an address that could not be parsed"
+
+
+def _parts(url) -> tuple[str, str, int | None] | None:
+    """(scheme, host, port) of an address, or None when it cannot be parsed.
+    Never raises: every error line is built from this."""
+    if not isinstance(url, str):
+        return None
+    try:
+        p = urllib.parse.urlsplit(url)
+        scheme, host = p.scheme.lower(), (p.hostname or "").lower()
+    except ValueError:  # e.g. a bracket host that is not closed
+        return None
     try:
         port = p.port
     except ValueError:
         port = None
-    return (p.hostname or "").lower(), port
+    return scheme, host, port
+
+
+def _hostport(url: str) -> tuple[str, int | None]:
+    parts = _parts(url)
+    return ("", None) if parts is None else parts[1:]
+
+
+def _shown_host(host: str, port: int | None) -> str:
+    if ":" in host:  # IPv6: brackets keep a following port unambiguous
+        host = f"[{host}]"
+    return host + (f":{port}" if port else "")
 
 
 def _origin(url: str) -> str:
-    """scheme://host[:port] only: no user info, path or query."""
-    host, port = _hostport(url)
-    scheme = urllib.parse.urlsplit(url).scheme
-    if ":" in host:  # IPv6: brackets keep a following port unambiguous
-        host = f"[{host}]"
-    return f"{scheme}://{host}" + (f":{port}" if port else "")
+    """scheme://host[:port] only: no user info, path or query. An address
+    that cannot be parsed gives a fixed phrase, never a part of it."""
+    parts = _parts(url)
+    if parts is None:
+        return _UNPARSED
+    scheme, host, port = parts
+    return f"{scheme}://{_shown_host(host, port)}"
 
 
 _READ_ERRORS = (OSError, http.client.HTTPException)
@@ -127,12 +154,16 @@ def _parse_expected(expected: str) -> tuple[str | None, str, int | None]:
 
 def _check_parent_host(action: str, expected: str) -> None:
     want_scheme, want_host, want_port = _parse_expected(expected)
-    host, port = _hostport(action)
-    scheme = urllib.parse.urlsplit(action).scheme.lower()
+    parts = _parts(action)
+    if parts is None:
+        raise SystemExit("step 1b: the parent's sign-in form posts to "
+                         f"{_UNPARSED}, not the expected {expected}; "
+                         "nothing was posted")
+    scheme, host, port = parts
     ok = host == want_host and (want_port is None or port == want_port) \
         and (want_scheme is None or scheme == want_scheme)
     if not ok:
-        actual = host + (f":{port}" if port else "")
+        actual = _shown_host(host, port)
         if want_scheme is not None:
             actual = f"{scheme}://{actual}"
         raise SystemExit(f"step 1b: the parent's sign-in form posts to "
@@ -183,7 +214,12 @@ def login(base: str, user: str, password: str, opener=None,
             raise SystemExit("step 1b: no parent sign-in form at "
                              f"{_origin(form_url)}")
         raise SystemExit(f"step 1: no login form at {_origin(form_url)}")
-    action = urllib.parse.urljoin(form_url, html.unescape(m.group(1)))
+    try:
+        action = urllib.parse.urljoin(form_url, html.unescape(m.group(1)))
+    except ValueError:
+        step = "step 1b" if broker is not None else "step 1"
+        raise SystemExit(f"{step}: the sign-in form at {_origin(form_url)} "
+                         f"posts to {_UNPARSED}; nothing was posted")
 
     if broker is not None and expect_parent_host is not None:
         _check_parent_host(action, expect_parent_host)

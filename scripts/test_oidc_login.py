@@ -656,5 +656,96 @@ class UserInfoAndIPv6(unittest.TestCase):
         self.assertEqual(len(o.calls), 2)
 
 
+class UnparsedAddress(unittest.TestCase):
+    """An address the URL parser refuses (a bracket host that is not closed,
+    or brackets around something that is not an IP address) never raises out
+    of an error line, and no part of it is printed."""
+    BAD = "https://[::1/cb?code=MARKER"
+    BAD2 = "https://[zz]/cb?code=MARKER"
+    PHRASE = "an address that could not be parsed"
+    LINK = '<a id="social-parent" href="/b">P</a>'
+
+    def test_origin_and_hostport_do_not_raise(self):
+        for bad in (self.BAD, self.BAD2, None, b"https://h/x"):
+            self.assertEqual(oidc_login._origin(bad), self.PHRASE, bad)
+            self.assertEqual(oidc_login._hostport(bad), ("", None), bad)
+        self.assertEqual(oidc_login._UNPARSED, self.PHRASE)
+
+    def test_http_error_at_unparsed_address(self):
+        for bad in (self.BAD, self.BAD2):
+            o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                            TIER_POST: urllib.error.HTTPError(
+                                bad, 500, "err", {}, io.BytesIO(b""))})
+            out = run(o)
+            self.assertEqual(
+                out, f"step 2 credentials/callback: HTTP 500 at {self.PHRASE}")
+            self.assertNotIn("MARKER", out)
+
+    def test_landed_at_unparsed_address(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: (self.BAD, "<p>hi</p>")})
+        out = run(o)
+        self.assertEqual(out, f"step 2: no {oidc_login.COOKIE} cookie; "
+                              f"landed at {self.PHRASE}")
+
+    def test_unreachable_unparsed_base(self):
+        base = "https://[::1"
+        o = FakeOpener({base + "/auth/login": urllib.error.URLError("down")})
+        with self.assertRaises(SystemExit) as cm:
+            oidc_login.login(base, "u", "pw", opener=o)
+        self.assertEqual(str(cm.exception.code),
+                         f"step 1 /auth/login: cannot reach {self.PHRASE}: down")
+
+    def test_broker_link_unparsed(self):
+        link = f'<a id="social-parent" href="{self.BAD}">P</a>'
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(link))})
+        out = run(o, broker="parent")
+        self.assertEqual(out, f'step 1b: the "parent" sign-in link at {BASE} '
+                              f"is {self.PHRASE}")
+        self.assertEqual(len(o.calls), 1)
+
+    def test_form_action_unparsed(self):
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(self.BAD))})
+        out = run(o)
+        self.assertEqual(out, f"step 1: the sign-in form at {BASE} posts to "
+                              f"{self.PHRASE}; nothing was posted")
+        self.assertEqual(len(o.calls), 1)
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": (PARENT_FORM, form(self.BAD))})
+        out = run(o, broker="parent", expect_parent_host="parent.example")
+        self.assertEqual(out, f"step 1b: the sign-in form at {PARENT} posts to "
+                              f"{self.PHRASE}; nothing was posted")
+        self.assertNotIn("MARKER", out)
+        self.assertEqual(len(o.calls), 2)
+
+    def test_expected_host_check_refuses_unparsed_action(self):
+        with self.assertRaises(SystemExit) as cm:
+            oidc_login._check_parent_host(self.BAD, "parent.example")
+        self.assertEqual(
+            str(cm.exception.code),
+            f"step 1b: the parent's sign-in form posts to {self.PHRASE}, "
+            "not the expected parent.example; nothing was posted")
+
+    def test_expected_host_refusal_prints_ipv6_in_brackets(self):
+        action = "https://[::1]:8443/realms/p/login-actions/authenticate?s=2"
+        for exp, shown in (("[::2]", "[::1]:8443"),
+                           ("[::1]:9443", "[::1]:8443"),
+                           ("https://[::2]:8443", "https://[::1]:8443")):
+            o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                            BASE + "/b": (PARENT_FORM, form(action))})
+            self.assertEqual(
+                run(o, broker="parent", expect_parent_host=exp),
+                f"step 1b: the parent's sign-in form posts to {shown}, "
+                f"not the expected {exp}; nothing was posted")
+            self.assertEqual(len(o.calls), 2)
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": (PARENT_FORM, form(
+                            "https://[::1]/realms/p/x"))})
+        self.assertEqual(
+            run(o, broker="parent", expect_parent_host="[::2]"),
+            "step 1b: the parent's sign-in form posts to [::1], "
+            "not the expected [::2]; nothing was posted")
+
+
 if __name__ == "__main__":
     unittest.main()
