@@ -12,19 +12,29 @@
 #   G0  nothing rolls: the off render equals BASE_CHART's, as raw text
 #       (NOT RUN without BASE_CHART). The realm shape is compared parsed,
 #       without the values of one credential every render generates anew.
+#       G0 is a local proof for the change that added the switch, and CI does
+#       not run it: "equal to the base chart" is true of that one change, and
+#       as a standing CI step it would fail the next change that is meant to
+#       alter an off render. What CI keeps is G7 and G8 (off is off).
 #   G1  every container named pep runs the gateway image, and their count is
 #       the one typed for the shape (a count of 0 fails)
 #   G2  nothing else moves: with the pep images put back, the on and off
 #       renders are equal; the containers typed for the shape (the two realm
 #       init steps, the exercise control adapter) are rendered and still use
-#       the stock image
+#       the stock image. The pre-flight hook's probe Job is left out of this
+#       comparison, because its list is meant to move with the image (G9).
 #   G3  every pep container keeps its command, its /app mount and its bundle
 #       init container
 #   G4  a tag instead of a digest; with both, the digest wins
 #   G5  global registry and prefix apply
-#   G6  refusals: no pin, a string for the switch, no name
+#   G6  refusals: no pin, a string for the switch, no name, a digest that is
+#       not sha256: and 64 lowercase hex characters (six forms)
 #   G7  off with a digest set equals the plain off render
 #   G8  defaults: the switch does nothing where no PEP renders
+#   G9  the pre-flight hook (the images-pullable Job) probes what the switch
+#       makes the workloads run: the gateway image is probed; the stock image
+#       is probed exactly when a container still runs it; and the hook's list
+#       differs from the off render's by those two images and nothing else
 #
 # Exit: 0 all pass, 1 a failure, 2 not run (no helm, or no PyYAML).
 # Env: CHART (default ../../openddil-demo), BASE_CHART (optional).
@@ -93,6 +103,9 @@ def pods(d):
     spec = (((d.get("spec") or {}).get("template") or {}).get("spec")) or {}
     return spec
 
+def is_probe(d):
+    return d.get("kind") == "Job" and "-images-pullable-" in (d["metadata"].get("name") or "")
+
 def peps(docs):
     out = []
     for d in docs:
@@ -126,12 +139,24 @@ elif mode == "g2":
                 want[d["metadata"]["name"] + "/" + d["kind"]] = c["image"]
     for d, c in peps(docs):
         c["image"] = want[d["metadata"]["name"] + "/" + d["kind"]]
+    docs = [d for d in docs if not is_probe(d)]
+    off = [d for d in off if not is_probe(d)]
     stock = sorted({
         c["name"] for d in docs
         for c in (pods(d).get("initContainers") or []) + (pods(d).get("containers") or [])
         if str(c.get("image", "")).startswith("python")
     })
     print(json.dumps({"equal": docs == off, "stock": stock}))
+elif mode == "g9":
+    # H: what the hook probes. R: what every other pod template runs.
+    H, R, n = set(), set(), 0
+    for d in docs:
+        if is_probe(d):
+            n += 1
+            H |= {c["image"] for c in pods(d).get("containers") or []}
+        else:
+            R |= {c["image"] for k in ("containers", "initContainers") for c in pods(d).get(k) or []}
+    print(json.dumps({"jobs": n, "H": sorted(H), "R": sorted(R)}))
 elif mode == "dump":
     print(json.dumps(docs))
 '
@@ -199,6 +224,30 @@ want = int(sys.argv[1])
 print("ok" if r["n"] == want and not r["bad"] else "bad n=%d %s" % (r["n"], r["bad"]))
 ' "$want")"
   if [ "$g3ok" = ok ]; then pass "G3 $shape: command, /app mount and bundle init kept on $want pep container(s)"; else fail "G3 $shape: $g3ok"; fi
+
+  # G9: the stock image is read from the off render's pep containers, never typed.
+  g9ok="$("$PY" -c '
+import sys, json
+on, off, offpeps = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+gw, need = sys.argv[4], [n for n in sys.argv[5].split(",") if n]
+bad = []
+if on["jobs"] != 1 or off["jobs"] != 1: bad.append("probe Jobs on=%d off=%d, expected 1 each" % (on["jobs"], off["jobs"]))
+if len(set(offpeps)) != 1: bad.append("off render runs %d pep image(s)" % len(set(offpeps)))
+else:
+    stock = offpeps[0]
+    H, R, H0 = set(on["H"]), set(on["R"]), set(off["H"])
+    if stock == gw: bad.append("stock and gateway image are the same")
+    if stock not in H0: bad.append("the off hook does not probe the stock image")
+    if gw not in R: bad.append("no workload runs the gateway image")
+    if gw not in H: bad.append("the hook does not probe the gateway image")
+    if (stock in R) != bool(need): bad.append("stock image run=%s, typed stock containers=%s" % (stock in R, need))
+    if (stock in H) != (stock in R): bad.append("stock image probed=%s but run=%s" % (stock in H, stock in R))
+    if H - H0 != {gw}: bad.append("the hook gained %s" % sorted(H - H0))
+    if H0 - H not in (set(), {stock}): bad.append("the hook lost %s" % sorted(H0 - H))
+print("ok" if not bad else "bad: " + "; ".join(bad))
+' "$(printf '%s' "$ON" | "$PY" -c "$READER" g9)" "$(printf '%s' "$OFF" | "$PY" -c "$READER" g9)" "$(printf '%s' "$OFF" | images)" "$GW@$DIGEST" "${SHAPE_STOCK[$shape]}")"
+  if [ "$g9ok" = ok ]; then pass "G9 $shape: the hook probes the gateway image, and the stock image $([ -n "${SHAPE_STOCK[$shape]}" ] && echo "still (${SHAPE_STOCK[$shape]})" || echo "no longer")"
+  else fail "G9 $shape: $g9ok"; fi
 done
 
 HUB=(--set releasability.enabled=true)
@@ -230,6 +279,18 @@ refuse "the string true is refused" "releasability.pep.gatewayImage.enabled" \
   --set-string releasability.pep.gatewayImage.enabled=true --set "releasability.pep.gatewayImage.digest=$DIGEST"
 refuse "an empty name is refused" "releasability.pep.gatewayImage.name" \
   "${ON_ARGS[@]}" --set releasability.pep.gatewayImage.name=
+HEX64="$(printf 'a%.0s' $(seq 1 64))"
+bad_digest() { # label, digest value (a tag is set too, so only the digest's form can refuse)
+  refuse "a digest $1 is refused" "releasability.pep.gatewayImage.digest sha256:" \
+    --set releasability.pep.gatewayImage.enabled=true --set "releasability.pep.gatewayImage.tag=$TAG" \
+    --set-string "releasability.pep.gatewayImage.digest=$2"
+}
+bad_digest "of 63 hex characters" "sha256:${HEX64%a}"
+bad_digest "of 65 hex characters" "sha256:${HEX64}a"
+bad_digest "without the sha256: prefix" "$HEX64"
+bad_digest "with another algorithm's prefix" "sha512:$HEX64"
+bad_digest "in upper case" "sha256:$(printf 'A%.0s' $(seq 1 64))"
+bad_digest "with a tag in front" "$TAG@sha256:$HEX64"
 
 # G7
 g7="$(render "$CHART" "${HUB[@]}" --set releasability.pep.gatewayImage.enabled=false --set "releasability.pep.gatewayImage.digest=$DIGEST")"

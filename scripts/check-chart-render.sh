@@ -2230,6 +2230,20 @@ rm -rf "$G20_DIR"
 # proxy), tierNode.enabled (tier store), tierNode.topaz.enabled (tier topaz),
 # cmReports.enabled (connect on the hub). exerciseControl.enabled (+ adapter
 # endpoint) and resetJob.enabled are also on (reset runner).
+#
+# Gateway variants (releasability.pep.gatewayImage.enabled, with a tag): the
+# PEP containers leave the stock image, so the hook has to probe the gateway
+# image, and the stock image only while something else still runs it. Six
+# shapes: the hub alone and keycloak without deployment-layer users (nothing
+# runs the stock image: it must be in neither set); then one shape for each of
+# the three containers that keep the stock image, alone: keycloak with a
+# deployment-layer user (the users merge), a tier identity replica (the realm
+# import), exercise control (the adapter); and everything on.
+# On top of H == R, each gateway variant FAILS unless every container named pep
+# runs one image that is not the stock one (so a switch that did nothing cannot
+# pass as "equal sets"), and unless the stock image is in R exactly when the
+# variant's row below says so. The stock image is read from the switch-off
+# releasability variant, never typed here.
 echo "guard 21: images-pullable hook probes exactly the rendered image set"
 G21_DIR="$(mktemp -d)"
 render > "$G21_DIR/v1.yaml"
@@ -2243,6 +2257,24 @@ render --set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true \
   --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true \
   --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api \
   --set exerciseControl.resetJob.enabled=true > "$G21_DIR/v5.yaml"
+G21_GW=(--set releasability.enabled=true --set releasability.pep.gatewayImage.enabled=true --set releasability.pep.gatewayImage.tag=guard21)
+G21_EDGES='[{"id":"edge-01","region":"region-east","udpPort":62040,"publicOrigin":"http://edge-01.example.test","identity":{"replica":true}}]'
+G21_USERS='"[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"username\":\"guard21-user\"}]"'
+render "${G21_GW[@]}" > "$G21_DIR/v6.yaml"
+render "${G21_GW[@]}" --set releasability.keycloak.enabled=true > "$G21_DIR/v7.yaml"
+render "${G21_GW[@]}" --set releasability.keycloak.enabled=true \
+  --set-json "releasability.deploymentLayer.realmUsersJson=$G21_USERS" > "$G21_DIR/v8.yaml"
+render "${G21_GW[@]}" --set releasability.keycloak.enabled=true --set releasability.oidc.enabled=true \
+  --set tierNode.enabled=true --set-json "edges=$G21_EDGES" > "$G21_DIR/v9.yaml"
+render "${G21_GW[@]}" --set exerciseControl.enabled=true \
+  --set exerciseControl.adapter.endpoint=https://example.invalid/api > "$G21_DIR/v11.yaml"
+render "${G21_GW[@]}" --set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true \
+  --set releasability.keycloak.enabled=true \
+  --set egress.tak.enabled=true --set egress.tak.tls.enabled=true \
+  --set egress.tak.tls.secretName=guard21-secret --set-json 'egress.tak.tls.allowedClientCNs=["guard21-cn"]' \
+  --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true \
+  --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api \
+  --set exerciseControl.resetJob.enabled=true > "$G21_DIR/v10.yaml"
 cat > "$G21_DIR/check.py" <<'G21PY'
 import sys, yaml
 PODS = ("Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")
@@ -2253,17 +2285,17 @@ def podspec(d):
     return (s.get("template") or {}).get("spec") or {}
 def is_probe(d):
     return d.get("kind") == "Job" and "-images-pullable-" in (d["metadata"].get("name") or "")
-def walk(d, R, H):
+def walk(d, R, H, P=None):
     if not isinstance(d, dict): return
     if d.get("kind") == "List":
-        for i in d.get("items") or []: walk(i, R, H)
+        for i in d.get("items") or []: walk(i, R, H, P)
         return
     if d.get("kind") == "ConfigMap":
         for v in (d.get("data") or {}).values():
             try: docs = list(yaml.safe_load_all(v))
             except Exception: continue
             for x in docs:
-                if isinstance(x, dict) and x.get("kind") in PODS: walk(x, R, H)
+                if isinstance(x, dict) and x.get("kind") in PODS: walk(x, R, H, P)
         return
     if d.get("kind") not in PODS: return
     ps = podspec(d)
@@ -2271,11 +2303,30 @@ def walk(d, R, H):
         H |= {c["image"] for c in ps.get("containers") or []}
     else:
         R |= {c["image"] for k in ("containers", "initContainers") for c in ps.get(k) or []}
+        if P is not None: P += [c["image"] for c in ps.get("containers") or [] if c.get("name") == "pep"]
 def sets(path):
     R, H = set(), set()
     for d in yaml.safe_load_all(open(path, encoding="utf-8")):
         walk(d, R, H)
     return R, H
+def pep_images(path):
+    R, H, P = set(), set(), []
+    for d in yaml.safe_load_all(open(path, encoding="utf-8")):
+        walk(d, R, H, P)
+    return P
+# gateway variant -> does anything still run the stock image?
+GATEWAY = {"gateway-hub": False, "gateway-keycloak": False, "gateway-realm-users": True,
+           "gateway-replica": True, "gateway-everything-on": True, "gateway-exercise": True}
+def gateway_errs(R, P, stock, label):
+    errs = []
+    if not P: errs.append("%s: no container named pep in the render -- vacuous" % label)
+    if len(set(P)) > 1: errs.append("%s: the pep containers run %d different images" % (label, len(set(P))))
+    if stock in P: errs.append("%s: a pep container still runs the stock image -- the switch did nothing" % label)
+    if GATEWAY[label] and stock not in R:
+        errs.append("%s: nothing runs the stock image, and this variant renders a container that should" % label)
+    if not GATEWAY[label] and stock in R:
+        errs.append("%s: the stock image is still run, and this variant renders nothing that should" % label)
+    return errs
 def compare(R, H, label):
     errs = []
     if not R: errs.append("%s: no images in the render -- vacuous" % label)
@@ -2289,15 +2340,24 @@ if sys.argv[1] == "selftest":
     print("  selftest: missing-image copy -> %d problem(s); bogus-image copy -> %d problem(s)" % (len(a), len(b)))
     sys.exit(0 if a and b else 1)
 errs = []
-for p, l in zip(sys.argv[1:], ("default", "tierNode", "releasability", "ephemeralOnUpgrade", "everything-on")):
+LABELS = ("default", "tierNode", "releasability", "ephemeralOnUpgrade", "everything-on") + tuple(GATEWAY)
+if len(sys.argv) - 1 != len(LABELS):
+    print("  FAIL: %d render(s) for %d variant(s)" % (len(sys.argv) - 1, len(LABELS))); sys.exit(1)
+stock = set(pep_images(sys.argv[1 + LABELS.index("releasability")]))
+if len(stock) != 1:
+    print("  FAIL: the switch-off releasability variant runs %d pep image(s), expected 1" % len(stock)); sys.exit(1)
+stock = stock.pop()
+for p, l in zip(sys.argv[1:], LABELS):
     R, H = sets(p)
     e = compare(R, H, l)
-    print("  %s %-18s: %d workload image(s), %d probed" % ("FAIL" if e else "ok  ", l, len(R), len(H)))
+    if l in GATEWAY: e += gateway_errs(R, pep_images(p), stock, l)
+    print("  %s %-21s: %d workload image(s), %d probed" % ("FAIL" if e else "ok  ", l, len(R), len(H)))
     errs += e
 for e in errs: print("  FAIL: " + e)
 sys.exit(1 if errs else 0)
 G21PY
-"$PY" "$G21_DIR/check.py" "$G21_DIR/v1.yaml" "$G21_DIR/v2.yaml" "$G21_DIR/v3.yaml" "$G21_DIR/v4.yaml" "$G21_DIR/v5.yaml" || fail=1
+"$PY" "$G21_DIR/check.py" "$G21_DIR/v1.yaml" "$G21_DIR/v2.yaml" "$G21_DIR/v3.yaml" "$G21_DIR/v4.yaml" "$G21_DIR/v5.yaml" \
+  "$G21_DIR/v6.yaml" "$G21_DIR/v7.yaml" "$G21_DIR/v8.yaml" "$G21_DIR/v9.yaml" "$G21_DIR/v10.yaml" "$G21_DIR/v11.yaml" || fail=1
 if "$PY" "$G21_DIR/check.py" selftest "$G21_DIR/v5.yaml"; then
   echo "  ok   : self-test: the comparison fails a hook missing one image and a hook with a bogus one"
 else

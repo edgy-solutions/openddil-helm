@@ -294,6 +294,21 @@ jobs:
           grep -qF -- "FAIL G1 hub" /tmp/pep-gw-red.log || { cat /tmp/pep-gw-red.log; echo "RED CHECK FAILED: failed, but without the G1 line"; exit 1; }
           echo "red-check green: FAIL G1 hub"
 
+      # A second plant, on its own copy: the pre-flight hook's image list without the gateway image (the three
+      # lines that add it in openddil.renderedImages removed). The test must exit non-zero AND print the G9 line.
+      - name: PEP gateway image red-check, the hook's image list
+        run: |
+          cp -r openddil-demo /tmp/pep-gw-plant2
+          sed -i '/^{{- if \$gw -}}$/,/^{{- end -}}$/d' /tmp/pep-gw-plant2/templates/_helpers.tpl
+          if cmp -s openddil-demo/templates/_helpers.tpl /tmp/pep-gw-plant2/templates/_helpers.tpl; then
+            echo "RED CHECK FAILED: the plant did not apply"; exit 1; fi
+          if [ "$(( $(wc -l < openddil-demo/templates/_helpers.tpl) - $(wc -l < /tmp/pep-gw-plant2/templates/_helpers.tpl) ))" != 3 ]; then
+            echo "RED CHECK FAILED: the plant removed other than three lines"; exit 1; fi
+          if CHART=/tmp/pep-gw-plant2 bash scripts/tests/test_pep_gateway_image_render.sh > /tmp/pep-gw-red2.log 2>&1; then
+            cat /tmp/pep-gw-red2.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL G9 hub" /tmp/pep-gw-red2.log || { cat /tmp/pep-gw-red2.log; echo "RED CHECK FAILED: failed, but without the G9 line"; exit 1; }
+          echo "red-check green: FAIL G9 hub"
+
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
       # swapped (overlay merged into, realm read as the overlay).

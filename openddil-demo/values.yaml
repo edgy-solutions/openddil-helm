@@ -2463,7 +2463,14 @@ releasability:
     # the libraries its requirements file pins. It must be built from the same
     # gateway source commit the bundle carries. A digest or a tag is required
     # when enabled: the global image tag is not a pin for an image that has to
-    # match the bundle.
+    # match the bundle. A digest is sha256: and 64 lowercase hex characters;
+    # any other form refuses at render. The pre-flight pull check probes this
+    # image when the switch is on, and the stock image above only while the
+    # realm init steps or the exercise control adapter still run it.
+    # Going back: once the bundle carries gateway source that imports those
+    # libraries, turning this off puts the PEP back on the stock image and it
+    # fails at import when it starts. Go back by pinning the earlier bundle
+    # as well, or not at all.
     gatewayImage:
       enabled: false
       name: gateway

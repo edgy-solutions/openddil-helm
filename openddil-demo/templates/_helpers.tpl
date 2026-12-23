@@ -133,8 +133,10 @@ Image reference for the two PEP containers (the hub's and each tier's).
 Off (the default): the stock image of releasability.pep.image, as before.
 On (releasability.pep.gatewayImage.enabled): the built gateway image, rendered
 like every other OpenDDIL image. A digest or a tag is required then, because the
-global image tag is not a pin for an image that has to match the bundle. The
-switch must be a real boolean, so the string "false" cannot turn it on.
+global image tag is not a pin for an image that has to match the bundle. A
+digest must be sha256: and 64 lowercase hex characters, so a truncated or
+mistyped one refuses at render and not at the first pull. The switch must be a
+real boolean, so the string "false" cannot turn it on.
 
 Usage: include "openddil.pepImage" $   (the root context)
 */}}
@@ -149,6 +151,11 @@ Usage: include "openddil.pepImage" $   (the root context)
 {{- if $g.enabled -}}
 {{- if and (not $g.digest) (not $g.tag) -}}
 {{- fail "releasability.pep.gatewayImage: a digest or a tag is required when enabled" -}}
+{{- end -}}
+{{- if $g.digest -}}
+{{- if or (not (kindIs "string" $g.digest)) (not (regexMatch "^sha256:[0-9a-f]{64}$" (toString $g.digest))) -}}
+{{- fail (printf "releasability.pep.gatewayImage.digest must be sha256: followed by 64 lowercase hex characters, got %s" (toJson $g.digest)) -}}
+{{- end -}}
 {{- end -}}
 {{- if not $g.name -}}
 {{- fail "releasability.pep.gatewayImage.name is required when enabled" -}}
@@ -2851,7 +2858,10 @@ templates use, one block per condition:
   - linkControl.enabled: toxiproxy;
   - logisticsSim.enabled: the element simulator;
   - restate.ephemeralOnUpgrade: the restate-wipe hook's runner;
-  - releasability.enabled: pep, topaz, the egress gate; keycloak when
+  - releasability.enabled: pep, topaz, the egress gate (pep is the gateway
+    image when releasability.pep.gatewayImage.enabled, and the stock image is
+    then listed only if the exercise control adapter, the realm users merge
+    or a tier's realm import still runs it); keycloak when
     releasability.keycloak.enabled; the TAK server and adapter when
     egress.tak.enabled, its TLS proxy when egress.tak.tls.enabled;
   - exerciseControl.enabled with resetJob.enabled (under releasability): the
@@ -2902,9 +2912,21 @@ hook probes are not the same set.
 {{- if $v.releasability.enabled -}}
 {{- $i := $v.egress.image -}}
 {{- $o = append $o (include "openddil.image" (dict "name" $i.name "tag" $i.tag "digest" $i.digest "root" $root)) -}}
-{{- range $img := (list $v.releasability.pep.image $v.releasability.topaz.image) -}}
-{{- $o = append $o (include "openddil.thirdPartyImage" $img) -}}
+{{- /* The PEP containers run openddil.pepImage. With the gateway image on,
+       the stock image is still run by three containers and by nothing else:
+       the exercise control adapter, the realm users merge (keycloak with
+       deployment-layer realm users) and the realm import of a tier identity
+       replica. It is left out when none of the three renders, so the hook
+       never probes an image no workload runs. */ -}}
+{{- $gw := (default dict $v.releasability.pep.gatewayImage).enabled -}}
+{{- $stockUsers := or $v.exerciseControl.enabled (and $v.releasability.keycloak.enabled (include "openddil.realmUsersOverlay" $root)) (include "openddil.anyIdentityReplica" $root) -}}
+{{- if or (not $gw) $stockUsers -}}
+{{- $o = append $o (include "openddil.thirdPartyImage" $v.releasability.pep.image) -}}
 {{- end -}}
+{{- if $gw -}}
+{{- $o = append $o (include "openddil.pepImage" $root) -}}
+{{- end -}}
+{{- $o = append $o (include "openddil.thirdPartyImage" $v.releasability.topaz.image) -}}
 {{- if $v.releasability.keycloak.enabled -}}
 {{- $o = append $o (include "openddil.thirdPartyImage" $v.releasability.keycloak.image) -}}
 {{- end -}}
