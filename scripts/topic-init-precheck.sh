@@ -68,10 +68,19 @@ BROKER="$1"; SCRIPT="$2"
 [ -r "$SCRIPT" ] || { echo "usage: cannot read $SCRIPT" >&2; exit 2; }
 
 # The one place a kafkactl call is built. Only read verbs pass.
+#
+# Every call below sits inside a command substitution, where `exit` ends only
+# that subshell: the script would go on and report the refused call as an
+# unreachable broker or an unread topic. So the refusal also signals the
+# script's own shell ($$ is that shell's id inside a subshell too), and the
+# trap ends the whole run with exit 4 before another line is printed. The
+# trap says why itself: the call sites capture or drop the builder's stderr.
+trap 'echo "internal: a write verb was asked for; nothing more is run" >&2; exit 4' USR1
 kc() {
   case "${1:-}" in
     get|describe) ;;
-    *) echo "internal: a write verb was asked for: ${1:-}" >&2; exit 4 ;;
+    *) echo "internal: a write verb was asked for: ${1:-}" >&2
+       kill -s USR1 "$$"; exit 4 ;;
   esac
   # stdin from /dev/null: a wrapper that runs the client in a container with -i
   # would otherwise read the spec list this script is looping over.

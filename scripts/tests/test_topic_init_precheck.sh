@@ -4,7 +4,8 @@
 # against a recording stub kafkactl: each output line, each exit code, and the
 # read-only proof (the stub's record holds only `get` and `describe` calls).
 # Control: a copy of the script that issues one `alter` makes the proof fail,
-# and a copy that asks the call builder for `alter` is refused with exit 4.
+# and a copy that asks the call builder for `alter` is refused with exit 4,
+# also where the call sits inside a command substitution.
 # The hub Job script is the only thing written to disk from `helm template`
 # (piped through a filter; a render holds Secrets). No broker, no port.
 # ===========================================================================
@@ -67,6 +68,7 @@ grep -q 'x.extra.key' "$TMP/hub-extrakey.sh" && [ "$(grep -o 'no.such.key' "$TMP
 #   STUB_EXTRA=topic:key   that topic lists one more key than the others
 #   STUB_LIST=empty|noheader   the listing exits 0 with no output, or with its rows and no header row
 #   STUB_LIST=noticefirst|blankfirst|headerword|topicrowfirst
+#   STUB_LIST=nameonly     each row holds the topic's name and nothing after it
 #                          a notice line before the header; a blank line before it; a topic named
 #                          TOPIC in a row after the header; no header and a first row for a topic
 #                          named TOPIC
@@ -101,7 +103,7 @@ case "$1 $2" in
         all) grep -oE '"[a-z0-9._-]+\|-p [0-9]+ ' "$STUB_SPECS" | sed 's/^"//; s/|.*//' ;;
         none) ;;
         *) for n in $STUB_EXISTING; do echo "$n"; done ;;
-      esac | awk '{print $1, 1, 1}'
+      esac | awk -v form="${STUB_LIST:-}" '{ if (form == "nameonly") print $1; else print $1, 1, 1 }'
     } ;;
   "describe topic")
     t="$3"
@@ -249,6 +251,12 @@ suite() {
   run every-answer-carriage-returns "$TMP/hub.sh" STUB_EXISTING=all STUB_CR=1
   expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
   expect_none '^PRECHECK_WOULD'
+  # A carriage return on the name itself: rows that hold the name and nothing
+  # after it, so the line end sits on the name. Without the removal every
+  # topic would look absent ("would be created", exit 3).
+  run listing-names-alone-with-carriage-returns "$TMP/hub.sh" STUB_EXISTING=all STUB_LIST=nameonly STUB_CR=1
+  expect_rc 0; expect_line "PRECHECK_RESULT would_fail=0 not_checked=0 would_change=0 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
+  expect_none "step=create"
   run carriage-returns-and-one-real-change "$TMP/hub.sh" STUB_EXISTING=all STUB_CR=1 STUB_DIFF="$T1:retention.ms"
   expect_rc 3; expect_line "PRECHECK_WOULD_CHANGE topic=$T1 key=retention.ms live=changed wanted=-1"
   expect_line "PRECHECK_RESULT would_fail=0 not_checked=1 would_change=1 topics=$NTOPICS described=$NTOPICS read_failed=0 broker=$B"
@@ -267,7 +275,7 @@ suite
 echo "read-only proof: calls=$CALLS non-read=$VIOLATIONS runs=$RUNS"
 [ "$VIOLATIONS" -eq 0 ] || { echo "FAIL: $VIOLATIONS call(s) other than get/describe"; FAIL=1; }
 [ "$CALLS" -gt 100 ] || { echo "FAIL: only $CALLS calls recorded; the proof would be vacuous"; FAIL=1; }
-[ "$RUNS" -eq 27 ] || { echo "FAIL: ran $RUNS of 27 cases"; FAIL=1; }
+[ "$RUNS" -eq 28 ] || { echo "FAIL: ran $RUNS of 28 cases"; FAIL=1; }
 
 # Control 1: a copy that issues one alter (bypassing the call builder) must make the proof fail.
 awk '{print} /^if ! listing=/ && !d {getline; print; getline; print; getline; print; print "BROKERS=\"$BROKER\" \"${KAFKACTL:-kafkactl}\" alter topic probe -c a=b >/dev/null 2>&1"; d=1}' "$PRECHECK" > "$TMP/control-alter.sh"
@@ -287,6 +295,26 @@ sed 's/^specs=\$(grep/kc alter topic probe -c a=b\nspecs=$(grep/' "$PRECHECK" > 
 env PATH="$TMP/bin:$PATH" STUB_LOG="$TMP/calls.log" STUB_SPECS="$TMP/hub.sh" KAFKACTL="$TMP/bin/kafkactl" bash "$TMP/control-guard.sh" $B "$TMP/hub.sh" >/dev/null 2>"$TMP/guard.err"; g=$?
 echo "control (builder asked for alter): exit=$g recorded=$(wc -l < "$TMP/calls.log")"
 [ "$g" -eq 4 ] && [ ! -s "$TMP/calls.log" ] && grep -q 'a write verb was asked for' "$TMP/guard.err" || { echo "FAIL: the guard did not refuse alter"; FAIL=1; }
+
+# Controls 3 and 4: the same refusal where the script really builds its calls,
+# inside a command substitution. An `exit` there ends only the subshell, so
+# without more the run would go on and report an unreachable broker (the
+# listing) or unread topics (describe). Each copy must stop with exit 4, with
+# no call recorded and no result line printed.
+guard_in_substitution() {  # <name> <sed expression that swaps one read verb for a write verb> <text the copy must hold>
+  sed "$2" "$PRECHECK" > "$TMP/control-$1.sh"
+  grep -qF -- "$3" "$TMP/control-$1.sh" || { echo "FAIL: control copy $1 not built"; FAIL=1; return; }
+  : > "$TMP/calls.log"; g=0
+  env PATH="$TMP/bin:$PATH" STUB_LOG="$TMP/calls.log" STUB_SPECS="$TMP/hub.sh" STUB_EXISTING=all KAFKACTL="$TMP/bin/kafkactl" \
+    bash "$TMP/control-$1.sh" $B "$TMP/hub.sh" >"$TMP/guard-$1.out" 2>"$TMP/guard-$1.err" || g=$?
+  echo "control ($1): exit=$g recorded=$(grep -c -v '^get topics' "$TMP/calls.log") lines=$(grep -c '^PRECHECK_' "$TMP/guard-$1.out")"
+  [ "$g" -eq 4 ] || { echo "FAIL: control $1 exited $g, expected 4"; FAIL=1; }
+  ! grep -q -v '^get topics' "$TMP/calls.log" || { echo "FAIL: control $1 recorded a call past the refusal"; FAIL=1; }
+  ! grep -q '^PRECHECK_' "$TMP/guard-$1.out" || { echo "FAIL: control $1 printed a result line"; FAIL=1; }
+  grep -q 'a write verb was asked for' "$TMP/guard-$1.err" || { echo "FAIL: control $1 did not say why"; FAIL=1; }
+}
+guard_in_substitution listing-alter 's/listing=\$(kc get topics/listing=$(kc alter topics/' 'listing=$(kc alter topics'
+guard_in_substitution describe-delete 's/e=\$(kc describe topic/e=$(kc delete topic/' 'e=$(kc delete topic'
 
 if [ "$FAIL" -eq 0 ]; then echo "topic-init precheck: PASS"; else echo "topic-init precheck: FAIL"; fi
 exit "$FAIL"
