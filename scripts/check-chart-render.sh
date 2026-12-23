@@ -26,8 +26,56 @@ set -uo pipefail
 #   - This is the ONLY trap in this file. A second `trap ... EXIT` anywhere below would replace
 #     it; scripts/tests/test_render_guard_temp_folder.sh fails when it finds one.
 # A kill that cannot be caught leaves the folder. Nothing in here can remove it then.
+#
+# No Secret object is written into the folder. Charts render Secrets, and a render on disk is a
+# copy of every value in them, so:
+#   - Every render this script writes to a file goes through `drop_secrets` first. It drops each
+#     document whose kind is Secret: a YAML document with `kind: Secret` at its top level, an
+#     object written as JSON, or a List holding a Secret item. Every other document passes byte
+#     for byte. A render that is only piped, or held in a variable, is not filtered, so the guards
+#     that read one still see every object. (Guard 1 must: a lost separator can merge an object
+#     into a Secret, and a filter would drop both.)
+#   - When the run ends, before the folder is removed, every text file in it is read for a Secret
+#     document. Finding one fails the run, exit 1, naming the file and never printing its text.
+#     A guard that already failed keeps its own exit code.
+#   - scripts/tests/test_render_guard_temp_folder.sh fails when a render is written without the
+#     filter, when the end check does not fail on a Secret left in the folder, and when the filter
+#     keeps a Secret or changes any other document.
+_SECRET_DOC_AWK='
+function flush() {
+  if (n) {
+    if (sec || (lst && itemsec)) hit = 1
+    else if (mode != "find") printf "%s", buf
+  }
+  buf = ""; n = 0; sec = 0; lst = 0; itemsec = 0
+}
+/^---/ { flush() }
+{ buf = buf $0 "\n"; n++ }
+/^kind:[ \t]*["\047]?Secret["\047]?[ \t]*(#.*)?\r?$/ { sec = 1 }
+/"kind"[ \t]*:[ \t]*"Secret"/ { sec = 1 }
+/^kind:[ \t]*["\047]?List["\047]?[ \t]*(#.*)?\r?$/ { lst = 1 }
+/^[ \t-]+kind:[ \t]*["\047]?Secret["\047]?[ \t]*(#.*)?\r?$/ { itemsec = 1 }
+END { flush(); if (mode == "find") exit hit }'
+drop_secrets() { awk -v mode=drop "$_SECRET_DOC_AWK"; }
+secret_files() { # $1 = a folder -> the path, under it, of each text file holding a Secret document
+  find "$1" -type f -print 2>/dev/null | while IFS= read -r f; do
+    grep -I -q . "$f" 2>/dev/null || continue  # binary (a packaged chart) or empty
+    awk -v mode=find "$_SECRET_DOC_AWK" "$f" >/dev/null 2>&1 || printf '%s\n' "${f#"$1"/}"
+  done
+}
+run_tmp_end() { # $1 = the run's folder
+  local rc=$? left
+  left=$(secret_files "$1")
+  rm -rf "$1"
+  if [ -n "$left" ]; then
+    echo "FAIL: a Secret object was written into this run's temp folder, in (names only):" >&2
+    printf '%s\n' "$left" | sed 's/^/  /' >&2
+    [ "$rc" -ne 0 ] || rc=1
+  fi
+  exit "$rc"
+}
 RUN_TMP="$(mktemp -d)" && [ -d "$RUN_TMP" ] || { echo "FAIL: cannot make this run's temp folder" >&2; exit 1; }
-trap 'rm -rf "$RUN_TMP"' EXIT
+trap 'run_tmp_end "$RUN_TMP"' EXIT
 export TMPDIR="$RUN_TMP"
 mktemp() { command mktemp "$@" "$RUN_TMP/tmp.XXXXXXXXXX"; }
 # --- the run's temp folder: end ---
@@ -1583,21 +1631,21 @@ g14_reset_check full --set exerciseControl.resetJob.enabled=true --set exerciseC
 g14_reset_check halt --set exerciseControl.resetJob.enabled=true --set-string exerciseControl.resetJob.haltBeforePhase=2
 # 14e3/14e4: refusals at render time, naming the cause.
 G14N_OUT=$(mktemp)
-if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=full --set 'exerciseControl.resetJob.declareUnmeasured={a}' >"$G14N_OUT" 2>&1; then
+if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=full --set 'exerciseControl.resetJob.declareUnmeasured={a}' 2>&1 | drop_secrets >"$G14N_OUT"; then
   echo "  FAIL [14g]: mode=full with declareUnmeasured rendered"; fail=1
 elif grep -q 'declareUnmeasured is retired (chart 0.1.141)' "$G14N_OUT"; then
   echo "  ok   [14g]: declareUnmeasured is retired: mode=full refuses it with the retirement message"
 else
   echo "  FAIL [14g]: render failed but the message is not the retirement message"; fail=1
 fi
-if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set 'exerciseControl.resetJob.declareUnmeasured={a}' >"$G14N_OUT" 2>&1; then
+if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set 'exerciseControl.resetJob.declareUnmeasured={a}' 2>&1 | drop_secrets >"$G14N_OUT"; then
   echo "  FAIL [14e3]: mode=quick with declareUnmeasured rendered"; fail=1
 elif grep -q 'declareUnmeasured is retired (chart 0.1.141)' "$G14N_OUT"; then
   echo "  ok   [14e3]: mode=quick with declareUnmeasured is refused with the retirement message"
 else
   echo "  FAIL [14e3]: render failed but the message does not name the cause"; fail=1
 fi
-if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=bogus >"$G14N_OUT" 2>&1; then
+if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=bogus 2>&1 | drop_secrets >"$G14N_OUT"; then
   echo "  FAIL [14e4]: an unknown resetJob.mode rendered"; fail=1
 elif grep -q 'resetJob.mode' "$G14N_OUT"; then
   echo "  ok   [14e4]: an unknown resetJob.mode is refused, naming resetJob.mode"
@@ -1833,8 +1881,8 @@ g16_render() {
     --set releasability.publicOrigin=http://lab.invalid \
     --set releasability.oidc.sessionTtlSeconds="$1"
 }
-g16_render 1234 > "$G16_A"
-g16_render 1235 > "$G16_B"
+g16_render 1234 | drop_secrets > "$G16_A"
+g16_render 1235 | drop_secrets > "$G16_B"
 "$PY" - "$G16_A" "$G16_B" <<'G16PY' || fail=1
 import sys, yaml
 def load(p):
@@ -1917,7 +1965,7 @@ tierNode:
 edges:
   - {id: edge-01, region: region-east, udpPort: 62040, publicOrigin: "http://edge-01.invalid"}
 G17
-render -f "$G17_VALUES" > "$G17_R"
+render -f "$G17_VALUES" | drop_secrets > "$G17_R"
 "$PY" - "$G17_R" <<'G17PY' || fail=1
 import copy, sys, yaml
 WIRE = {
@@ -1991,9 +2039,9 @@ g18_render() {  # $1 = packaged chart; the rest are helm args
   local pkg="$1"; shift
   helm template t "$pkg" --namespace ns9 --set releasability.enabled=true     --set exerciseControl.enabled=true     --set exerciseControl.adapter.endpoint=https://example.invalid/api     --set exerciseControl.adapter.operations.pause.method=POST     --set exerciseControl.adapter.operations.pause.path=/pause     --set exerciseControl.resetJob.enabled=true "$@" 2>/dev/null
 }
-g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" > "$G18_A"
-g18_render "$G18_DIR/openddil-demo-0.0.2.tgz" > "$G18_B"
-g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" --set exerciseControl.resetJob.activeDeadlineSeconds=4321 > "$G18_C"
+g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" | drop_secrets > "$G18_A"
+g18_render "$G18_DIR/openddil-demo-0.0.2.tgz" | drop_secrets > "$G18_B"
+g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" --set exerciseControl.resetJob.activeDeadlineSeconds=4321 | drop_secrets > "$G18_C"
 "$PY" - "$G18_A" "$G18_B" "$G18_C" <<'G18PY' || fail=1
 import sys, yaml
 def ann(p):
@@ -2037,12 +2085,15 @@ G19_S2="guard19-sentinel-tier"
 G19_S3="guard19-sentinel-kc"
 G19_DIR="$(mktemp -d)"
 g19_flags=(--set releasability.enabled=true --set releasability.keycloak.enabled=true --set "postgresHq.auth.password=$G19_S1" --set "tierNode.postgres.auth.password=$G19_S2" --set "releasability.keycloak.adminPassword=$G19_S3")
-render "${g19_flags[@]}" > "$G19_DIR/default.yaml"
-render --set tierNode.enabled=true "${g19_flags[@]}" > "$G19_DIR/tier.yaml"
-render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg > "$G19_DIR/existing.yaml"
-"$PY" - "$G19_S1" "$G19_S2" "$G19_S3" "$G19_DIR/default.yaml" "$G19_DIR/tier.yaml" "$G19_DIR/existing.yaml" <<'G19PY' || fail=1
+render "${g19_flags[@]}" | drop_secrets > "$G19_DIR/default.yaml"
+render --set tierNode.enabled=true "${g19_flags[@]}" | drop_secrets > "$G19_DIR/tier.yaml"
+# The files above and below hold no Secret objects (drop_secrets), so whether a chart Secret
+# still carries a sentinel is counted here, from the same render in a pipe, and passed in.
+G19_EXT_HITS=$(render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | grep -c -F -e "$G19_S1" -e "$G19_S2" -e "$G19_S3")
+render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | drop_secrets > "$G19_DIR/existing.yaml"
+"$PY" - "$G19_S1" "$G19_S2" "$G19_S3" "$G19_DIR/default.yaml" "$G19_DIR/tier.yaml" "$G19_DIR/existing.yaml" "$G19_EXT_HITS" <<'G19PY' || fail=1
 import sys, re, json, yaml
-s1, s2, s3, f_def, f_tier, f_ext = sys.argv[1:7]
+s1, s2, s3, f_def, f_tier, f_ext, ext_hits = sys.argv[1:8]
 sentinels = (s1, s2, s3)
 url_pw = re.compile(r"://[^/:@ ]+:[^@ $]+@")
 errs = []
@@ -2124,10 +2175,9 @@ for label, p in (("default", f_def), ("tierNode", f_tier)):
     print("  %-8s consumers=%d secretKeyRefs=%d non-Secret objects checked=%d" % (label, len(consumers), refs, checked))
 ext_names = {"ext-hq-pg", "ext-tier-pg", "ext-kc-pg"}
 text = open(f_ext, encoding="utf-8").read()
-for s in sentinels:
-    if s in text:
-        errs.append("existingSecret: a sentinel password is rendered somewhere (a chart Secret still carries it)")
-        break
+# The file holds no Secret objects; ext_hits counts the sentinel lines of the whole render.
+if int(ext_hits or 0) > 0 or any(s in text for s in sentinels):
+    errs.append("existingSecret: a sentinel password is rendered somewhere (a chart Secret still carries it)")
 refs = 0
 for d in docs_of(f_ext):
     for name, obj, cont, sec, plain in pw_refs(d):
@@ -2157,9 +2207,9 @@ rm -rf "$G19_DIR"
 echo
 echo "guard 20: redpanda --memory leaves headroom below the container limit"
 G20_DIR="$(mktemp -d)"
-render > "$G20_DIR/default.yaml"
-render --set tierNode.enabled=true > "$G20_DIR/tier.yaml"
-render --set redpandaHq.resources.limits.memory=1536Mi --set redpandaEdge.resources.limits.memory=2Gi > "$G20_DIR/forms.yaml"
+render | drop_secrets > "$G20_DIR/default.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G20_DIR/tier.yaml"
+render --set redpandaHq.resources.limits.memory=1536Mi --set redpandaEdge.resources.limits.memory=2Gi | drop_secrets > "$G20_DIR/forms.yaml"
 cat > "$G20_DIR/check.py" <<'G20PY'
 import sys, yaml
 def mi(v):
@@ -2216,7 +2266,7 @@ else
   echo "  FAIL: the checker passed a broker with --memory removed -- guard 20 cannot fail"; fail=1
 fi
 # CONTROL: zero headroom must be refused at render time, naming the value.
-if helm template t "$CHART" --set redpandaEdge.memoryHeadroomMi=0 >"$G20_DIR/ctl.out" 2>&1; then
+if helm template t "$CHART" --set redpandaEdge.memoryHeadroomMi=0 2>&1 | drop_secrets >"$G20_DIR/ctl.out"; then
   echo "  FAIL: control render with memoryHeadroomMi=0 succeeded -- the chart does not enforce a headroom floor"; fail=1
 elif grep -q memoryHeadroomMi "$G20_DIR/ctl.out"; then
   echo "  ok   : control: memoryHeadroomMi=0 is refused, naming memoryHeadroomMi"
@@ -2250,17 +2300,17 @@ rm -rf "$G20_DIR"
 # endpoint) and resetJob.enabled are also on (reset runner).
 echo "guard 21: images-pullable hook probes exactly the rendered image set"
 G21_DIR="$(mktemp -d)"
-render > "$G21_DIR/v1.yaml"
-render --set tierNode.enabled=true > "$G21_DIR/v2.yaml"
-render --set releasability.enabled=true > "$G21_DIR/v3.yaml"
-render --set restate.ephemeralOnUpgrade=true > "$G21_DIR/v4.yaml"
+render | drop_secrets > "$G21_DIR/v1.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G21_DIR/v2.yaml"
+render --set releasability.enabled=true | drop_secrets > "$G21_DIR/v3.yaml"
+render --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G21_DIR/v4.yaml"
 render --set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true \
   --set releasability.enabled=true --set releasability.keycloak.enabled=true \
   --set egress.tak.enabled=true --set egress.tak.tls.enabled=true \
   --set egress.tak.tls.secretName=guard21-secret --set-json 'egress.tak.tls.allowedClientCNs=["guard21-cn"]' \
   --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true \
   --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api \
-  --set exerciseControl.resetJob.enabled=true > "$G21_DIR/v5.yaml"
+  --set exerciseControl.resetJob.enabled=true | drop_secrets > "$G21_DIR/v5.yaml"
 cat > "$G21_DIR/check.py" <<'G21PY'
 import sys, yaml
 PODS = ("Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")
@@ -2390,9 +2440,9 @@ rm -rf "$G21_DIR"
 echo
 echo "guard 23: the Restate wipe is the last pre-install/pre-upgrade/pre-rollback hook"
 G23_DIR="$(mktemp -d)"
-render --set restate.ephemeralOnUpgrade=true > "$G23_DIR/w1.yaml"
-render --set tierNode.enabled=true --set restate.ephemeralOnUpgrade=true > "$G23_DIR/w2.yaml"
-render --set releasability.enabled=true --set restate.ephemeralOnUpgrade=true > "$G23_DIR/w3.yaml"
+render --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G23_DIR/w1.yaml"
+render --set tierNode.enabled=true --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G23_DIR/w2.yaml"
+render --set releasability.enabled=true --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G23_DIR/w3.yaml"
 cat > "$G23_DIR/last.py" <<'G23PY'
 import sys, yaml
 PHASES = ("pre-install", "pre-upgrade", "pre-rollback")
@@ -2450,9 +2500,9 @@ rm -rf "$G23_DIR"
 
 echo "guard 24: sensor-ingest containers get a bounded spool directory"
 G24_DIR="$(mktemp -d)"
-render > "$G24_DIR/d.yaml"
-render --set tierNode.enabled=true > "$G24_DIR/t.yaml"
-render --set sensorIngest.spool.enabled=false > "$G24_DIR/off.yaml"
+render | drop_secrets > "$G24_DIR/d.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G24_DIR/t.yaml"
+render --set sensorIngest.spool.enabled=false | drop_secrets > "$G24_DIR/off.yaml"
 cat > "$G24_DIR/spool.py" <<'G24PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)sensor-ingest[:@]")
@@ -2505,9 +2555,9 @@ G24PY
 rm -rf "$G24_DIR"
 echo "guard 25: cm-service and logistics-fusion containers carry the stall liveness probe"
 G25_DIR="$(mktemp -d)"
-render > "$G25_DIR/d.yaml"
-render --set tierNode.enabled=true > "$G25_DIR/t.yaml"
-render --set cmService.stallProbe.enabled=false --set logisticsFusion.stallProbe.enabled=false --set tierNode.enabled=true > "$G25_DIR/off.yaml"
+render | drop_secrets > "$G25_DIR/d.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G25_DIR/t.yaml"
+render --set cmService.stallProbe.enabled=false --set logisticsFusion.stallProbe.enabled=false --set tierNode.enabled=true | drop_secrets > "$G25_DIR/off.yaml"
 cat > "$G25_DIR/live.py" <<'G25PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)(cm-service|logistics-fusion-service)[:@]")
@@ -2553,9 +2603,9 @@ G25PY
 rm -rf "$G25_DIR"
 echo "guard 26: every Connect relay and the DIS mapper carry the relay-stall liveness probe, reading their own metrics port"
 G26_DIR="$(mktemp -d)"
-render > "$G26_DIR/d.yaml"
-render --set tierNode.enabled=true > "$G26_DIR/t.yaml"
-render --set relayStallProbe.enabled=false --set tierNode.enabled=true > "$G26_DIR/off.yaml"
+render | drop_secrets > "$G26_DIR/d.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G26_DIR/t.yaml"
+render --set relayStallProbe.enabled=false --set tierNode.enabled=true | drop_secrets > "$G26_DIR/off.yaml"
 cat > "$G26_DIR/stall.py" <<'G26PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)redpandadata/connect[:@]")
@@ -2714,13 +2764,13 @@ G28_ARGS=(--set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true
   --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true
   --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api
   --set exerciseControl.resetJob.enabled=true)
-render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid > "$G28_DIR/reg.yaml"
+render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid | drop_secrets > "$G28_DIR/reg.yaml"
 render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid \
   --set exerciseControl.resetJob.image.repository=example.invalid/x/reset-runner \
   --set exerciseControl.resetJob.image.tag=latest \
-  --set exerciseControl.resetJob.image.digest= > "$G28_DIR/compat.yaml"
+  --set exerciseControl.resetJob.image.digest= | drop_secrets > "$G28_DIR/compat.yaml"
 render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid \
-  --set exerciseControl.resetJob.image.repository=example.invalid/x/reset-runner > "$G28_DIR/mirror.yaml"
+  --set exerciseControl.resetJob.image.repository=example.invalid/x/reset-runner | drop_secrets > "$G28_DIR/mirror.yaml"
 G28_DIGEST="$("$PY" -c 'import sys, yaml
 i = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["exerciseControl"]["resetJob"]["image"]
 print(i.get("digest") or "")' "$CHART/values.yaml" 2>/dev/null)"

@@ -205,6 +205,26 @@ jobs:
             || { cat "$t/guard-two-traps.log"; echo "RED CHECK FAILED: failed, but without the H line"; exit 1; }
           echo "red-check green: FAIL A and FAIL H (no trap); FAIL H (two traps)"
 
+      # Three plants on the Secret filter, each of which must exit non-zero AND print its line:
+      # (1) one written render without drop_secrets: K; (2) the end check that finds nothing: L;
+      # (3) a filter that keeps every document: M.
+      - name: Render guard Secret filter red-check
+        run: |
+          t="${RUNNER_TEMP:-/tmp}"
+          sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' scripts/check-chart-render.sh > "$t/guard-raw-write.sh"
+          sed 's/^  left=\$(secret_files "\$1")$/  left=/' scripts/check-chart-render.sh > "$t/guard-no-sweep.sh"
+          sed 's/^drop_secrets() { awk -v mode=drop "\$_SECRET_DOC_AWK"; }$/drop_secrets() { cat; }/' scripts/check-chart-render.sh > "$t/guard-keep-all.sh"
+          for p in raw-write:K no-sweep:L keep-all:M; do
+            n=${p%%:*}; c=${p#*:}
+            cmp -s scripts/check-chart-render.sh "$t/guard-$n.sh" \
+              && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
+            if GUARD="$t/guard-$n.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$n.log" 2>&1; then
+              cat "$t/guard-$n.log"; echo "RED CHECK FAILED: the plant passed ($n)"; exit 1; fi
+            grep -qF -- "FAIL $c " "$t/guard-$n.log" \
+              || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but without the $c line ($n)"; exit 1; }
+          done
+          echo "red-check green: FAIL K (raw write); FAIL L (no sweep); FAIL M (filter keeps all)"
+
       # A check nobody has watched fail is a check nobody has tested. Three plants, each of which must exit
       # non-zero AND print the name it should: (1) the chart before 0.1.135 (the aggregator's changelog and
       # sweep-tick topics undeclared), (2) a stray topic in an annotation, (3) a workload key missing from a

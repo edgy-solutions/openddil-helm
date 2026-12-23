@@ -19,6 +19,12 @@
 #   H  the guard holds exactly one `trap` line, the run's. A second one would replace it.
 #   I  every `mktemp` call in the guard is bare or `-d` only, so the function can supply the path
 #   J  when the folder cannot be made the guard stops with exit 1 before anything else runs
+#   K  every line of the guard that sends a render into a file sends it through drop_secrets
+#   L  a Secret document left in the run's folder fails the run, naming the file and printing
+#      none of its text, and the folder is still removed; a run that already failed keeps its code
+#   M  drop_secrets drops a Secret in each form (YAML, JSON, a List item) and keeps every other
+#      document byte for byte
+#   N  a run whose files went through drop_secrets ends with exit 0
 # After each of A to G the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -167,6 +173,95 @@ TMPDIR="$WORK/J/no-such-folder" SEEN="$WORK/J/seen" bash "$WORK/J/run.sh" > "$WO
 if [ "$RC" = 1 ] && grep -q "FAIL: cannot make this run's temp folder" "$WORK/J/out" && [ ! -e "$WORK/J/seen/reached" ]; then
   ok "J when the folder cannot be made the guard stops with exit 1"
 else bad "J exit $RC, reached=$([ -e "$WORK/J/seen/reached" ] && echo yes || echo no)"; fi
+
+# K: every render the guard writes to a file goes through drop_secrets (backslash-continued lines
+# joined, heredoc bodies and comments skipped). A write to /dev/null or to another stream is not a file.
+k_out=$("$PY" - "$GUARD" <<'KPY'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read().splitlines()
+renderish = re.compile(r"(^|[^A-Za-z0-9_])(render|helm template|g[0-9]+_render)( |$)")
+redirect = re.compile(r"(\|\s*drop_secrets\s*)?(?<![0-9&<>])>>?\s*(\"[^\"]*\"|[^\s;)]+)")
+writes, raw, i, heredoc = 0, [], 0, None
+while i < len(src):
+    first, line = i + 1, src[i]
+    if heredoc:
+        heredoc = None if line.strip() == heredoc else heredoc
+        i += 1
+        continue
+    while line.endswith("\\") and i + 1 < len(src):
+        i += 1
+        line = line[:-1] + " " + src[i].strip()
+    i += 1
+    m = re.search(r"<<-?\s*'?([A-Za-z0-9_]+)'?", line)
+    if m:
+        heredoc = m.group(1)
+    if line.lstrip().startswith("#") or re.match(r"\s*[A-Za-z0-9_]+\(\)\s*\{", line):
+        continue
+    if not renderish.search(line):
+        continue
+    for piped, target in redirect.findall(line):
+        if target == "/dev/null" or target.startswith("&"):
+            continue
+        writes += 1
+        if not piped:
+            raw.append(str(first))
+print(writes, " ".join(raw))
+KPY
+)
+k_writes=${k_out%% *}; k_raw=${k_out#* }
+if [ -n "$k_writes" ] && [ "$k_writes" -gt 0 ] 2>/dev/null && [ -z "$k_raw" ]; then
+  ok "K every render the guard writes to a file goes through drop_secrets ($k_writes write(s))"
+else bad "K $k_writes render write(s) found; not through drop_secrets, at line(s): ${k_raw:-none} (zero writes found also fails: the check would prove nothing)"; fi
+
+# Documents for L, M and N, made here and never kept: the Secret's one value is a fixed fake.
+docs_keep() {
+  printf '%s\n' '---' '# Source: t/cm.yaml' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: keep-cm' 'data:' '  note: "a value that says kind: Secret stays"'
+  printf '%s\n' '---' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: keep-deploy' 'spec:' '  template:' '    spec:' '      volumes:' '      - name: x' '        secret:' '          secretName: keep-ref'
+}
+docs_secret() {
+  printf '%s\n' '---' '# Source: t/s.yaml' 'apiVersion: v1' "kind: $1" 'metadata:' '  name: drop-yaml' 'stringData:' '  value: guard-test-fake-value'
+  printf '%s\n' '---' "{\"apiVersion\":\"v1\",\"kind\":\"$1\",\"metadata\":{\"name\":\"drop-json\"}}"
+  printf '%s\n' '---' 'apiVersion: v1' 'items:' '- apiVersion: v1' "  kind: $1" '  metadata:' '    name: drop-list-item' 'kind: List'
+}
+SK=Secret
+
+# L: a Secret document left in the run's folder
+make_case L "$SAY"
+{ declare -f docs_secret; echo "docs_secret $SK > \"\$RUN_TMP/left-behind.yaml\""; } >> "$WORK/L/run.sh"
+run_case L
+if [ "$RC" = 1 ] && grep -q "FAIL: a Secret object was written into this run's temp folder" "$WORK/L/out" \
+   && grep -q '^  left-behind.yaml$' "$WORK/L/out" && ! grep -q 'guard-test-fake-value' "$WORK/L/out" && [ "$(left L)" = 0 ]; then
+  l1=ok
+else l1="exit $RC, left behind: $(left L)"; fi
+make_case L2 "$SAY"
+{ declare -f docs_secret; echo "docs_secret $SK > \"\$RUN_TMP/left-behind.yaml\""; echo 'exit 3'; } >> "$WORK/L2/run.sh"
+run_case L2
+if [ "$l1" = ok ] && [ "$RC" = 3 ] && grep -q '^  left-behind.yaml$' "$WORK/L2/out" && [ "$(left L2)" = 0 ]; then
+  ok "L a Secret left in the run's folder fails the run by name only, the folder still goes, and exit 3 stays 3"
+else bad "L first run: $l1; second run (exit 3): exit $RC, left behind: $(left L2)"; fi
+
+# M: the filter, through the guard's own lines (sourced in a sub-shell whose folder is removed on exit)
+make_case M "$SAY"
+{ declare -f docs_keep docs_secret
+  echo 'docs_keep | drop_secrets > "$SEEN/keep-only"'
+  echo "{ docs_keep; docs_secret $SK; docs_keep; } | drop_secrets > \"\$SEEN/mixed\""
+  echo '{ docs_keep; docs_keep; } > "$SEEN/want-mixed"'
+  echo "docs_secret $SK | drop_secrets > \"\$SEEN/secrets-only\""; } >> "$WORK/M/run.sh"
+run_case M
+docs_keep > "$WORK/M/want-keep"
+if [ "$RC" = 0 ] && cmp -s "$WORK/M/seen/keep-only" "$WORK/M/want-keep" && cmp -s "$WORK/M/seen/mixed" "$WORK/M/seen/want-mixed" \
+   && [ -f "$WORK/M/seen/secrets-only" ] && [ ! -s "$WORK/M/seen/secrets-only" ]; then
+  ok "M drop_secrets drops the YAML, JSON and List-item Secret and keeps every other document byte for byte"
+else bad "M exit $RC; keep-only same: $(cmp -s "$WORK/M/seen/keep-only" "$WORK/M/want-keep" && echo yes || echo no), mixed same: $(cmp -s "$WORK/M/seen/mixed" "$WORK/M/seen/want-mixed" && echo yes || echo no), secrets-only bytes: $(wc -c < "$WORK/M/seen/secrets-only" 2>/dev/null | tr -d ' ')"; fi
+rm -f "$WORK/M/seen/"*
+
+# N: written files that went through the filter end the run with exit 0
+make_case N "$SAY"
+{ declare -f docs_keep docs_secret; echo "{ docs_keep; docs_secret $SK; } | drop_secrets > \"\$RUN_TMP/render.yaml\""; } >> "$WORK/N/run.sh"
+run_case N
+if [ "$RC" = 0 ] && ! grep -q 'FAIL' "$WORK/N/out" && [ "$(left N)" = 0 ]; then
+  ok "N a run whose renders went through drop_secrets ends with exit 0"
+else bad "N exit $RC, left behind: $(left N)"; fi
 
 echo
 [ "$fail" -eq 0 ] && echo "render guard temp folder: clean" || echo "render guard temp folder: FAILED"
