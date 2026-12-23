@@ -19,11 +19,17 @@
 # refuses it: guard 30 and the decision record that cites this run need a new
 # look. If C fails, the stall probe reads names the image no longer serves.
 #
-# Starts containers with no network; no port is published. The image is run
-# by repository@digest. If it is not local it is pulled, unless
-# RELAY_IMAGE_NO_PULL=1. Without docker, python3 with PyYAML, or the image,
-# the test skips (exit 2); with RELAY_IMAGE_REQUIRED=1 a skip is a failure,
-# which is how CI runs it.
+# Starts containers with no network; no port is published. A local run still
+# starts containers: on a machine where test runs share a lock, run this
+# under that lock. The image is run by repository@digest. If it is not local
+# it is pulled, unless RELAY_IMAGE_NO_PULL=1; the pull is given
+# RELAY_IMAGE_PULL_TIMEOUT seconds (300 by default). Without docker, python3
+# with PyYAML, or the image, the test skips (exit 2); with
+# RELAY_IMAGE_REQUIRED=1 a skip is a failure, which is how CI runs it.
+#
+# What this does not do: it runs the image with its own small config, not a
+# rendered relay config, so it does not show what the chart renders (guard 30
+# does that). And no case here feeds another image to show B or C failing.
 # ===========================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,8 +72,9 @@ chmod 755 "$T"
 
 if ! docker image inspect "$IMG" >/dev/null 2>&1; then
   [ "${RELAY_IMAGE_NO_PULL:-0}" = 1 ] && skip "the image is not local and RELAY_IMAGE_NO_PULL=1"
-  docker pull -q "$IMG" >/dev/null 2>"$T/pull.err" \
-    || skip "the image could not be pulled: $(head -c 200 "$T/pull.err" | tr '\n' ' ')"
+  timeout "${RELAY_IMAGE_PULL_TIMEOUT:-300}" docker pull -q "$IMG" >/dev/null 2>"$T/pull.err"; prc=$?
+  [ "$prc" -eq 124 ] && skip "the image pull did not finish in ${RELAY_IMAGE_PULL_TIMEOUT:-300} s"
+  [ "$prc" -eq 0 ] || skip "the image could not be pulled: $(head -c 200 "$T/pull.err" | tr '\n' ' ')"
 fi
 
 cat > "$T/cfg.yaml" <<'YAML'

@@ -2836,7 +2836,10 @@ rm -f "$G29_VALUES"
 # Bento container as the env pair; a kind in both sets, or a non-0-255
 # token, fails the render naming the key.
 echo "[15] entity kind split env + validation"
-render | "$PY" -c '
+# Run under the usual release name and under one that holds "-relay-": with
+# that name every Deployment's name holds the substring, so a check that
+# found the mapper by name would take them all. Both must see the same count.
+g15_env_py='
 import sys, yaml
 n = 0
 for d in yaml.safe_load_all(sys.stdin):
@@ -2851,8 +2854,16 @@ for d in yaml.safe_load_all(sys.stdin):
     n += 1
 if n == 0:
     print("  FAIL [15]: no relay Deployment seen"); sys.exit(1)
-print(f"  ok   [15]: {n} edge relay container(s) carry DIS_ADMITTED_ENTITY_KINDS=1, DIS_TRACK_ENTITY_KINDS=2")
-' || fail=1
+if len(sys.argv) > 2 and sys.argv[2] != str(n):
+    print(f"  FAIL [15]: release {sys.argv[1]} has {n} mapper(s), the usual release name has {sys.argv[2]}"); sys.exit(1)
+print(f"  ok   [15]: {n} edge relay container(s) carry DIS_ADMITTED_ENTITY_KINDS=1, DIS_TRACK_ENTITY_KINDS=2 (release {sys.argv[1]})")
+'
+render | "$PY" -c "$g15_env_py" t || fail=1
+g15_n=$(render | "$PY" -c '
+import sys, yaml
+print(sum(1 for d in yaml.safe_load_all(sys.stdin) if d and d.get("kind") == "Deployment"
+          and (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") == "mapper"))')
+helm template x-relay-y "$CHART" 2>/dev/null | "$PY" -c "$g15_env_py" x-relay-y "$g15_n" || fail=1
 g15_fail_check() {
   local desc="$1" needle="$2"; shift 2
   local err

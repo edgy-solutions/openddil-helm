@@ -14,6 +14,7 @@
 #   P0 default render carries none of it
 #   P1 loop.json, env, per-edge Bento metrics Service, NetworkPolicy rule,
 #      Role rule scoped by resourceNames
+#   P1r the mapper checks again under a release name that holds "-relay-"
 #   P2 the record ConfigMap has metadata only -- no `data` field
 #   P3 the stub adapter: Deployment + Service, env, no role label, and the
 #      simulator script ConfigMap mounted at /src
@@ -135,6 +136,39 @@ check(rec is not None and "data" not in rec and "binaryData" not in rec,
       "P2 record ConfigMap has no data field (helm upgrades never overwrite records)")
 sys.exit(1 if bad else 0)
 PYEOF
+
+# P1r: the same mapper checks under a release name that holds "-relay-". With
+# that name every object's name holds the substring, so a check that found the
+# mappers or their Services by name would take objects that are neither. The
+# render is piped, not saved.
+helm template x-relay-y "$CHART" "${BASE[@]}" "${LOOP[@]}" "${RESET[@]}" 2>/dev/null | "$PY" -c '
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+bad = 0
+def check(ok, name):
+    global bad
+    print(("PASS " if ok else "FAIL ") + name)
+    bad += 0 if ok else 1
+deps = [d for d in docs if d.get("kind") == "Deployment"]
+mappers = [d for d in deps if (d["metadata"].get("labels") or {}).get("openddil.io/relay-role") == "mapper"]
+check(len(deps) > len(mappers) >= 1 and all("-relay-" in d["metadata"]["name"] for d in deps),
+      "P1r every Deployment name holds -relay- and only %d of %d are mappers" % (len(mappers), len(deps)))
+ctl = [d for d in deps if d["metadata"]["name"] == "x-relay-y-exercise-control"]
+env = {e["name"]: e.get("value") for e in ctl[0]["spec"]["template"]["spec"]["containers"][0]["env"]} if ctl else {}
+srcs = [s for s in (env.get("EXERCISE_INFLIGHT_SOURCES") or "").split(",") if s]
+def selects_a_mapper(svc):
+    sel = svc["spec"].get("selector") or {}
+    pods = [m["spec"]["template"]["metadata"].get("labels") or {} for m in mappers]
+    return bool(sel) and any(all(p.get(k) == v for k, v in sel.items()) for p in pods)
+svcs = [d for d in docs if d.get("kind") == "Service" and selects_a_mapper(d)]
+names = {s["metadata"]["name"] for s in svcs}
+def host(url):
+    return url.split("//", 1)[-1].split(":", 1)[0].split(".", 1)[0]
+check(len(srcs) >= 1 and len(svcs) == len(srcs) == len(mappers)
+      and all(s.endswith(":4196/metrics") and host(s) in names for s in srcs),
+      "P1r one in-flight source per mapper, each naming a Service that selects a mapper (%d)" % len(srcs))
+sys.exit(1 if bad else 0)
+' || FAIL=1
 
 # P3: stub adapter.
 helm template t "$CHART" "${BASE[@]}" --set exerciseControl.stubAdapter.enabled=true \
