@@ -3824,11 +3824,22 @@ strategy:
 {{- $ids := list "hq" -}}
 {{- range (include "openddil.tierList" . | fromYamlArray) -}}{{- $ids = append $ids .id -}}{{- end -}}
 {{- $switches := list "policySet" "keyFilter" "arrivalsDims" "projectorAppend" "projectorSticky" "projectorInventoryFromRecord" "declarationDims" -}}
+{{- /* A switch is true, false or null (null = unset). Anything else is refused
+       here, by name: left alone, a string fails later with a type error that
+       names no key, and an empty string is read as off without a word. */ -}}
+{{- range $k := without $switches "policySet" -}}
+{{- if hasKey $lp $k -}}
+{{- $v := get $lp $k -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "labelPolicy.%s must be true or false, got the %s %v" $k (kindOf $v) (toJson $v)) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- range $id, $o := ($lp.tiers | default dict) -}}
 {{- if not (has $id $ids) -}}{{- fail (printf "labelPolicy.tiers: %q is neither hq nor a tier id" $id) -}}{{- end -}}
 {{- if not (kindIs "map" $o) -}}{{- fail (printf "labelPolicy.tiers.%s must be a map of switches" $id) -}}{{- end -}}
 {{- range $k, $_ := $o -}}
 {{- if not (has $k $switches) -}}{{- fail (printf "labelPolicy.tiers.%s: unknown switch %q (allowed: %s)" $id $k (join ", " $switches)) -}}{{- end -}}
+{{- $v := get $o $k -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "labelPolicy.tiers.%s.%s must be true or false, got the %s %v" $id $k (kindOf $v) (toJson $v)) -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $root := . -}}

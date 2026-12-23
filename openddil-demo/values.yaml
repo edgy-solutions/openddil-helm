@@ -2052,6 +2052,10 @@ picture:
 # the label columns exist at that tier; keyFilter is the activation, and needs
 # the set at that tier. projectorSticky needs projectorAppend. tiers.<id>
 # overrides any switch per tier ("hq" = the hub); a tier may opt out of the set.
+# An edge id is a tier id: tiers.<edge>.policySet: false takes the set from that
+# edge's PEP and from that edge's ingest stamp together, so records ingested
+# there are stamped without it. Every switch is true or false: a string such
+# as "false", or a number, is refused at render and named.
 labelPolicy:
   policySet:
     index: ""            # the index's file name in `files`; "" = no set: nothing mounted, no env

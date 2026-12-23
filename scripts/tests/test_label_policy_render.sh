@@ -161,16 +161,24 @@ elif case == "D":
     for c in peps:
         ok("D %s key filter and arrivals dims" % c["obj"], c["env"].get("OPENDDIL_LABEL_KEY_FILTER") == "true" and c["env"].get("OPENDDIL_ARRIVALS_DIMS") == "true", "missing")
     ok("D no PEP carries a projector switch", not any(k.startswith("PROJECTOR_") for c in peps for k in c["env"]), "present")
-elif case == "E":
+elif case in ("E", "M"):
+    # E: a region opts out of the set. M: an edge opts out; an edge id is a tier
+    # id, so the opt-out takes the set from the PEP of that edge and from its ingest
+    # stamp together.
+    tier = "region-west" if case == "E" else "edge-01"
     cmn = next(iter(s1["cms"]), None)
-    rw = [c for c in of(s1, "pep") + of(s1, "stamp") if owner(c) == "region-west"]
-    ok("E region-west PEP found", any(c["kind"] == "pep" for c in rw), "none")
+    rw = [c for c in of(s1, "pep") + of(s1, "stamp") if owner(c) == tier]
+    ok("%s %s PEP found" % (case, tier), any(c["kind"] == "pep" for c in rw), "none")
+    if case == "M":
+        ok("M %s ingest stamp found" % tier, any(c["kind"] == "stamp" for c in rw), "none")
     for c in rw:
-        ok("E %s has no set and no mount" % c["obj"], "OPENDDIL_LABEL_POLICY_SET" not in c["env"] and not c["ro"] and not c["cm"], "carries set env or mount")
-    others = [c for c in of(s1, "pep") + of(s1, "stamp") if owner(c) != "region-west"]
-    ok("E others found", len(others) >= 3, "found %d" % len(others))
+        ok("%s %s has no set and no mount" % (case, c["obj"]), "OPENDDIL_LABEL_POLICY_SET" not in c["env"] and not c["ro"] and not c["cm"], "carries set env or mount")
+    others = [c for c in of(s1, "pep") + of(s1, "stamp") if owner(c) != tier]
+    ok("%s others found" % case, len(others) >= 3, "found %d" % len(others))
+    if case == "M":
+        ok("M the ingest stamp of another edge found", any(c["kind"] == "stamp" for c in others), "none")
     for c in others:
-        ok("E %s keeps both" % c["obj"], c["env"].get("OPENDDIL_LABEL_POLICY_SET") == SETP and c["ro"] == [True] and c["cm"] == [cmn], "env or mount wrong")
+        ok("%s %s keeps both" % (case, c["obj"]), c["env"].get("OPENDDIL_LABEL_POLICY_SET") == SETP and c["ro"] == [True] and c["cm"] == [cmn], "env or mount wrong")
 elif case in ("G", "H"):
     V = "PROJECTOR_INVENTORY_LABEL_FROM_RECORD"
     projs = of(s1, "projector")
@@ -268,6 +276,13 @@ S1="$(render "$VG" | summ)" judge H
 S1="$(render 'labelPolicy: null' "${BASE[@]}" | summ)" judge I-null-labelPolicy
 S1="$(render 'labelPolicy: {policySet: null}' "${BASE[@]}" | summ)" judge J-null-policySet
 S1="$(render 'labelPolicy: {policySet: null, tiers: {edge-01: {policySet: true}, hq: {policySet: true}}}' "${BASE[@]}" | summ)" judge K-tier-on-set-null
+S1="$(render 'labelPolicy: {tiers: {edge-01: {keyFilter: null, policySet: null}}}' "${BASE[@]}" | summ)" judge K-null-tier-switches
+
+# --- M: an edge opts out of the set: its PEP and its ingest stamp lose it together ---
+VM="$SET_ON
+  tiers:
+    edge-01: {policySet: false}"
+S1="$(render "$VM" "${BASE[@]}" | summ)" judge M
 
 # --- L: the switch at the hub alone ---
 VL='labelPolicy:
@@ -296,6 +311,18 @@ refuse "inventory from record on everywhere, append off at one tier" 'labelPolic
 refuse "keyFilter without the set" 'labelPolicy: {keyFilter: true}' "keyFilter needs the policy set"
 refuse "unknown tier key" 'labelPolicy: {tiers: {nowhere: {keyFilter: false}}}' "is neither hq nor a tier id"
 refuse "unknown switch key" 'labelPolicy: {tiers: {edge-01: {bogus: true}}}' "unknown switch"
+# A switch that is not true, false or null is refused by name, set or no set.
+refuse "string false, top level" 'labelPolicy: {keyFilter: "false"}' 'labelPolicy.keyFilter must be true or false, got the string "false"'
+refuse "string true, top level, with the set" "$SET_ON
+  arrivalsDims: \"true\"" 'labelPolicy.arrivalsDims must be true or false, got the string "true"'
+refuse "string false, tier policySet" 'labelPolicy: {tiers: {edge-01: {policySet: "false"}}}' 'labelPolicy.tiers.edge-01.policySet must be true or false, got the string "false"'
+refuse "string false, tier switch, with the set" "$SET_ON
+  tiers:
+    hq: {projectorAppend: \"false\"}" 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the string "false"'
+refuse "empty string, top level" 'labelPolicy: {declarationDims: ""}' 'labelPolicy.declarationDims must be true or false, got the string ""'
+refuse "a number, tier switch" 'labelPolicy: {tiers: {hq: {projectorAppend: 1}}}' 'labelPolicy.tiers.hq.projectorAppend must be true or false, got the'
+refuse "string false, inventory switch" 'labelPolicy: {projectorInventoryFromRecord: "false"}' 'labelPolicy.projectorInventoryFromRecord must be true or false, got the string "false"'
+refuse "string false, inventory switch at a tier" 'labelPolicy: {tiers: {hq: {projectorInventoryFromRecord: "false"}}}' 'labelPolicy.tiers.hq.projectorInventoryFromRecord must be true or false, got the string "false"'
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: all PASS"
