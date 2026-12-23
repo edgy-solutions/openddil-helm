@@ -270,8 +270,12 @@ jobs:
       - name: Connect telemetry off render test
         run: bash scripts/tests/test_connect_telemetry_off.sh
       # The read-only check run after a broker fsync roll, against a stub kubectl: no cluster.
+      # The second line runs the test's own plants: nine changes to a copy of the check, each of which
+      # must make a named case fail.
       - name: Broker fsync check test
-        run: bash scripts/tests/test_check_broker_fsync.sh
+        run: |
+          bash scripts/tests/test_check_broker_fsync.sh
+          bash scripts/tests/test_check_broker_fsync.sh --plants
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh

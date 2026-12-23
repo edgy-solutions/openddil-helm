@@ -39,10 +39,82 @@
 #   N  read-only: over every run above, the only kubectl verbs are config
 #      current-context, get and exec; every exec carries a timeout that runs in
 #      the pod; the only in-pod commands are the two reads.
+#
+# THE PLANTS: `test_check_broker_fsync.sh --plants` shows that the cases can
+# fail. Each plant is one change to a copy of the check script; the cases are
+# then run against the copy and must fail on the case named beside it. A plant
+# whose text is no longer in the script counts as a failure, because it would
+# test nothing. Exit 0 when every plant is caught, 1 otherwise.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="$(cd "$HERE/.." && pwd)"
+# CHECK_SRC: the folder holding check-broker-fsync.sh and lib/. The plants run
+# sets it to a changed copy; otherwise it is this checkout's scripts folder.
+SRC="${CHECK_SRC:-$(cd "$HERE/.." && pwd)}"
+
+if [ "${1:-}" = "--plants" ]; then
+  command -v python3 >/dev/null 2>&1 || { echo "python3 not found: the plants were NOT RUN" >&2; exit 2; }
+  python3 - "$SRC" "$HERE/$(basename "$0")" <<'PYEOF'
+import os, shutil, subprocess, sys, tempfile
+src, test = sys.argv[1], sys.argv[2]
+# (what the plant breaks, the text taken out, the text put in, the case that must fail)
+PLANTS = [
+    ("a process with no flag counted as on",
+     'none)  fsync="no-flag" ;;', 'none)  fsync="on" ;;',
+     "FAIL E rc with EXPECT=on"),
+    ("the first flag wins over the last",
+     '/^--unsafe-bypass-fsync=/ { v = substr($0, index($0, "=") + 1); next }',
+     '/^--unsafe-bypass-fsync=/ { if (v == "none") v = substr($0, index($0, "=") + 1); next }',
+     "FAIL F true then false reads on"),
+    ("PID 1 not checked to be the broker",
+     'elif [ "${argv0##*/}" != "redpanda" ]; then', 'elif false; then',
+     "FAIL G rc"),
+    ("write caching not judged",
+     'if [ "$fsync" = "on" ] && [ "$wc" = "false" ]; then res=PASS', 'if [ "$fsync" = "on" ]; then res=PASS',
+     "FAIL D rc"),
+    ("no timeout inside the pod",
+     "timeout 10 sh -c 'tr", "sh -c 'tr",
+     "FAIL N exec calls with no in-pod timeout"),
+    ("the warning line not skipped",
+     "| grep -v -e '^WARNING' -e '^[[:space:]]*$' | tail -1 | tr -d", "| cat | tr -d",
+     "FAIL J rc"),
+    # The guard file runs its own check when it is sourced, so the plant takes
+    # out the source line and the call together.
+    ("the cluster guard not loaded",
+     '. "$HERE/lib/require-cluster.sh"\nopenddil_require_cluster\n', ": no guard\n",
+     "FAIL L rc on a wrong context"),
+    ("off read as anything but on",
+     'if [ "$fsync" = "off" ]; then res=PASS', 'if [ "$fsync" != "on" ]; then res=PASS',
+     "FAIL E rc with EXPECT=off"),
+    ("a write in place of the read",
+     "rpk cluster config get write_caching_default 2>/dev/null", "rpk cluster config set write_caching_default false 2>/dev/null",
+     "FAIL N in-pod commands"),
+]
+missed = 0
+with tempfile.TemporaryDirectory(prefix="fsync-plants-") as top:
+    for n, (label, old, new, want) in enumerate(PLANTS, 1):
+        d = os.path.join(top, str(n))
+        os.makedirs(os.path.join(d, "scripts", "lib"))
+        shutil.copy(os.path.join(src, "lib", "require-cluster.sh"), os.path.join(d, "scripts", "lib"))
+        text = open(os.path.join(src, "check-broker-fsync.sh")).read()
+        if text.count(old) != 1:
+            print(f"PLANT NOT APPLIED {n} ({label}): its text is in the script {text.count(old)} time(s), want 1")
+            missed += 1
+            continue
+        open(os.path.join(d, "scripts", "check-broker-fsync.sh"), "w").write(text.replace(old, new))
+        r = subprocess.run(["bash", test], capture_output=True, text=True,
+                           env=dict(os.environ, CHECK_SRC=os.path.join(d, "scripts"), TEST_SCRATCH=d))
+        fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
+        if r.returncode != 0 and any(l.startswith(want) for l in fails):
+            print(f"PLANT CAUGHT {n} ({label}): {len(fails)} failed, among them '{want}'")
+        else:
+            print(f"PLANT MISSED {n} ({label}): rc {r.returncode}, {len(fails)} failed, '{want}' not among them")
+            missed += 1
+print(f"{len(PLANTS) - missed} of {len(PLANTS)} plants caught")
+sys.exit(1 if missed else 0)
+PYEOF
+  exit $?
+fi
 TMP="$(mktemp -d "${TEST_SCRATCH:-${TMPDIR:-/tmp}}/fsync-check-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/repo/scripts/lib" "$TMP/bin" "$TMP/fake"
