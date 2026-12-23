@@ -174,6 +174,10 @@ def regional_literals(path):
     return found
 
 
+# The topic names a regional aggregator makes for itself: its sweep timer and one changelog for each of
+# its two tables. Case T7c leaves these out of its comparison with the app source and counts them.
+SELF_MADE_PER_AGGREGATOR = 3
+
 REGIONAL = None
 if RSRC:
     try:
@@ -438,7 +442,7 @@ def check_shape(shape, docs, fixture_bridges):
         got = set(tokens(ann(d).get("openddil.io/consumer-topics")))
         t7(label, [] if v and got == want else [f"{wname}: {sorted(got ^ want)[:3]}"], 1)
 
-    bad, badc, n = [], [], 0
+    bad, badc, n, selfmade_n = [], [], 0, 0
     for d in workloads:
         if d["kind"] == "Deployment" and "-faust-regional-" in d["metadata"]["name"]:
             n += 1
@@ -451,34 +455,48 @@ def check_shape(shape, docs, fixture_bridges):
                 continue
             # T7c: per broker, the names the annotation carries against the names the app reads there: the
             # literals of the app that reads that broker, the two names the render hands it by variable, and
-            # nothing else but the topics the aggregator app makes for itself (its group id, a dash, a suffix).
+            # nothing else but the topics the aggregator app makes for itself.
+            #
+            # Those self-made topics are left out of the comparison because the app source does not type
+            # them: the stream library builds each from the group id of the app, as <group>-sweep-tick for its
+            # timer and <group>-<table>-changelog for each table. The match is that narrow on purpose, and
+            # only on the broker the aggregator group is on. A typed name that happened to start with the
+            # group id (say <group>-input) is not such a name and is compared like any other. The count
+            # left out is printed, so one more of them shows.
             if set(REGIONAL) != {"make_source_app", "make_hq_source_app"}:
                 badc.append(f"{short(d)}: the source file gives topic literals in {sorted(REGIONAL)}, not in the two app builders")
                 continue
             want = {}
-            agg = None
+            agg = agg_broker = None
             for g in tokens(ann(d).get("openddil.io/consumer-groups")):
                 b, gid = split_tok(g)
                 want.setdefault(b, set())
                 if gid.endswith("-aggregator"):
-                    agg = gid
+                    agg, agg_broker = gid, b
                     want[b].add(env_of(d, "REGIONAL_FAN_IN_TOPIC"))
                 elif gid.endswith("-hq-source"):
                     want[b] |= REGIONAL["make_hq_source_app"] | {env_of(d, "REGIONAL_ASSET_REGISTRY_TOPIC")}
                 else:
                     want[b] |= REGIONAL["make_source_app"]
             gotb = {}
+            selfmade = 0
+            own = re.compile(re.escape(agg) + r"-(sweep-tick|[a-z0-9_]+-changelog)") if agg else None
             for t in got:
                 b, name = split_tok(t)
-                if agg and name.startswith(agg + "-"):
+                if own and b == agg_broker and own.fullmatch(name):
+                    selfmade += 1
                     continue
                 gotb.setdefault(b, set()).add(name)
+            selfmade_n += selfmade
+            if selfmade != SELF_MADE_PER_AGGREGATOR:
+                badc.append(f"{short(d)}: {selfmade} topic names the aggregator makes for itself, not {SELF_MADE_PER_AGGREGATOR}")
             if gotb != want:
                 diff = sorted(f"{b}/{x}" for b in set(gotb) | set(want) for x in gotb.get(b, set()) ^ want.get(b, set()))
                 badc.append(f"{short(d)}: {diff[:4]}")
     t7("faust-regional", bad, n)
     if n and REGIONAL is not None:
         out("FAIL" if badc else "PASS", "T7c faust-regional names", shape, "; ".join(badc[:4]) if badc else f"{n} workload(s) against the app source")
+        print(f"EXCEPTION T7c faust-regional [{shape}]: {selfmade_n} topic name(s) the aggregator makes for itself, in {n} workload(s), not held to the app source")
 
     d = by_short.get("egress-gate-c2")
     if d:
