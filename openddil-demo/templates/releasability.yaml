@@ -617,6 +617,9 @@ spec:
               value: {{ printf "http://%s-exercise-control%s:%v" $root.Release.Name (include "openddil.svcDomain" $root) $root.Values.exerciseControl.port | quote }}
             {{- end }}
             {{- include "openddil.pepExtraEnv" $root | nindent 12 }}
+{{- with (include "openddil.pepAssetExistenceEnv" $root) }}
+{{- . | nindent 12 }}
+{{- end }}
             {{- if $root.Values.releasability.pep.sourceBands }}
             # Set here, not through releasability.pep.env, which refuses OPENDDIL_* names.
             - name: OPENDDIL_SOURCE_BANDS_PATH

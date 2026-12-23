@@ -3009,6 +3009,25 @@ on the PEP (LOG_LEVEL, OPENDDIL_*), and a map or list value.
 {{- end }}
 
 {{/*
+openddil.pepAssetExistenceEnv -- releasability.pep.assetExistenceHidden as the
+one env entry OPENDDIL_ASSET_EXISTENCE_HIDDEN, for every PEP container. Takes
+the root. Null renders nothing, so the caller wraps the include in `with` and
+an unset value adds no line. A bool, or the exact text "true" or "false",
+renders "true" or "false". Anything else fails: the gateway reads every text
+but the literal false as hidden, so a mistyped value would hide in silence.
+*/}}
+{{- define "openddil.pepAssetExistenceEnv" -}}
+{{- $v := .Values.releasability.pep.assetExistenceHidden -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- if not (or (kindIs "bool" $v) (and (kindIs "string" $v) (or (eq $v "true") (eq $v "false")))) -}}
+{{- fail (printf "releasability.pep.assetExistenceHidden: must be true, false or unset; got %s" ($v | toJson)) -}}
+{{- end -}}
+- name: OPENDDIL_ASSET_EXISTENCE_HIDDEN
+  value: {{ $v | toString | quote }}
+{{- end -}}
+{{- end }}
+
+{{/*
 openddil.pepElementEnv -- the element-state env every PEP gets: its tier id
 (a metrics label), the metrics port, and the element-shape bounds. Takes
 (dict "root" $root "tier" <tier id>).

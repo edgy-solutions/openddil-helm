@@ -1383,6 +1383,9 @@ spec:
               value: {{ include "openddil.tierCookieSecure" (dict "origin" $tier.publicOrigin) | quote }}
             {{- end }}
             {{- include "openddil.pepExtraEnv" $root | nindent 12 }}
+{{- with (include "openddil.pepAssetExistenceEnv" $root) }}
+{{- . | nindent 12 }}
+{{- end }}
 {{- with (include "openddil.pepHandleState.env" (dict "root" $root "name" (printf "%s-tier-pep-%s" $root.Release.Name $tier.id))) }}
 {{- . | nindent 12 }}
 {{- end }}
