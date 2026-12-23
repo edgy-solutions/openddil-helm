@@ -1289,6 +1289,10 @@ at the owning edge, only the window, which carries the element rollup, travels u
 {{- end }}
 
 {{- define "openddil.tierUplinkTopics" -}}
+{{- /* region-withheld-tally is deliberately absent. The count of what a rollup withheld is for
+       the tier that computed the rollup and does not travel up with it.
+       scripts/tests/test_region_withheld_tally_render.sh holds every bridge and uplink list
+       to that. */ -}}
 {{- join "," (list "asset-logistics-status" "asset-cm-state" "telemetry-latest-state" "asset-telemetry-windows" "tactical-events" "effector-events" "munition-tracks" "asset-declarations" "asset-fielding" "region-fleet-summary" "region-top-factors" "region-wear-trends" "link-heartbeat" "failure-episodes") -}}
 {{- end }}
 
@@ -2437,6 +2441,9 @@ drift=0
 # failure-episodes and failure-episodes-withheld are delete with infinite retention, not compact.
 # The key is the asset id, and compaction would keep only each asset's latest episode. The topic
 # carries a durable record until the projector has written it.
+# region-withheld-tally holds, for each region and rollup, how many contributors the rollup
+# withheld. It is keyed and compacted like the three rollup topics, and unlike them it is in no
+# bridge or uplink topic list: it is read at the tier that computes the rollups.
 for spec in \
   "raw-sensor-stream|-p 1 -r 1 -c retention.ms=86400000 -c compression.type=lz4" \
   "ingress-dlq|-p 1 -r 1 -c retention.ms=604800000" \
@@ -2458,6 +2465,7 @@ for spec in \
   "region-fleet-summary|-p 1 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" \
   "region-top-factors|-p 1 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" \
   "region-wear-trends|-p 1 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" \
+  "region-withheld-tally|-p 1 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" \
   "asset-registry-events|-p 8 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" \
   "asset-element-telemetry|-p 1 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1 -c max.message.bytes=16777216" \
   "asset-element-inventory|-p 1 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" \

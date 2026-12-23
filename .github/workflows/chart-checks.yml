@@ -22,6 +22,7 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_region_withheld_tally_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -53,6 +54,7 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_region_withheld_tally_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -322,6 +324,26 @@ jobs:
           grep -qF -- "FAIL H tiers rendered with parents" /tmp/ltr-red.log \
             || { cat /tmp/ltr-red.log; echo "RED CHECK FAILED: failed, but without the tiers line"; exit 1; }
           echo "red-check green: FAIL H tiers rendered with parents"
+
+      # region-withheld-tally (how many contributors each rollup withheld) is created on every broker with
+      # the rollup topics' settings, rides no bridge or uplink, and has no declared writer or reader yet.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Withheld tally topic render test
+        run: bash scripts/tests/test_region_withheld_tally_render.sh
+
+      # One plant: the tally added to the tier uplink topic list. The test must exit non-zero AND print the
+      # uplink config that would carry it.
+      - name: Withheld tally red-check
+        run: |
+          cp -r openddil-demo /tmp/wtt-uplink
+          sed -i 's#"region-wear-trends" "link-heartbeat"#"region-wear-trends" "region-withheld-tally" "link-heartbeat"#' /tmp/wtt-uplink/templates/_helpers.tpl
+          cmp -s openddil-demo/templates/_helpers.tpl /tmp/wtt-uplink/templates/_helpers.tpl \
+            && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if CHART=/tmp/wtt-uplink bash scripts/tests/test_region_withheld_tally_render.sh > /tmp/wtt-red.log 2>&1; then
+            cat /tmp/wtt-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qE -- "^FAIL B configmap .*tier-uplink-config.* lacks region-withheld-tally" /tmp/wtt-red.log \
+            || { cat /tmp/wtt-red.log; echo "RED CHECK FAILED: failed, but without the uplink config line"; exit 1; }
+          echo "red-check green: FAIL B a tier uplink config lacks region-withheld-tally"
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
