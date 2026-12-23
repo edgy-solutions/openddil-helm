@@ -35,17 +35,25 @@ TMP="${KEEP_TMP:-$(mktemp -d)}"; [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$TMP"' 
 FAIL=0; RUNS=0
 mkdir -p "$TMP/bin"
 
-helm template t "$CHART" --set tierNode.enabled=true 2>/dev/null | "$PY" -c '
+# The hub script comes from the default render, as before; the tier scripts
+# from a tier-node render (the region Job renders only there, and the hub
+# script of that render is a different script).
+extract_py='
 import sys, yaml
 out = sys.argv[1]
-want = {"t-topic-init": "hub.sh", "t-topic-init-edge-01": "edge.sh", "t-topic-init-region-east": "region.sh"}
+want = dict(a.split("=", 1) for a in sys.argv[2:])
 for d in yaml.safe_load_all(sys.stdin):
     if d and d.get("kind") == "Job" and d["metadata"]["name"] in want:
         c = d["spec"]["template"]["spec"]["containers"][0]
         open(out + "/" + want.pop(d["metadata"]["name"]), "w", encoding="utf-8", newline="\n").write("\n".join(c["command"][2:]) + "\n")
 if want:
     sys.exit("Job missing from the render: " + ", ".join(sorted(want)))
-' "$TMP" || { echo "FAIL: could not extract the topic-init Job scripts (hub, edge-01, region-east)"; exit 1; }
+'
+helm template t "$CHART" 2>/dev/null | "$PY" -c "$extract_py" "$TMP" t-topic-init=hub.sh \
+  || { echo "FAIL: could not extract the hub topic-init script"; exit 1; }
+helm template t "$CHART" --set tierNode.enabled=true 2>/dev/null \
+  | "$PY" -c "$extract_py" "$TMP" t-topic-init-edge-01=edge.sh t-topic-init-region-east=region.sh \
+  || { echo "FAIL: could not extract the tier topic-init Job scripts (edge-01, region-east)"; exit 1; }
 
 NTOPICS=$(grep -oE '"[a-z0-9-]+\|-p [0-9]+ ' "$TMP/hub.sh" | wc -l)
 count_topics() { grep -oE '"[a-z0-9-]+\|-p [0-9]+ ' "$1" | wc -l; }
