@@ -26,11 +26,17 @@
 #   I. pinned bundle that lists the path: renders; loaders carry the digest.
 #   J. check_bundle_sources.py passes, and fails on a Dockerfile without the
 #      COPY. It declares the one src it does not check as a path (built by
-#      printf from a value), with its count; it fails on that src's folder
-#      not being copied, and on a src in a form it cannot read.
+#      printf from a value), with its count of formats and of places; it
+#      fails on that src's folder not being copied, and on a src in a form
+#      it cannot read. A literal after two blanks passes; a src whose value
+#      is on the next line is read like any other.
 #   K. on, with a bundle digest and a path list read from ANOTHER bundle that
 #      does not list the path: renders. Nothing is checked there; the case
 #      records that, so a change to it is seen.
+#
+# Lines: PASS and FAIL are checks. GAP is not a check of the chart: it records
+# a shape in which nothing is checked (case K), and turns to FAIL the day
+# that changes. The last line gives the three counts.
 # ===========================================================================
 set -u
 
@@ -53,14 +59,18 @@ import os, re, subprocess, sys, pathlib, yaml
 
 CHART, CHECK, DOCKERFILE, TMP = (os.environ[k] for k in ("CHART", "CHECK", "DOCKERFILE", "TMP"))
 LIB = "contracts/lib/python"
-fails = 0
+fails = passes = gaps = 0
 
 
-def say(ok, msg):
-    global fails
-    print(("PASS: " if ok else "FAIL: ") + msg)
+def say(ok, msg, gap=False):
+    global fails, passes, gaps
+    print((("GAP: " if gap else "PASS: ") if ok else "FAIL: ") + msg)
     if not ok:
         fails += 1
+    elif gap:
+        gaps += 1
+    else:
+        passes += 1
 
 
 def helm(*args):
@@ -147,7 +157,7 @@ def shape(ps, on):
     return bad
 
 
-def check_shape(label, docs, on, need_kinds):
+def check_shape(label, docs, on, need_kinds, gap=False):
     pj = projectors(docs)
     counts = " ".join("%s=%d" % (k, len(pj[k])) for k in ("hq", "edge", "tier"))
     bad = []
@@ -157,7 +167,7 @@ def check_shape(label, docs, on, need_kinds):
     for k in pj:
         for n, _, ps in pj[k]:
             bad += ["%s: %s" % (n, b) for b in shape(ps, on)]
-    say(not bad, "%s (%s) %s" % (label, counts, "; ".join(bad[:4])))
+    say(not bad, "%s (%s) %s" % (label, counts, "; ".join(bad[:4])), gap=gap)
 
 
 TIER = ["--set", "tierNode.enabled=true"]
@@ -298,17 +308,20 @@ for extra, label, kinds in (([], "default", ["hq", "edge"]), (TIER, "tier nodes"
         say(False, "K. on, path list of another bundle (%s): render failed: %s" % (label, err))
     else:
         check_shape("K. on, path list of another bundle, path not listed (%s): renders, NOTHING CHECKED" % label,
-                    docs, True, kinds)
+                    docs, True, kinds, gap=True)
 
 # ---- J
 p = subprocess.run([sys.executable, CHECK], capture_output=True, text=True)
 say(p.returncode == 0, "J. check_bundle_sources.py passes on the Dockerfile (rc=%d)" % p.returncode)
 # The one src built from a value (the policy corpus) is declared with its
-# count. A second one changes the count and turns this case red, so adding an
-# unchecked path is a decision and not a drift.
+# counts: one format, in two places. A second format or a third place changes
+# a count and turns this case red, so adding an unchecked path is a decision
+# and not a drift.
 declared = [l for l in p.stdout.splitlines() if l.startswith("NOT CHECKED: ")]
-say(len(declared) == 1 and declared[0].startswith("NOT CHECKED: 1 src path(s)") and "'demo/policy/%s.yaml'" in declared[0],
-    "J. the check declares the 1 src it does not check as a path: %s" % (declared[0][:60] if declared else p.stdout.strip()[-80:]))
+say(len(declared) == 1
+    and declared[0].startswith("NOT CHECKED: 1 src path(s) built from a value, in 2 place(s): 'demo/policy/%s.yaml'"),
+    "J. the check declares the 1 src it does not check as a path, in 2 places: %s"
+    % (declared[0][:66] if declared else p.stdout.strip()[-80:]))
 tdir = os.path.join(TMP, "tpl-built")
 os.makedirs(tdir)
 open(os.path.join(tdir, "t.yaml"), "w").write(
@@ -322,6 +335,29 @@ open(os.path.join(tdir, "t.yaml"), "w").write('(dict "src" "%s" "dst" "x")\n(dic
 p3 = subprocess.run([sys.executable, CHECK, "--templates", tdir], capture_output=True, text=True)
 say(p3.returncode != 0 and "UNREADABLE" in p3.stdout and "t.yaml:2" in p3.stdout,
     "J. a src in a form the check cannot read fails, naming the place (rc=%d)" % p3.returncode)
+# Blanks between the key and its value: two spaces before a literal is still
+# a literal; a value on the next line is read, built or unreadable, and an
+# unreadable one is named by the line its key is on.
+tdir = os.path.join(TMP, "tpl-two-blanks")
+os.makedirs(tdir)
+open(os.path.join(tdir, "t.yaml"), "w").write('(dict "src"  "%s" "dst" "x")\n' % LIB)
+p4 = subprocess.run([sys.executable, CHECK, "--templates", tdir], capture_output=True, text=True)
+say(p4.returncode == 0 and "UNREADABLE" not in p4.stdout,
+    "J. a literal src after two blanks passes (rc=%d)" % p4.returncode)
+tdir = os.path.join(TMP, "tpl-split-built")
+os.makedirs(tdir)
+open(os.path.join(tdir, "t.yaml"), "w").write(
+    '(dict "src" "%s" "dst" "x")\n(dict "src"\n      (printf "nowhere/%%s.yaml" $v))\n' % LIB)
+p5 = subprocess.run([sys.executable, CHECK, "--templates", tdir], capture_output=True, text=True)
+say(p5.returncode != 0 and "MISSING" in p5.stdout and "/bundle/nowhere/" in p5.stdout,
+    "J. a built src whose value is on the next line is read: its folder fails (rc=%d)" % p5.returncode)
+tdir = os.path.join(TMP, "tpl-split-unread")
+os.makedirs(tdir)
+open(os.path.join(tdir, "t.yaml"), "w").write(
+    '(dict "src" "%s" "dst" "x")\n(dict "src"\n      $somewhere)\n' % LIB)
+p6 = subprocess.run([sys.executable, CHECK, "--templates", tdir], capture_output=True, text=True)
+say(p6.returncode != 0 and "UNREADABLE" in p6.stdout and "t.yaml:2" in p6.stdout,
+    "J. an unreadable src whose value is on the next line fails, naming the line of its key (rc=%d)" % p6.returncode)
 planted = os.path.join(TMP, "Dockerfile.planted")
 lines = open(DOCKERFILE).read().splitlines(True)
 kept = [l for l in lines if not re.match(r"\s*COPY\s+\S*lib/python\s+/bundle/contracts/lib/python", l)]
@@ -330,5 +366,6 @@ p = subprocess.run([sys.executable, CHECK, "--dockerfile", planted], capture_out
 say(len(kept) < len(lines) and p.returncode != 0 and LIB in p.stdout + p.stderr,
     "J. a Dockerfile without the COPY fails the check, naming %s (rc=%d)" % (LIB, p.returncode))
 
+print("TOTAL: %d PASS, %d FAIL, %d GAP (a GAP line records a shape in which nothing is checked)" % (passes, fails, gaps))
 sys.exit(1 if fails else 0)
 PYEOF

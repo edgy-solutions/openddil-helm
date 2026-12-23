@@ -20,6 +20,11 @@ with a count on every run. One form is read: (printf "<format>" ...). Its
 folder (the format up to its first verb, cut back to a "/") must lie under a
 directory destination; the file the value names is not checked here. Any
 other form fails the check, because nothing here can say what it loads.
+A format whose first verb sits inside a folder name (say a/b%s/c.yaml) is
+held to the folder above it (a/) and no further.
+
+The key and its value may be parted by any run of blanks, a line end
+included: the templates are read as whole texts, not line by line.
 
 Exit 0 when every src is covered; 1 with one line per uncovered src or per
 src that cannot be read.
@@ -33,8 +38,10 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 SRC_RE = re.compile(r'"src"\s+"([^"]+)"')
-BUILT_RE = re.compile(r'"src"\s+\(\s*printf\s+"([^"]+)"')
-NOT_LITERAL_RE = re.compile(r'"src"\s+(?!")(.{0,40})')
+# The key and every blank after it, taken whole: what follows is then looked at
+# once, so a second blank is never mistaken for the start of a value.
+KEY_RE = re.compile(r'"src"(?:\s+|\Z)')
+BUILT_RE = re.compile(r'\(\s*printf\s+"([^"]+)"')
 COPY_RE = re.compile(r"^\s*COPY\s+(?:--\S+\s+)*\S+\s+(/bundle/\S*)\s*$")
 
 
@@ -52,13 +59,18 @@ def built_sources(templates: pathlib.Path) -> tuple[dict[str, int], list[str]]:
     unread: list[str] = []
     for f in sorted(templates.rglob("*")):
         if f.suffix in (".yaml", ".tpl") and f.is_file():
-            for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-                for m in NOT_LITERAL_RE.finditer(line):
-                    b = BUILT_RE.match(line, m.start())
-                    if b:
-                        built[b.group(1)] = built.get(b.group(1), 0) + 1
-                    else:
-                        unread.append(f"{f.name}:{n}: {m.group(0).strip()}")
+            text = f.read_text(encoding="utf-8")
+            for m in KEY_RE.finditer(text):
+                if text.startswith('"', m.end()):
+                    continue  # a literal: template_sources reads it
+                b = BUILT_RE.match(text, m.end())
+                if b:
+                    built[b.group(1)] = built.get(b.group(1), 0) + 1
+                else:
+                    line = text.count("\n", 0, m.start()) + 1
+                    rest = text[m.end():m.end() + 40].splitlines()
+                    what = rest[0].strip() if rest else "(the file ends here)"
+                    unread.append(f'{f.name}:{line}: "src" {what}')
     return built, unread
 
 
