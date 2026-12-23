@@ -474,9 +474,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /baselines
               subPath: baselines
+              readOnly: true
             {{- with (include "openddil.baselinesLayerMount" .) }}
             {{- . | nindent 12 }}
             {{- end }}
