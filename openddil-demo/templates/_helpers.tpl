@@ -2518,7 +2518,9 @@ allows; a share's name is matched literally, never as a pattern.
 
 The budget is cut from edgeTopicBudget.volumeSize when it is set, and from
 persistence.redpandaSize otherwise. Neither is read from the cluster: a render
-cannot see the volume a broker really has.
+cannot see the volume a broker really has. volumeSize is a string or unset:
+0, false and a number without quotes are refused by name, never read as unset
+(a large number without quotes reaches the template as a float).
 
 retention.bytes is PER PARTITION and the broker deletes only closed segments,
 so a partition holds up to retention.bytes plus one open segment. Both come out
@@ -2528,8 +2530,12 @@ smaller segment, 8 partitions at the default would hold 1 GiB open per topic.
 */}}
 {{- define "openddil.edgeTopicInitCreateLoop" -}}
 {{- $cfg := .root.Values.edgeTopicBudget -}}
-{{- $sizeKey := ternary "persistence.redpandaSize" "edgeTopicBudget.volumeSize" (empty $cfg.volumeSize) -}}
-{{- $size := $cfg.volumeSize | default .root.Values.persistence.redpandaSize | toString -}}
+{{- $stated := $cfg.volumeSize -}}
+{{- if not (or (kindIs "invalid" $stated) (kindIs "string" $stated)) -}}
+{{- fail (printf "edgeTopicBudget.volumeSize must be a quoted string such as \"20Gi\", or \"\" to use persistence.redpandaSize; it is the %s %v" (kindOf $stated) $stated) -}}
+{{- end -}}
+{{- $sizeKey := ternary "persistence.redpandaSize" "edgeTopicBudget.volumeSize" (empty $stated) -}}
+{{- $size := $stated | default .root.Values.persistence.redpandaSize | toString -}}
 {{- if not (regexMatch "^[0-9]+(Mi|Gi|Ti|M|G|T)?$" $size) -}}
 {{- fail (printf "edgeTopicBudget: cannot read %s %q; use a whole number with Mi, Gi, Ti, M, G or T" $sizeKey $size) -}}
 {{- end -}}

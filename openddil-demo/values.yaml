@@ -163,9 +163,27 @@ regionFanIn:
 # Where they differ (a claim made at an older size, which a StatefulSet does
 # not let an upgrade change; a storage class that does not enforce the
 # claim), the shares follow the value: too small a value trims topics the
-# disk had room for, too large a value lets the topics fill the disk. Before
-# the first upgrade, read the size of the data filesystem in one edge broker
-# pod (`df -B1 /var/lib/redpanda/data`) and set volumeSize from it.
+# disk had room for, too large a value lets the topics fill the disk.
+#
+# Two ways to read the real size before the first upgrade:
+#   - Without an exec: the capacity of an edge broker's volume claim,
+#       kubectl get pvc -o custom-columns=NAME:.metadata.name,CAP:.status.capacity.storage
+#     It is the real size where the storage class makes a volume of the
+#     claimed size. It is NOT where the class hands out a folder on the
+#     node's own disk (a host-path or local-path provisioner): there the
+#     capacity only repeats the request, and the filesystem is the node's,
+#     larger or smaller than the claim.
+#   - In the pod: the data filesystem of one edge broker,
+#       df -B1 /var/lib/redpanda/data
+#     which is the size the broker itself sees. It needs an exec.
+# Where the two differ, the filesystem is the true one. Brokers whose folders
+# sit on one node share that node's disk: divide it between them.
+#
+# A CHANGED VALUE MOVES LIVE TOPICS. topic-init sets every share's limits on
+# every upgrade, on topics that already hold data. Setting volumeSize, or
+# changing it, changes those limits at the next upgrade; a smaller budget
+# trims at once, because a topic over its new share loses its oldest closed
+# segments.
 #
 # Classes, first kept to last kept:
 #   P0  kept at full rate: alarms, faults, commands, custody and audit
@@ -222,9 +240,11 @@ regionFanIn:
 # that does not exist or is compacted only (a size cap has no effect there).
 edgeTopicBudget:
   # The size of an edge broker's data volume, as the budget should count it:
-  # a whole number with Mi, Gi, Ti, M, G or T. Empty (default) = use
-  # persistence.redpandaSize. Setting it changes the shares only; the volume
-  # claim is still made from persistence.redpandaSize.
+  # a whole number with Mi, Gi, Ti, M, G or T ("78Gi"), or a byte count in
+  # quotes ("83751862272"). Empty (default) = use persistence.redpandaSize.
+  # Always a string: 0, false or a number without quotes fails the render.
+  # Setting it changes the shares only; the volume claim is still made from
+  # persistence.redpandaSize.
   volumeSize: ""
   # What the filesystem keeps for itself: its own metadata, and the blocks
   # many filesystems reserve for root.

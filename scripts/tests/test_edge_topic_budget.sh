@@ -17,12 +17,18 @@
 #   C. the region and hub brokers: no topic but the region fan-in is capped.
 #   D. a larger volume raises every share, with no other value changed.
 #      edgeTopicBudget.volumeSize does the same and leaves every volume claim
-#      as it was; set to the claim's own size, it changes nothing at all.
+#      as it was; set to the claim's own size, it changes nothing at all. A
+#      stated size far above the claim's (78Gi and 2Ti over a 10Gi claim, the
+#      direction that can fill a disk) is taken as stated, a quoted byte count
+#      reads as the same size in Gi, and no region or hub script changes.
 #   E. the render refuses: percents over 100; a topic with cleanup.policy
 #      delete and no share; an unknown topic; a compacted topic; an unknown
 #      class; a volume with nothing above minFreeBytes; an unreadable size; a
 #      share too thin for its partitions. A refusal names the size key that
 #      was read: volumeSize when it is set, persistence.redpandaSize otherwise.
+#      A volumeSize that is not a string (0, false, a number, a byte count
+#      without quotes in a values file) is refused by name, never read as
+#      unset; lower-case units and a quoted number too small are refused too.
 #   F. a topic name with a dot, added to a COPY of the chart's shared list
 #      (no value can add an edge topic): refused with no share, capped with
 #      one; and a share's name is matched literally, never as a pattern.
@@ -53,14 +59,21 @@ def report(ok, text, detail=()):
         for d in list(detail)[:4]:
             print("    " + str(d))
 
-def helm(*sets, chart=None):
+def helm(*sets, chart=None, values=None):
     cmd = ["helm", "template", "t", chart or CHART, "--set", "tierNode.enabled=true"]
     for s in sets:
         cmd += ["--set", s]
-    return subprocess.run(cmd, capture_output=True, text=True)
+    if values is None:
+        return subprocess.run(cmd, capture_output=True, text=True)
+    # A values file, for what --set cannot say: a number YAML reads as a float, a quoted number.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "values.yaml")
+        with open(path, "w", newline="\n") as fh:
+            fh.write(values)
+        return subprocess.run(cmd + ["-f", path], capture_output=True, text=True)
 
-def scripts(*sets, chart=None):
-    r = helm(*sets, chart=chart)
+def scripts(*sets, chart=None, values=None):
+    r = helm(*sets, chart=chart, values=values)
     if r.returncode:
         sys.exit("FAIL render: " + r.stderr.strip().splitlines()[-1])
     out = {}
@@ -156,6 +169,22 @@ report(len(claims(plain.stdout)) > 0 and claims(stated.stdout) == claims(plain.s
 report(plain.returncode == 0 and same.stdout == plain.stdout,
        "D volumeSize equal to the claim's 10Gi: the render is byte-identical to unset")
 
+# The direction that can fill a disk: a stated size far above the claim's. The chart takes it as stated.
+for gib, text in ((78, "78Gi"), (2048, "2Ti")):
+    big = scripts("edgeTopicBudget.volumeSize=" + text)
+    r = helm("edgeTopicBudget.volumeSize=" + text)
+    bad = [b for e in edges for b in judge(run(big[e]), budget_of(gib))[0]]
+    report(not bad and claims(r.stdout) == claims(plain.stdout),
+           "D volumeSize %s over a 10Gi claim: every edge's shares are those of %s, every claim as it was"
+           % (text, text), bad)
+    moved = [n for n in others if big[n] != base[n]]
+    report(len(others) >= 2 and not moved,
+           "D volumeSize %s: no region or hub script changes (%d scripts)" % (text, len(others)), moved)
+quoted = scripts(values='edgeTopicBudget:\n  volumeSize: "%d"\n' % (78 * GI))
+by_gi = scripts("edgeTopicBudget.volumeSize=78Gi")
+report(all(quoted[e] == by_gi[e] for e in edges) and quoted[edges[0]] != base[edges[0]],
+       "D volumeSize as a quoted byte count: the shares are those of the same size in Gi")
+
 T = "edgeTopicBudget.topics."
 for text, want, sets in (
         ("percents over 100", "the most is 100", ["edgeTopicBudget.compactedPercent=30"]),
@@ -168,10 +197,24 @@ for text, want, sets in (
         ("a share too thin", "raise percent or persistence.redpandaSize", ["persistence.redpandaSize=6Gi"]),
         ("an unreadable stated size", "cannot read edgeTopicBudget.volumeSize \"1.5Gi\"", ["edgeTopicBudget.volumeSize=1.5Gi"]),
         ("a stated size too small", "edgeTopicBudget.volumeSize 5Gi leaves nothing above minFreeBytes", ["edgeTopicBudget.volumeSize=5Gi"]),
-        ("a share too thin at the stated size", "raise percent or edgeTopicBudget.volumeSize", ["edgeTopicBudget.volumeSize=6Gi"])):
+        ("a share too thin at the stated size", "raise percent or edgeTopicBudget.volumeSize", ["edgeTopicBudget.volumeSize=6Gi"]),
+        ("lower-case units at the stated size", "cannot read edgeTopicBudget.volumeSize \"20gi\"", ["edgeTopicBudget.volumeSize=20gi"]),
+        # --set reads 0, 20 and false as a number, a number and a boolean, as an unquoted values line would be.
+        ("a stated size of 0", "edgeTopicBudget.volumeSize must be a quoted string", ["edgeTopicBudget.volumeSize=0"]),
+        ("a stated size of false", "edgeTopicBudget.volumeSize must be a quoted string", ["edgeTopicBudget.volumeSize=false"]),
+        ("a stated size that is a number", "edgeTopicBudget.volumeSize must be a quoted string", ["edgeTopicBudget.volumeSize=20"])):
     r = helm(*sets)
     said = r.stderr.strip() or "rendered"
     report(r.returncode != 0 and want in said, "E refuses " + text, [said[-300:]])
+
+for text, want, body in (
+        ("a byte count without quotes in a values file", "edgeTopicBudget.volumeSize must be a quoted string", "%d" % (78 * GI)),
+        ("a quoted number too small to be a size", "edgeTopicBudget.volumeSize 20 leaves nothing above minFreeBytes", '"20"')):
+    r = helm(values="edgeTopicBudget:\n  volumeSize: %s\n" % body)
+    said = r.stderr.strip() or "rendered"
+    report(r.returncode != 0 and want in said, "E refuses " + text, [said[-300:]])
+r = helm("edgeTopicBudget.volumeSize=null")
+report(r.returncode == 0 and r.stdout == plain.stdout, "E volumeSize null: unset, the render is byte-identical")
 
 # F. No value adds a topic to an edge's list, so the dotted name goes into a copy of the chart: one more
 # spec line after link-heartbeat's, in the shared list every broker reads.
