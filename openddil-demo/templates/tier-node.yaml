@@ -2065,6 +2065,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil_bootstrap
               subPath: openddil_bootstrap
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
