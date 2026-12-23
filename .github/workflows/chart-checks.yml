@@ -331,7 +331,8 @@ jobs:
         run: bash scripts/tests/test_broker_kind_kafka.sh
 
       # One plant: the Kafka template stops reading the topic operator resources. The test must
-      # exit non-zero AND print the E line it breaks.
+      # exit non-zero AND print the E line it breaks. The sed pattern is in single quotes on purpose: it is
+      # the template's own text, braces and `$eo` included, and must reach sed as written.
       - name: Broker kind entity operator red-check
         run: |
           rm -rf /tmp/bk-red && mkdir /tmp/bk-red && cp -r openddil-demo /tmp/bk-red/openddil-demo
