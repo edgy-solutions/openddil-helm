@@ -177,8 +177,8 @@ def regional_literals(path):
 # The topic names a regional aggregator makes for itself: its sweep timer and one changelog for each of
 # its tables. Case T7c leaves these out of its comparison with the app source and counts them. The count
 # is worked out below from AGGREGATOR_TABLES, so a table is added, dropped or renamed in that one place.
-# The two tables, by the end of their names. Typed here from the aggregator source
-# (openddil-tactical-agents regional/aggregator_app.py, its two app.Table calls), which names each table
+# The tables of the aggregator, by the end of their names. Typed here from the aggregator source
+# (openddil-tactical-agents regional/aggregator_app.py, one name for each of its app.Table calls), which names each table
 # region_<region id, hyphens as underscores>_<one of these>. That file is not an input of this test, so
 # a table renamed there shows here only when the chart follows it; a table renamed or added in the chart
 # alone fails case T7c.
@@ -469,11 +469,12 @@ def check_shape(shape, docs, fixture_bridges):
             #
             # Those self-made topics are left out of the comparison because the app source does not type
             # them: the stream library builds each from the group id of the app, as <group>-sweep-tick for its
-            # timer and <group>-<table>-changelog for each table. Exactly three names are left out, and
-            # only on the broker the aggregator group is on: the timer, and the changelog of each of the two
-            # tables in AGGREGATOR_TABLES, with the region id read out of the group id. Any other name
-            # that starts with the group id (say <group>-input, or the changelog of a table that is not one
-            # of the two) is compared like any other and fails. The count left out is printed.
+            # timer and <group>-<table>-changelog for each table. Exactly these names are left out, and
+            # only on the broker the aggregator group is on: the timer, and the changelog of each table in
+            # AGGREGATOR_TABLES (three names while that list holds two), with the region id read out of the
+            # group id. Any other name that starts with the group id (say <group>-input, or the changelog
+            # of a table that is not in that list) is compared like any other and fails. The count left out
+            # is printed.
             if set(REGIONAL) != {"make_source_app", "make_hq_source_app"}:
                 badc.append(f"{short(d)}: the source file gives topic literals in {sorted(REGIONAL)}, not in the two app builders")
                 continue
