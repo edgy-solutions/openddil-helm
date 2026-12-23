@@ -166,14 +166,16 @@ sample_drops() {
   done
 }
 
-# Deployment-name matching, not a label selector: the component label is
-# `relay-<edge id>`, which differs per edge and so cannot be matched
-# by equality. Nothing else in the namespace carries this substring.
+# The mapper pods are found by the label openddil.io/relay-role=mapper, and the
+# short name shown per pod comes from its component label, not its pod name.
+. "$(dirname "$0")/lib/mapper-pods.sh"
 CONNECT_PODS=()
-while read -r pod; do
-  [ -n "$pod" ] && CONNECT_PODS+=("$pod")
-done < <(kubectl get pods -n "$NS" -o name 2>/dev/null \
-           | sed -n 's|^pod/||p' | grep -- '-relay-')
+declare -A CONNECT_SHORT
+while IFS=$'\t' read -r pod short; do
+  [ -n "$pod" ] || continue
+  CONNECT_PODS+=("$pod")
+  CONNECT_SHORT[$pod]="$short"
+done < <(list_mapper_pods "$NS")
 
 declare -A DROP_FIRST DROP_SECOND REACH_FIRST REACH_SECOND KINDS_SEEN
 
@@ -226,7 +228,7 @@ if [ "${#CONNECT_PODS[@]}" -eq 0 ]; then
     "(none)" "$NS"
 else
   for pod in "${CONNECT_PODS[@]}"; do
-    short="$(printf '%s' "$pod" | sed 's/.*relay-//; s/-[^-]*-[^-]*$//')"
+    short="${CONNECT_SHORT[$pod]}"
     if [ "${REACH_SECOND[$pod]:-0}" = "0" ] && [ "${REACH_FIRST[$pod]:-0}" = "0" ]; then
       printf '  %-16s UNMEASURED — :%s unreachable, this is not a zero\n' \
         "$short" "$CONNECT_METRICS_PORT"

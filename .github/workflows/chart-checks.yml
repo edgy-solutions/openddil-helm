@@ -22,6 +22,10 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_relay_old_values_key.sh"
+      - "scripts/tests/test_advancing_mapper_selection.sh"
+      - "scripts/check-advancing.sh"
+      - "scripts/lib/mapper-pods.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -53,6 +57,10 @@ on:
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
+      - "scripts/tests/test_relay_old_values_key.sh"
+      - "scripts/tests/test_advancing_mapper_selection.sh"
+      - "scripts/check-advancing.sh"
+      - "scripts/lib/mapper-pods.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
@@ -272,6 +280,14 @@ jobs:
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
+
+      # The old values key redpandaConnect fails the render. Output goes to /dev/null, never saved.
+      - name: Relay old values key test
+        run: bash scripts/tests/test_relay_old_values_key.sh
+
+      # check-advancing.sh finds the mappers by label, against a stub kubectl.
+      - name: Advancing mapper selection test
+        run: bash scripts/tests/test_advancing_mapper_selection.sh
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments

@@ -2541,6 +2541,8 @@ render --set relayStallProbe.enabled=false --set tierNode.enabled=true > "$G26_D
 cat > "$G26_DIR/stall.py" <<'G26PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)warpstreamlabs/bento[:@]")
+# The mapper is the Deployment labelled openddil.io/relay-role=mapper, never a name substring.
+MAPPER_LABEL = ("openddil.io/relay-role", "mapper")
 def load(p): return [d for d in yaml.safe_load_all(open(p, encoding="utf-8")) if d]
 def hook(d): return "helm.sh/hook" in ((d.get("metadata") or {}).get("annotations") or {})
 def selected(docs):
@@ -2583,7 +2585,7 @@ def check(l, d, spec, c, docs):
             how = "metrics port 4195 (Bento default; no http.address in %s; no containerPort declared)" % ",".join(cfgs)
         else: e.append("%s: %s: metrics port unproven (port %s, no containerPort declared)" % (l, n, port))
     dh = ev.get("DEST_HOST", "")
-    if "-relay-" in d["metadata"]["name"]:
+    if MAPPER_LABEL in ((d["metadata"].get("labels")) or {}).items():
         if dh: e.append("%s: %s: the mapper must run two-term, but DEST_HOST=%r" % (l, n, dh))
         how += "; two-term"
     elif not dh: e.append("%s: %s: relay has an empty DEST_HOST" % (l, n))
@@ -2593,7 +2595,7 @@ errs = []
 for p, l in zip(sys.argv[1:3], ("default", "tierNode")):
     docs = load(p); items = list(selected(docs)); e = []
     for d, spec, c, _ in items: e += check(l, d, spec, c, docs)
-    maps = [d for d, _, _, _ in items if "-relay-" in d["metadata"]["name"]]
+    maps = [d for d, _, _, _ in items if MAPPER_LABEL in ((d["metadata"].get("labels")) or {}).items()]
     if not items: e.append("%s: 0 Bento containers found (vacuous)" % l)
     if l == "default" and len(maps) != 3: e.append("default: expected 3 mappers, found %d" % len(maps))
     if l == "tierNode" and not any("uplink" in d["metadata"]["name"] for d, _, _, _ in items): e.append("tierNode: no tier-uplink found")
@@ -3309,6 +3311,31 @@ render | "$PY" -c "$g30_py" default || fail=1
 render --set tierNode.enabled=true | "$PY" -c "$g30_py" tiernode || fail=1
 # cmReports adds the hub's cm-reports relay and each tier's; both are off by default.
 render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g30_py" cmreports || fail=1
+
+echo "guard 31: the per-edge mappers, and only they, carry openddil.io/relay-role=mapper (release name x-relay-y)"
+helm template x-relay-y "$CHART" 2>/dev/null | "$PY" -c '
+import sys, yaml
+mapped, other, errs = [], [], []
+for d in yaml.safe_load_all(sys.stdin):
+    if not d or d.get("kind") != "Deployment": continue
+    n = d["metadata"]["name"]
+    lab = (d["metadata"].get("labels") or {}).get("openddil.io/relay-role")
+    pod = ((((d.get("spec") or {}).get("template") or {}).get("metadata") or {}).get("labels") or {}).get("openddil.io/relay-role")
+    sel = ((d.get("spec") or {}).get("selector") or {}).get("matchLabels") or {}
+    if lab == "mapper":
+        mapped.append(n)
+        if pod != "mapper": errs.append("%s: label on the Deployment but not on its pod template" % n)
+        if "openddil.io/relay-role" in sel: errs.append("%s: the label is in the selector" % n)
+    elif lab is not None or pod is not None:
+        errs.append("%s: carries relay-role %r/%r but is not a mapper" % (n, lab, pod))
+    else:
+        other.append(n)
+if len(mapped) != 3: errs.append("expected exactly 3 labelled mapper Deployments, found %d: %s" % (len(mapped), mapped))
+if not other: errs.append("no unlabelled Deployment seen (vacuous)")
+for e in errs: print("  FAIL: " + e)
+if errs: sys.exit(1)
+print("  ok   %d mapper Deployments labelled, %d other Deployments unlabelled" % (len(mapped), len(other)))
+' || fail=1
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"

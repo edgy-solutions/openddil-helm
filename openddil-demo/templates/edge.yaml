@@ -10,6 +10,7 @@
      * projector (Kafka → Postgres projection for ElectricSQL consumers)
 */}}
 {{- $root := . -}}
+{{- include "openddil.validateRelayKey" . -}}
 {{- /* sensorIngest.entityAssignment (values.yaml) -- validated and grouped
    by edge ONCE here, outside the range below, so a failure names the
    whole list's state rather than whichever edge happens to render first.
@@ -475,6 +476,8 @@ metadata:
   labels:
     {{- include "openddil.labels" $root | nindent 4 }}
     {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" $edge.id) "root" $root) | nindent 4 }}
+    # The per-edge mapper is found by this label, never by a substring of its name.
+    openddil.io/relay-role: mapper
   annotations:
     # openddil.io/consumer-groups (SPEC-consumer-declarations.md Part A) --
     # declares (broker-id/group-id) pairs this WORKLOAD owns, on the
@@ -512,6 +515,7 @@ spec:
       labels:
         {{- include "openddil.podLabels" $root | nindent 8 }}
         {{- include "openddil.selectorLabels" (dict "component" (printf "relay-%s" $edge.id) "root" $root) | nindent 8 }}
+        openddil.io/relay-role: mapper
     spec:
       {{- with $root.Values.global.imagePullSecrets }}
       imagePullSecrets:

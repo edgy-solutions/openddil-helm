@@ -1356,6 +1356,18 @@ Usage: include "openddil.linkTrafficTopics" (dict "tier" $t "root" $root)
 {{- end }}
 
 {{/*
+openddil.validateRelayKey -- the values key redpandaConnect became relay. A
+values file that still sets it is ignored, and the relay image falls back to
+the default without a word, so the render fails instead. Called unconditionally
+from edge.yaml, which every render reaches.
+*/}}
+{{- define "openddil.validateRelayKey" -}}
+{{- if hasKey .Values "redpandaConnect" -}}
+{{- fail "values key redpandaConnect was replaced by relay: move the settings under relay and remove redpandaConnect" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 openddil.validateLinkStatus -- refuses a value the chart no longer reads, so a
 stale override fails the render instead of being silently ignored. Called
 unconditionally from hub.yaml.

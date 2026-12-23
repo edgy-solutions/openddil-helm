@@ -482,7 +482,11 @@ discover_restate_runtimes() {
 
 mapfile -t POSTGRES_PODS < <(discover pods "^${RELEASE}-(postgres-hq|tier-pg-)")
 mapfile -t RESTATE_PODS  < <(discover_restate_runtimes)
-mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-" | grep -v -- '-relay-' || true)
+# No workload is named <release>-redpanda-... and also carries -relay- (the mapper
+# is <release>-relay-<edge>), so nothing needs excluding here. The old
+# `grep -v -- '-relay-'` could only drop a real broker pod whose edge id contains
+# "relay-", so it is gone.
+mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-")
 # F-1020-6d: only a Running pod that is not terminating is an Electric pod for
 # this reset. A Completed, Evicted or Terminating pod never serves a shape and
 # would fail the handle verify on its own.
