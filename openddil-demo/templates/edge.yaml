@@ -878,7 +878,7 @@ spec:
       {{- end }}
       {{- if include "openddil.uplinkTlsEnabled" $root }}
       securityContext:
-        fsGroup: {{ $root.Values.brokerSecurity.uplinkTls.relayFsGroup }}
+        fsGroup: {{ include "openddil.relayFsGroup" $root }}
       {{- end }}
       containers:
         - name: bridge
@@ -891,6 +891,13 @@ spec:
             - |
               {{- include "openddil.relayGateScript" $root | nindent 14 }}
             - relay-gate
+          {{- else if include "openddil.relayRestartOnRenewal" $root }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              {{- include "openddil.relayStartScript" $root | nindent 14 }}
+            - relay-start
           {{- end }}
           args: ["--chilled", "run", "/connect.yaml"]
           # NO bundle-loader initContainer and NO broker env vars.
@@ -927,9 +934,27 @@ spec:
           # IS NOT STALLED, which is what stops a severance becoming a crash
           # loop: under a cut this relay's output legitimately stops, because
           # buffering is the designed degraded mode.
+          {{- end }}
+          {{- if include "openddil.relayRestartOnRenewal" $root }}
+          # CLIENT CERTIFICATE -> LIVENESS. The relay reads its client
+          # certificate once, when it starts; this container records it just
+          # before that, and liveness fails once the mounted certificate
+          # differs, so the kubelet restarts the container on a renewal. A
+          # missing record or an unreadable or empty mounted file is not
+          # judged.
+          {{- end }}
+          {{- if or $root.Values.relayStallProbe.enabled (include "openddil.relayRestartOnRenewal" $root) }}
           livenessProbe:
             exec:
+              {{- if include "openddil.relayRestartOnRenewal" $root }}
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  {{- include "openddil.relayLivenessScript" $root | nindent 18 }}
+              {{- else }}
               command: ["/bin/sh", "/probe/relay-stall-probe.sh"]
+              {{- end }}
             initialDelaySeconds: {{ $root.Values.relayStallProbe.initialDelaySeconds }}
             periodSeconds: {{ $root.Values.relayStallProbe.periodSeconds }}
             failureThreshold: {{ $root.Values.relayStallProbe.failureThreshold }}

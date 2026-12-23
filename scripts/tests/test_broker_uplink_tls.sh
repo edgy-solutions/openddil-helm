@@ -29,6 +29,25 @@
 #      with relayFsGroup=3000) and the Secret volume keeps defaultMode 0440;
 #      off, none has a pod securityContext.
 #
+#   H. start record: switch on, all four relay Deployments (three edge
+#      bridges, one tier uplink) have a command whose script records the
+#      mounted client certificate and then execs the relay (after the gate
+#      loop when the gate is on; alone when relayGate.enabled=false). With
+#      restartRelayOnRenewal=false: no record line, and no command at all when
+#      the gate is off.
+#   I. liveness term: switch on, every relay has an exec liveness probe that
+#      compares the mounted certificate with the record, then runs the stall
+#      probe script (stall probe on) or exits 0 (stall probe off, the probe
+#      block and its timing fields still rendered). Switch off, or
+#      restartRelayOnRenewal=false: the probe is exactly as before.
+#   J. the scripts run: the rendered liveness and start scripts of one edge
+#      bridge and one tier uplink, with the fixed paths pointed at a temp
+#      folder, run under sh and bash against made-up certificate text.
+#   K. relayFsGroup rule: 0, empty, negative and a word fail the render with
+#      the message; 2000 and 3000 render. With the switch on, every Deployment
+#      has the uplink-tls volume if and only if its pod fsGroup equals the
+#      value, and has no pod securityContext with the switch off.
+#
 # Renders are held in memory (a shell variable and a pipe), never written to a
 # file: a render may hold Secret documents. Exit 2 = skipped (no python with
 # PyYAML, or no helm).
@@ -312,6 +331,248 @@ check "G relay pods carry fsGroup 2000 and the secret mode stays 0440" fsgroup:2
 render R_G2 "${ON[@]}" --set brokerSecurity.uplinkTls.relayFsGroup=3000 || { echo "render G2 failed:"; echo "$ERR" | tail -5; exit 1; }
 check "G relayFsGroup=3000 reaches the relay pods" fsgroup:3000 "$R_G2"
 check "G switch off leaves the relay pods without a securityContext" fsgroup:none "$R_A"
+
+# ---- H, I, J, K: relay restart on a renewed client certificate -----------
+# One python program for these cases. Stdin holds one render, or two split by
+# a #####SPLIT line; argv: mode, then the mode's arguments.
+PYREL="$(cat <<'PYEOF'
+import sys, yaml
+mode = sys.argv[1]
+arg = sys.argv[2] if len(sys.argv) > 2 else ""
+parts = sys.stdin.read().split("\n#####SPLIT\n")
+renders = [[d for d in yaml.safe_load_all(p) if d] for p in parts]
+miss = []
+def need(cond, msg):
+    if not cond: miss.append(msg)
+
+RECORD = "cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start"
+EXEC = 'exec /redpanda-connect "$@"'
+STALL = "exec /bin/sh /probe/relay-stall-probe.sh"
+
+def relays(docs):
+    out = {}
+    for d in docs:
+        if d["kind"] != "Deployment": continue
+        n = d["metadata"]["name"]
+        if n.startswith("t-edge-hq-bridge-") or n.startswith("t-tier-uplink-"):
+            cs = [x for x in d["spec"]["template"]["spec"]["containers"] if x["name"] in ("bridge", "uplink")]
+            if cs: out[n] = (d, cs[0])
+    return out
+
+def four(rl):
+    need(sorted(rl) == ["t-edge-hq-bridge-edge-a1", "t-edge-hq-bridge-edge-a2", "t-edge-hq-bridge-edge-d", "t-tier-uplink-region-a"],
+         "relay Deployments: " + str(sorted(rl)))
+
+def script_of(n, c):
+    cmd = c.get("command")
+    need(cmd is not None and len(cmd) == 4 and cmd[:2] == ["/bin/sh", "-c"], n + ": command " + str(cmd))
+    return cmd[2] if cmd and len(cmd) == 4 else ""
+
+if mode == "start":
+    gate = arg.startswith("gate:")
+    rec = arg.endswith(":rec")
+    rl = relays(renders[0]); four(rl)
+    for n, (d, c) in sorted(rl.items()):
+        if rec:
+            sc = script_of(n, c)
+            lines = sc.splitlines()
+            need(lines.count(RECORD) == 1, n + ": record line count " + str(lines.count(RECORD)))
+            need(lines.count(EXEC) == 1, n + ": exec line count " + str(lines.count(EXEC)))
+            if RECORD in lines and EXEC in lines:
+                need(lines.index(EXEC) == lines.index(RECORD) + 1, n + ": exec is not directly after the record line")
+            need(c["command"][3] == ("relay-gate" if gate else "relay-start"), n + ": name argument " + str(c["command"][3:]))
+            if gate:
+                need("while ! nc -z" in sc, n + ": gate loop missing")
+            else:
+                need(lines == [RECORD, EXEC], n + ": script is not only record and exec: " + str(lines))
+            need(c.get("args"), n + ": args missing")
+        else:
+            if gate:
+                need("tls.crt" not in script_of(n, c), n + ": record line present with restart off")
+            else:
+                need("command" not in c, n + ": command present: " + str(c.get("command")))
+
+if mode == "live":
+    stall = arg.startswith("stall:")
+    on = arg.endswith(":on")
+    rl = relays(renders[0]); four(rl)
+    for n, (d, c) in sorted(rl.items()):
+        lp = c.get("livenessProbe")
+        if on:
+            need(lp is not None, n + ": no livenessProbe");
+            if lp is None: continue
+            cmd = lp["exec"]["command"]
+            need(len(cmd) == 3 and cmd[:2] == ["/bin/sh", "-c"], n + ": probe command " + str(cmd[:2]))
+            sc = cmd[2] if len(cmd) == 3 else ""
+            need('[ "$now" != "$(cat "$s")" ]' in sc and "exit 1" in sc and "/etc/uplink-tls/tls.crt" in sc and "/tmp/uplink-client-cert.at-start" in sc, n + ": comparison missing")
+            last = sc.splitlines()[-1] if sc else ""
+            need(last == (STALL if stall else "exit 0"), n + ": last line " + last)
+            need(lp.get("initialDelaySeconds") == 180 and lp.get("periodSeconds") == 60 and lp.get("failureThreshold") == 3 and lp.get("timeoutSeconds") == 10, n + ": timing fields " + str(lp))
+        elif stall:
+            need(lp is not None and lp["exec"]["command"] == ["/bin/sh", "/probe/relay-stall-probe.sh"], n + ": probe command " + str(lp))
+        else:
+            need(lp is None, n + ": livenessProbe present")
+
+if mode == "extract":
+    # argv: extract <dir> <tag> <jpath>
+    outdir, tag, jp = sys.argv[2], sys.argv[3], sys.argv[4]
+    subs = [("/tmp/uplink-client-cert.at-start", jp + "/rec"), ("/etc/uplink-tls", jp + "/mnt"),
+            ("/probe/relay-stall-probe.sh", jp + "/stall.sh"), ("/redpanda-connect", jp + "/relay")]
+    rl = relays(renders[0])
+    for kind, n in (("edge", "t-edge-hq-bridge-edge-a1"), ("tier", "t-tier-uplink-region-a")):
+        d, c = rl[n]
+        for what, sc in (("live", (c.get("livenessProbe") or {}).get("exec", {}).get("command", [None] * 3)[2:3]),
+                         ("start", (c.get("command") or [None] * 3)[2:3])):
+            if not sc or sc[0] is None:
+                continue
+            t = sc[0]
+            for a, b in subs: t = t.replace(a, b)
+            open("%s/%s.%s.%s.sh" % (outdir, tag, kind, what), "w").write(t)
+
+if mode == "fsk":
+    want = int(arg)
+    on = relays(renders[0]); off = {}
+    docs_on, docs_off = renders[0], renders[1]
+    def deps(docs): return {d["metadata"]["name"]: d for d in docs if d["kind"] == "Deployment"}
+    don, doff = deps(docs_on), deps(docs_off)
+    withvol = 0
+    need(sorted(don) == sorted(doff), "Deployment sets differ between the renders")
+    for n, d in sorted(don.items()):
+        pod = d["spec"]["template"]["spec"]
+        has = any(v["name"] == "uplink-tls" for v in pod.get("volumes", []))
+        sc = pod.get("securityContext")
+        fs = (sc or {}).get("fsGroup")
+        need(has == (fs == want), "%s: uplink-tls volume %s but fsGroup %s (want %d)" % (n, has, fs, want))
+        if has: withvol += 1
+        if n in doff:
+            need(doff[n]["spec"]["template"]["spec"].get("securityContext") is None, n + ": securityContext in the switch-off render")
+    need(withvol == 4, "Deployments with the uplink-tls volume: %d, want 4" % withvol)
+    need(len(don) > 4, "only %d Deployments examined" % len(don))
+
+if miss: print("\n".join(miss))
+PYEOF
+)"
+
+# pycheck <name> <renders...> -- <mode> [args]: renders joined by #####SPLIT.
+pycheck() {
+  local name="$1"; shift
+  local joined="" first=1
+  while [ "$1" != "--" ]; do
+    if [ "$first" = 1 ]; then joined="$1"; first=0; else joined="$joined"$'\n#####SPLIT\n'"$1"; fi
+    shift
+  done
+  shift
+  local out
+  out="$(printf '%s\n' "$joined" | "$PY" -c "$PYREL" "$@" 2>&1)"
+  if [ -z "$out" ]; then echo "PASS $name"; else echo "FAIL $name:"; echo "$out" | sed 's/^/    /'; FAIL=1; fi
+}
+
+render R_NOGATE "${ON[@]}" --set relayGate.enabled=false || { echo "render H nogate failed:"; echo "$ERR" | tail -5; exit 1; }
+render R_NORS "${ON[@]}" --set brokerSecurity.uplinkTls.restartRelayOnRenewal=false || { echo "render H norestart failed:"; echo "$ERR" | tail -5; exit 1; }
+render R_NORS_NOGATE "${ON[@]}" --set brokerSecurity.uplinkTls.restartRelayOnRenewal=false --set relayGate.enabled=false || { echo "render H norestart nogate failed:"; echo "$ERR" | tail -5; exit 1; }
+render R_NOSTALL "${ON[@]}" --set relayStallProbe.enabled=false || { echo "render I nostall failed:"; echo "$ERR" | tail -5; exit 1; }
+render R_NORS_NOSTALL "${ON[@]}" --set brokerSecurity.uplinkTls.restartRelayOnRenewal=false --set relayStallProbe.enabled=false || { echo "render I norestart nostall failed:"; echo "$ERR" | tail -5; exit 1; }
+render R_OFF_NOSTALL --set relayStallProbe.enabled=false || { echo "render I off nostall failed:"; echo "$ERR" | tail -5; exit 1; }
+
+# ---- H -------------------------------------------------------------------
+pycheck "H start record, gate on" "$R_G1" -- start gate:rec
+pycheck "H start record, gate off" "$R_NOGATE" -- start nogate:rec
+pycheck "H restartRelayOnRenewal=false, gate on: no record line" "$R_NORS" -- start gate:norec
+pycheck "H restartRelayOnRenewal=false, gate off: no command" "$R_NORS_NOGATE" -- start nogate:norec
+
+# ---- I -------------------------------------------------------------------
+pycheck "I liveness term, stall probe on" "$R_G1" -- live stall:on
+pycheck "I liveness term, stall probe off" "$R_NOSTALL" -- live nostall:on
+pycheck "I restartRelayOnRenewal=false, stall probe on: probe unchanged" "$R_NORS" -- live stall:off
+pycheck "I restartRelayOnRenewal=false, stall probe off: no probe" "$R_NORS_NOSTALL" -- live nostall:off
+pycheck "I switch off, stall probe on: probe unchanged" "$R_A" -- live stall:off
+pycheck "I switch off, stall probe off: no probe" "$R_OFF_NOSTALL" -- live nostall:off
+
+# ---- J -------------------------------------------------------------------
+J="$TMP/j"; mkdir -p "$J/mnt" "$J/bin" "$J/scripts"
+printf '#!/bin/sh\nexit 0\n' > "$J/bin/nc"
+printf '#!/bin/sh\n[ -f "%s/rec" ] && cmp -s "%s/rec" "%s/mnt/tls.crt"\n' "$J" "$J" "$J" > "$J/relay"
+printf '#!/bin/sh\necho ran > "%s/stall-ran"\n' "$J" > "$J/stall.sh"
+chmod +x "$J/bin/nc" "$J/relay" "$J/stall.sh"
+extract() { printf '%s\n' "$2" | "$PY" -c "$PYREL" extract "$J/scripts" "$1" "$J"; }
+extract gate "$R_G1"
+extract nogate "$R_NOGATE"
+extract nostall "$R_NOSTALL"
+
+# jrun <shell> <script file>: runs the script with sh -c, as the container does.
+JOUT=""; JRC=0
+jrun() {
+  rm -f "$J/stall-ran"
+  JOUT="$(env PATH="$J/bin:$PATH" DEST_HOST=dest DEST_PORT=1 "$1" -c "$(cat "$2")" relay-start 2>&1)"; JRC=$?
+}
+jfail() { echo "FAIL J $1"; FAIL=1; JBAD=1; }
+JBAD=0
+CHANGED_MSG="uplink client certificate changed since this relay started"
+for sh_ in sh bash; do
+  for tag in gate nostall; do
+    for kind in edge tier; do
+      f="$J/scripts/$tag.$kind.live.sh"
+      lbl="$sh_ $tag $kind liveness"
+      [ -s "$f" ] || { jfail "$lbl: script not extracted"; continue; }
+      # same certificate
+      printf '%s\n' fake-cert-one > "$J/mnt/tls.crt"; printf '%s\n' fake-cert-one > "$J/rec"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 0 ] || jfail "$lbl: same certificate exit $JRC"
+      if [ "$tag" = gate ]; then [ -f "$J/stall-ran" ] || jfail "$lbl: stall probe not run"; else [ ! -f "$J/stall-ran" ] || jfail "$lbl: stall probe run with it off"; fi
+      # changed certificate
+      printf '%s\n' fake-cert-two > "$J/mnt/tls.crt"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 1 ] || jfail "$lbl: changed certificate exit $JRC"
+      case "$JOUT" in *"$CHANGED_MSG"*) ;; *) jfail "$lbl: changed certificate message missing";; esac
+      [ ! -f "$J/stall-ran" ] || jfail "$lbl: stall probe run after a change"
+      # no record file
+      rm -f "$J/rec"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 0 ] || jfail "$lbl: no record exit $JRC"
+      # mounted certificate missing
+      printf '%s\n' fake-cert-one > "$J/rec"; rm -f "$J/mnt/tls.crt"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 0 ] || jfail "$lbl: mounted certificate missing exit $JRC"
+      # mounted certificate empty
+      : > "$J/mnt/tls.crt"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 0 ] || jfail "$lbl: mounted certificate empty exit $JRC"
+    done
+  done
+  for tag in gate nogate; do
+    for kind in edge tier; do
+      f="$J/scripts/$tag.$kind.start.sh"
+      lbl="$sh_ $tag $kind start"
+      [ -s "$f" ] || { jfail "$lbl: script not extracted"; continue; }
+      printf '%s\n' fake-cert-one > "$J/mnt/tls.crt"; rm -f "$J/rec"
+      jrun "$sh_" "$f"
+      [ "$JRC" = 0 ] || jfail "$lbl: relay did not find the record equal to the mounted certificate (exit $JRC)"
+      cmp -s "$J/rec" "$J/mnt/tls.crt" || jfail "$lbl: record differs from the mounted certificate"
+    done
+  done
+done
+[ "$JBAD" = 0 ] && echo "PASS J the rendered liveness and start scripts run under sh and bash"
+
+# ---- K -------------------------------------------------------------------
+for bad in 0 "" -3 abc; do
+  if render R_K "${ON[@]}" --set "brokerSecurity.uplinkTls.relayFsGroup=$bad"; then
+    echo "FAIL K relayFsGroup='$bad': render succeeded"; FAIL=1
+  elif echo "$ERR" | grep -qF "brokerSecurity.uplinkTls.relayFsGroup must be a whole number, 1 or greater, got \"$bad\""; then
+    echo "PASS K relayFsGroup='$bad' fails with the message"
+  else
+    echo "FAIL K relayFsGroup='$bad': message missing"; FAIL=1
+  fi
+done
+printf 'brokerSecurity:\n  uplinkTls:\n    enabled: true\n    relayFsGroup: 4000\n' > "$TMP/fsg.yaml"
+if render R_K4 -f "$TMP/fsg.yaml" && printf '%s\n' "$R_K4" | grep -q 'fsGroup: 4000'; then
+  echo "PASS K relayFsGroup from a values file renders"
+else
+  echo "FAIL K relayFsGroup from a values file"; FAIL=1
+fi
+render R_K2 "${ON[@]}" --set brokerSecurity.uplinkTls.relayFsGroup=2000 || { echo "render K2 failed"; exit 1; }
+render R_K3 "${ON[@]}" --set brokerSecurity.uplinkTls.relayFsGroup=3000 || { echo "render K3 failed"; exit 1; }
+pycheck "K every Deployment: volume iff fsGroup 2000, none when off" "$R_K2" "$R_A" -- fsk 2000
+pycheck "K every Deployment: volume iff fsGroup 3000, none when off" "$R_K3" "$R_A" -- fsk 3000
 
 # ---- E -------------------------------------------------------------------
 if render R_E "${ON[@]}" --set brokerSecurity.uplinkTls.certManager.enabled=true; then

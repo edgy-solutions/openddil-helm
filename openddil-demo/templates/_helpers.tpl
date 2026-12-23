@@ -3659,7 +3659,78 @@ while ! nc -z -w 2 "$DEST_HOST" "$DEST_PORT" 2>/dev/null; do
   n=$((n+1)); sleep {{ int .Values.relayGate.pollSeconds }}
 done
 [ "$n" -gt 0 ] && echo "relay gate: $DEST_HOST:$DEST_PORT reachable after $n failed probe(s); starting the relay"
+{{- if include "openddil.relayRestartOnRenewal" . }}
+{{ include "openddil.relayRecordCertLine" . }}
+{{- end }}
 exec /redpanda-connect "$@"
+{{- end }}
+
+{{/*
+RESTART RELAY ON A RENEWED CLIENT CERTIFICATE. A relay reads its client
+certificate from /etc/uplink-tls once, when it starts, and its output does not
+retry a refused handshake. With brokerSecurity.uplinkTls.restartRelayOnRenewal
+(on by default, only meaningful while uplink TLS is on) the container records
+the certificate just before the relay process starts, and its liveness probe
+fails once the mounted certificate differs from the record, so the kubelet
+restarts the container and the relay loads the new one. The mount is a
+directory mount, so the kubelet refreshes the files when the Secret changes.
+
+openddil.relayRestartOnRenewal returns "true" when this is in force, else
+nothing. Usage: include "openddil.relayRestartOnRenewal" $root
+*/}}
+{{- define "openddil.relayRestartOnRenewal" -}}
+{{- if and (include "openddil.uplinkTlsEnabled" .) .Values.brokerSecurity.uplinkTls.restartRelayOnRenewal -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/* The one line that records the certificate; placed directly before the exec of the relay. */}}
+{{- define "openddil.relayRecordCertLine" -}}
+cat /etc/uplink-tls/tls.crt > /tmp/uplink-client-cert.at-start
+{{- end }}
+
+{{/* Start script of a relay that has no gate: record the certificate, then exec the relay. */}}
+{{- define "openddil.relayStartScript" -}}
+{{ include "openddil.relayRecordCertLine" . }}
+exec /redpanda-connect "$@"
+{{- end }}
+
+{{/*
+Liveness script of a relay under openddil.relayRestartOnRenewal: fails when the
+mounted certificate differs from the one recorded at start. A missing record
+or an unreadable or empty mounted file is not judged. Then the stall probe
+when it is on, else exit 0.
+*/}}
+{{- define "openddil.relayLivenessScript" -}}
+s=/tmp/uplink-client-cert.at-start
+if [ -s "$s" ]; then
+  now="$(cat /etc/uplink-tls/tls.crt 2>/dev/null)"
+  if [ -n "$now" ] && [ "$now" != "$(cat "$s")" ]; then
+    echo "uplink client certificate changed since this relay started; failing liveness so it restarts and loads the new one"
+    exit 1
+  fi
+fi
+{{ if .Values.relayStallProbe.enabled -}}
+exec /bin/sh /probe/relay-stall-probe.sh
+{{- else -}}
+exit 0
+{{- end }}
+{{- end }}
+
+{{/*
+The pod fsGroup for the relay Secret mount. A whole number, 1 or greater;
+anything else fails the render. Usage: include "openddil.relayFsGroup" $root
+*/}}
+{{- define "openddil.relayFsGroup" -}}
+{{- $v := .Values.brokerSecurity.uplinkTls.relayFsGroup -}}
+{{- $s := toString $v -}}
+{{- if and (kindIs "float64" $v) (eq $v (floor $v)) -}}
+{{- $s = printf "%.0f" $v -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" $s) -}}
+{{- fail (printf "brokerSecurity.uplinkTls.relayFsGroup must be a whole number, 1 or greater, got %q" $s) -}}
+{{- end -}}
+{{- $s -}}
 {{- end }}
 
 {{/*
