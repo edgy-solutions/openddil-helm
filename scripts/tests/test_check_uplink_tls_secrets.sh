@@ -22,6 +22,15 @@
 #   8. the stand-in reports another context: exit 78, no get call.
 #   9. certManager on, no Secret present: exit 0, 6 EXCEPTION lines.
 #  10. certManager on, one Secret without ca.crt: exit 1, KEY MISSING.
+#  12. a render that names uplink TLS but mounts no Secret by the expected
+#      names (a stand-in helm prints one): exit 3, GATE NOT RUN, no cluster
+#      call. A render with neither: exit 0, nothing to check.
+#  13. no cluster client on PATH, switch on: exit 3, kubectl not found.
+#  14. no chart tool on PATH: exit 3, helm not found, no cluster call.
+#  15. the render fails (certManager on, no issuer name): exit 3, the
+#      render's own error named, no cluster call.
+#  16. one Secret read refused (Forbidden): exit 3, the refusal named, not
+#      read as absent.
 #  11. over all cases: only the three permitted calls were made, the canary
 #      printed by any other call appears in no output, and no file holds a
 #      rendered document.
@@ -67,7 +76,8 @@ YAML
 
 # The stand-in kubectl. Knobs (environment): KLOG (call log), SECRET_DIR (a
 # file per Secret name holding its key names), KCTX (context name), NS_OK,
-# FAIL_SECRET (a Secret whose read fails with a connection error).
+# FAIL_SECRET (a Secret whose read fails with a connection error),
+# DENY_SECRET (a Secret whose read is refused, Forbidden).
 cat > "$TMP/bin/kubectl" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$KLOG"
@@ -81,6 +91,7 @@ case "$1 $2" in
   "get secret")
     if [ "$#" -eq 7 ] && [ "$4" = "-n" ] && [ "$6" = "-o" ] && [ "$7" = "go-template=$TEMPLATE" ]; then
       if [ "$3" = "${FAIL_SECRET:-}" ]; then echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; exit 1; fi
+      if [ "$3" = "${DENY_SECRET:-}" ]; then echo "Error from server (Forbidden): secrets \"$3\" is forbidden: User \"u\" cannot get resource \"secrets\" in API group \"\" in the namespace \"ns\"" >&2; exit 1; fi
       if [ -f "$SECRET_DIR/$3" ]; then cat "$SECRET_DIR/$3"; exit 0; fi
       echo "Error from server (NotFound): secrets \"$3\" not found" >&2; exit 1
     fi;;
@@ -199,6 +210,81 @@ expect "9 certManager on, nothing present" 0 "${lines[@]}" "uplink TLS Secrets: 
 fill_secrets; printf 'tls.crt\ntls.key\n' > "$TMP/secrets/t-uplink-client-tls-edge-d"
 run -- "${ON[@]}" "${CM[@]}"
 expect "10 certManager on, one Secret without ca.crt" 1 "KEY MISSING t-uplink-client-tls-edge-d: ca.crt"
+
+no_call() {
+  if [ -s "$TMP/klog" ]; then echo "FAIL $1: the cluster was called"; FAIL=1; else echo "PASS $1: no cluster call"; fi
+}
+
+# ---- 12 ------------------------------------------------------------------
+# A stand-in helm, first on PATH, prints a made-up render. No line of this
+# file starts with the kind field, so case 11's file check still holds.
+mkdir -p "$TMP/hbin"
+cat > "$TMP/hbin/helm" <<'STUB'
+#!/bin/sh
+printf '%s\n' "---" "# Source: made-up/relay.yaml"
+printf 'kind: Deployment\n'
+printf '%s\n' "spec:" "  template:" "    spec:" "      volumes:" "        - name: uplink-tls" "          secret:" "            secretName: t-relay-client-cert-edge-a1"
+printf '%s\n' "      containers:" "        - volumeMounts:" "            - name: relay-cert" "              mountPath: /etc/uplink-tls"
+exit 0
+STUB
+cat > "$TMP/hbin/helm-plain" <<'STUB'
+#!/bin/sh
+printf '%s\n' "---" "# Source: made-up/other.yaml"
+printf 'kind: ConfigMap\n'
+printf '%s\n' "data:" "  a: b"
+STUB
+chmod +x "$TMP/hbin/helm" "$TMP/hbin/helm-plain"
+fill_secrets
+run PATH="$TMP/hbin:$TMP/bin:$PATH" -- "${ON[@]}"
+expect "12 uplink TLS named, no Secret by the expected names" 3 "uplink TLS shows in this render (2 lines name it) but no Secret is mounted by the names this script checks: GATE NOT RUN"
+no_call "12 named, no mount"
+mkdir -p "$TMP/hbin2"; cp "$TMP/hbin/helm-plain" "$TMP/hbin2/helm"
+run PATH="$TMP/hbin2:$TMP/bin:$PATH" -- "${ON[@]}"
+expect "12 neither named nor mounted: nothing to check" 0 "uplink TLS is off in this render: nothing to check"
+no_call "12 neither"
+
+# only_tools <folder> <tool...>: a PATH folder holding links to the named tools only.
+only_tools() {
+  local d="$1" t p; shift
+  mkdir -p "$d"
+  for t in "$@"; do p="$(command -v "$t")" && ln -sf "$p" "$d/$t"; done
+}
+BASE_TOOLS=(bash env awk grep tail cut sort dirname basename cat sed head)
+
+# ---- 13 ------------------------------------------------------------------
+only_tools "$TMP/nokube" "${BASE_TOOLS[@]}" helm
+fill_secrets
+run PATH="$TMP/nokube" -- "${ON[@]}"
+expect "13 no cluster client" 3 "kubectl not found: GATE NOT RUN"
+no_call "13 no cluster client"
+
+# ---- 14 ------------------------------------------------------------------
+only_tools "$TMP/nohelm" "${BASE_TOOLS[@]}"
+ln -sf "$TMP/bin/kubectl" "$TMP/nohelm/kubectl"
+fill_secrets
+run PATH="$TMP/nohelm" -- "${ON[@]}"
+expect "14 no chart tool" 3 "helm not found: GATE NOT RUN"
+no_call "14 no chart tool"
+
+# ---- 15 ------------------------------------------------------------------
+fill_secrets
+run -- "${ON[@]}" --set brokerSecurity.uplinkTls.certManager.enabled=true
+case "$OUT" in
+  *"helm template failed: Error: "*"certManager.issuerRef.name"*) echo "PASS 15 failed render: the render's own error named";;
+  *) echo "FAIL 15 failed render: the render's error not named"; FAIL=1;;
+esac
+expect "15 failed render" 3
+no_call "15 failed render"
+
+# ---- 16 ------------------------------------------------------------------
+fill_secrets
+run DENY_SECRET=t-uplink-client-tls-edge-a2 -- "${ON[@]}"
+case "$OUT" in
+  *"read of t-uplink-client-tls-edge-a2 failed: Error from server (Forbidden)"*) echo "PASS 16 refused read: the refusal named";;
+  *) echo "FAIL 16 refused read: the refusal not named"; FAIL=1;;
+esac
+expect "16 refused read" 3
+case "$OUT" in *"ABSENT t-uplink-client-tls-edge-a2"*) echo "FAIL 16 refused read taken as absent"; FAIL=1;; *) echo "PASS 16 refused read not taken as absent";; esac
 
 # ---- 11 ------------------------------------------------------------------
 TEMPLATE='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'

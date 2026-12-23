@@ -27,15 +27,24 @@
 # variable. The release name is $OPENDDIL_RELEASE (default openddil); the
 # chart is $CHART (default the repo's openddil-demo).
 #
-# WHAT IT READS. Key names, never values: one `kubectl get secret` per name
-# with a go-template that prints the keys of .data, and nothing else of a
-# Secret. With the switch off in the render it prints that and exits 0 without
-# touching a cluster, and without loading the cluster guard.
+# WHAT IT READS. One `kubectl get secret` per name. That call fetches the
+# whole Secret, values included, from the API server into the kubectl
+# process; its go-template prints the key names of .data and nothing else, the
+# output is held in a shell variable for the key check, and nothing is written
+# to a file. So the account it runs as needs the right to get Secrets in the
+# namespace, the same right that reads their values.
 #
-# EXIT CODES. 0 pass; 1 fail (a Secret is absent with no Certificate making
-# it, or lacks a key); 3 not run (helm or kubectl missing, the render failed,
-# the namespace unreadable, a read failed for a reason other than NotFound);
-# 78 the cluster guard refused.
+# SWITCH OFF. "Nothing to check" (exit 0, no cluster call, no cluster guard)
+# only when the render has no Secret mount by the names above AND no line
+# naming the uplink TLS mount or client Secret at all. A render that names
+# them but mounts no Secret by the expected names (a renamed Secret, a
+# different release name in the chart) is not read as "off": exit 3.
+#
+# EXIT CODES. 0 pass, or the switch off as above; 1 fail (a Secret is absent
+# with no Certificate making it, or lacks a key); 3 not run (helm or kubectl
+# missing, the render failed, the render names uplink TLS but mounts no Secret
+# by the expected names, the namespace unreadable, a read failed for a reason
+# other than NotFound, a refused read included); 78 the cluster guard refused.
 # ===========================================================================
 set -uo pipefail
 
@@ -64,6 +73,7 @@ NAMES="$(
     function starts(s, p) { return length(s) > length(p) && substr(s, 1, length(p)) == p }
     /^---/ { flush(); next }
     /^Error:/ { print "ERR " $0; next }
+    /uplink-tls|uplink-client-tls/ { signs++ }
     /^kind:/ { kind = $2; next }
     /^[ -]*secretName:/ {
       v = $0
@@ -72,7 +82,7 @@ NAMES="$(
       gsub(/["\047]/, "", v)
       if (starts(v, rel "-broker-uplink-tls-") || starts(v, rel "-uplink-client-tls-")) names[++n] = v
     }
-    END { flush() }
+    END { flush(); print "SIGNS " (signs + 0) }
   '
 )"
 RC=$?
@@ -83,10 +93,15 @@ fi
 
 MOUNTS="$(printf '%s\n' "$NAMES" | awk '$1 == "mount" {print $2}' | sort -u)"
 CERTS="$(printf '%s\n' "$NAMES" | awk '$1 == "cert" {print $2}' | sort -u)"
+SIGNS="$(printf '%s\n' "$NAMES" | awk '$1 == "SIGNS" {print $2}')"
 
 if [ -z "$MOUNTS" ]; then
-  echo "uplink TLS is off in this render: nothing to check"
-  exit 0
+  if [ "${SIGNS:-x}" = 0 ]; then
+    echo "uplink TLS is off in this render: nothing to check"
+    exit 0
+  fi
+  echo "uplink TLS shows in this render (${SIGNS:-unknown} lines name it) but no Secret is mounted by the names this script checks: GATE NOT RUN"
+  exit 3
 fi
 
 command -v kubectl >/dev/null 2>&1 || { echo "kubectl not found: GATE NOT RUN"; exit 3; }
