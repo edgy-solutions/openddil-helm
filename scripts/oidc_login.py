@@ -64,18 +64,19 @@ def _follow_broker(opener, alias: str, page_url: str, page: str):
                 link = h.group(2)
                 break
     if link is None:
-        raise SystemExit(f'step 1b: no "{alias}" sign-in link at {page_url}')
+        raise SystemExit(f'step 1b: no "{alias}" sign-in link at '
+                         f'{_origin(page_url)}')
     url = urllib.parse.urljoin(page_url, html.unescape(link))
     try:
         with opener.open(url, timeout=20) as r:
             return r.geturl(), r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"step 1b: HTTP {e.code} at {e.url or url}")
+        raise SystemExit(f"step 1b: HTTP {e.code} at {_origin(e.url or url)}")
     except urllib.error.URLError as e:
         # The link redirects to the parent's own origin. From a place that
         # cannot reach the parent, the sign-in ends here.
         raise SystemExit(f"step 1b: cannot reach the parent's sign-in page "
-                         f"from {url}: {e.reason}")
+                         f"from {_origin(url)}: {e.reason}")
     except _READ_ERRORS as e:
         raise SystemExit(_unread("step 1b", url, e))
 
@@ -167,7 +168,8 @@ def login(base: str, user: str, password: str, opener=None,
     except urllib.error.HTTPError as e:
         raise SystemExit(f"step 1 /auth/login: HTTP {e.code}")
     except urllib.error.URLError as e:
-        raise SystemExit(f"step 1 /auth/login: cannot reach {base}: {e.reason}")
+        raise SystemExit(f"step 1 /auth/login: cannot reach {_origin(base)}: "
+                         f"{e.reason}")
     except _READ_ERRORS as e:
         raise SystemExit(_unread("step 1 /auth/login", base, e))
     if broker is not None:
@@ -176,8 +178,9 @@ def login(base: str, user: str, password: str, opener=None,
         or re.search(r'<form[^>]*action="([^"]+)"', page)
     if not m:
         if broker is not None:
-            raise SystemExit(f"step 1b: no parent sign-in form at {form_url}")
-        raise SystemExit(f"step 1: no login form at {form_url}")
+            raise SystemExit("step 1b: no parent sign-in form at "
+                             f"{_origin(form_url)}")
+        raise SystemExit(f"step 1: no login form at {_origin(form_url)}")
     action = urllib.parse.urljoin(form_url, html.unescape(m.group(1)))
 
     if broker is not None and expect_parent_host is not None:
@@ -192,7 +195,8 @@ def login(base: str, user: str, password: str, opener=None,
             landed = r.geturl()
             after = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"step 2 credentials/callback: HTTP {e.code} at {e.url}")
+        raise SystemExit(f"step 2 credentials/callback: HTTP {e.code} at "
+                         f"{_origin(e.url or action)}")
     except urllib.error.URLError as e:
         raise SystemExit("step 2 credentials/callback: cannot reach "
                          f"{_origin(action)}: {e.reason}")
@@ -203,7 +207,7 @@ def login(base: str, user: str, password: str, opener=None,
         if c.name == COOKIE and c.value:
             return c.value
     hint = "the login form came back (wrong password?)" \
-        if 'id="kc-form-login"' in after else f"landed at {landed}"
+        if 'id="kc-form-login"' in after else f"landed at {_origin(landed)}"
     raise SystemExit(f"step 2: no {COOKIE} cookie; {hint}")
 
 

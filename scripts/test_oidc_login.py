@@ -122,7 +122,7 @@ class LocalPath(unittest.TestCase):
 
     def test_no_form_message(self):
         o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, "nothing")})
-        self.assertEqual(run(o), f"step 1: no login form at {TIER_LOGIN}")
+        self.assertEqual(run(o), f"step 1: no login form at {BASE}")
 
 
 class Brokered(unittest.TestCase):
@@ -154,13 +154,13 @@ class Brokered(unittest.TestCase):
         link = '<a id="social-other" href="/b">P</a>'
         o = self.routes(link)
         self.assertEqual(run(o, broker="parent"),
-                         f'step 1b: no "parent" sign-in link at {TIER_LOGIN}')
+                         f'step 1b: no "parent" sign-in link at {BASE}')
 
     def test_http_error_at_broker_step(self):
         link = '<a id="social-parent" href="/b">P</a>'
         o = self.routes(link, BASE + "/b", 502)
         self.assertEqual(run(o, broker="parent"),
-                         f"step 1b: HTTP 502 at {BASE}/b")
+                         f"step 1b: HTTP 502 at {BASE}")
 
     def test_parent_unreachable_at_broker_step(self):
         link = BASE + "/realms/r/broker/parent/login?c=1"
@@ -175,7 +175,7 @@ class Brokered(unittest.TestCase):
         link = '<a id="social-parent" href="/b">P</a>'
         o = self.routes(link, BASE + "/b", (PARENT_FORM, "<html>error</html>"))
         self.assertEqual(run(o, broker="parent"),
-                         f"step 1b: no parent sign-in form at {PARENT_FORM}")
+                         f"step 1b: no parent sign-in form at {PARENT}")
 
     def test_wrong_password_at_parent(self):
         link = '<a id="social-parent" href="/b">P</a>'
@@ -194,7 +194,7 @@ class Brokered(unittest.TestCase):
         o.routes[PARENT_POST] = (PARENT + "/elsewhere", "<p>hi</p>")
         self.assertEqual(run(o, broker="parent"),
                          f"step 2: no {oidc_login.COOKIE} cookie; "
-                         f"landed at {PARENT}/elsewhere")
+                         f"landed at {PARENT}")
 
     def test_alias_with_regex_character_is_literal(self):
         link = '<a id="social-parXnt" href="/b">P</a>'
@@ -243,6 +243,132 @@ class NetworkErrors(unittest.TestCase):
         self.assertEqual(out, "step 2 credentials/callback: cannot reach "
                               f"{PARENT}: refused")
         self.check(out, "step 2 credentials/callback: cannot reach")
+
+
+class NoAddressDetail(unittest.TestCase):
+    """Error lines name an address by scheme and host (and port) only: a
+    callback address can carry one-time sign-in values in its path or query."""
+    LINK = '<a id="social-parent" href="/b">P</a>'
+
+    def assert_origin_only(self, out, origin):
+        self.assertIn(origin, out)
+        self.assertNotIn("?", out)
+        self.assertNotIn("MARKER", out)
+        self.assertNotIn("/cb/", out)
+        self.assertNotIn("session_state", out)
+
+    def test_step1b_http_error_with_query(self):
+        url = BASE + "/cb/step1b?code=MARKER-1b&session_state=x"
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": 502})
+        o.routes[BASE + "/b"] = urllib.error.HTTPError(
+            url, 502, "err", {}, io.BytesIO(b""))
+        out = run(o, broker="parent")
+        self.assertEqual(out, f"step 1b: HTTP 502 at {BASE}")
+        self.assert_origin_only(out, BASE)
+
+    def test_step1b_unreachable_with_query_link(self):
+        link = BASE + "/cb/link?code=MARKER-1b-link"
+        page = form(TIER_POST) + f'<a id="social-parent" href="{link}">p</a>'
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, page),
+                        link: urllib.error.URLError("refused")})
+        out = run(o, broker="parent")
+        self.assertIn("refused", out)
+        self.assert_origin_only(out, f"from {BASE}:")
+
+    def test_step2_http_error_with_query(self):
+        url = BASE + "/cb/step2?code=MARKER-2&session_state=x"
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, form(TIER_POST)),
+                        TIER_POST: urllib.error.HTTPError(
+                            url, 500, "err", {}, io.BytesIO(b""))})
+        out = run(o)
+        self.assertEqual(out, f"step 2 credentials/callback: HTTP 500 at {BASE}")
+        self.assert_origin_only(out, BASE)
+
+    def test_step2_http_error_at_callback_brokered(self):
+        url = BASE + "/cb/callback?code=MARKER-2b&state=y"
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": (PARENT_FORM, form(PARENT_POST)),
+                        PARENT_POST: urllib.error.HTTPError(
+                            url, 400, "err", {}, io.BytesIO(b""))})
+        out = run(o, broker="parent")
+        self.assertEqual(out, f"step 2 credentials/callback: HTTP 400 at {BASE}")
+        self.assert_origin_only(out, BASE)
+
+    def test_no_cookie_landed_with_query(self):
+        landed = PARENT + "/cb/landed?code=MARKER-nc&session_state=x"
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": (PARENT_FORM, form(PARENT_POST)),
+                        PARENT_POST: (landed, "<p>hi</p>")})
+        out = run(o, broker="parent")
+        self.assertEqual(
+            out, f"step 2: no {oidc_login.COOKIE} cookie; landed at {PARENT}")
+        self.assert_origin_only(out, PARENT)
+
+    def test_no_form_step1_with_query(self):
+        page_url = BASE + "/cb/form?code=MARKER-f1&session_state=x"
+        o = FakeOpener({BASE + "/auth/login": (page_url, "nothing")})
+        out = run(o)
+        self.assertEqual(out, f"step 1: no login form at {BASE}")
+        self.assert_origin_only(out, BASE)
+
+    def test_no_form_step1b_with_query(self):
+        page_url = PARENT + "/cb/form?code=MARKER-f1b&session_state=x"
+        o = FakeOpener({BASE + "/auth/login": (TIER_LOGIN, tier_page(self.LINK)),
+                        BASE + "/b": (page_url, "<html>error</html>")})
+        out = run(o, broker="parent")
+        self.assertEqual(out, f"step 1b: no parent sign-in form at {PARENT}")
+        self.assert_origin_only(out, PARENT)
+
+    def test_no_link_page_with_query(self):
+        page_url = BASE + "/cb/page?code=MARKER-nl"
+        o = FakeOpener({BASE + "/auth/login": (page_url, tier_page(
+            '<a id="social-other" href="/b">P</a>'))})
+        out = run(o, broker="parent")
+        self.assertEqual(out, f'step 1b: no "parent" sign-in link at {BASE}')
+        self.assert_origin_only(out, BASE)
+
+    def test_step1_unreachable_base_with_path_and_query(self):
+        base = BASE + "/cb/base?code=MARKER-b"
+        o = FakeOpener({base + "/auth/login": urllib.error.URLError("refused")})
+        try:
+            oidc_login.login(base, "u", "pw", opener=o)
+        except SystemExit as e:
+            out = str(e.code)
+        self.assertEqual(out, f"step 1 /auth/login: cannot reach {BASE}: refused")
+        self.assert_origin_only(out, BASE)
+
+    def test_every_message_is_origin_only(self):
+        """Walk each SystemExit message the cases above can produce."""
+        err = urllib.error.HTTPError
+        q = "?code=MARKER-all&session_state=x"
+        u = BASE + "/cb/all" + q
+        pu = PARENT + "/cb/all" + q
+        login_url = BASE + "/auth/login"
+        cases = [
+            ({login_url: (u, "nothing")}, {}),
+            ({login_url: (u, tier_page(self.LINK))}, {"broker": "other"}),
+            ({login_url: (TIER_LOGIN, tier_page(self.LINK)),
+              BASE + "/b": err(u, 502, "e", {}, io.BytesIO(b""))},
+             {"broker": "parent"}),
+            ({login_url: (TIER_LOGIN, tier_page(self.LINK)),
+              BASE + "/b": urllib.error.URLError("refused")},
+             {"broker": "parent"}),
+            ({login_url: (TIER_LOGIN, tier_page(self.LINK)),
+              BASE + "/b": (pu, "<html>error</html>")}, {"broker": "parent"}),
+            ({login_url: (TIER_LOGIN, form(TIER_POST)),
+              TIER_POST: err(u, 500, "e", {}, io.BytesIO(b""))}, {}),
+            ({login_url: (TIER_LOGIN, form(TIER_POST)),
+              TIER_POST: (u, "<p>hi</p>")}, {}),
+            ({login_url: (TIER_LOGIN, tier_page(self.LINK)),
+              BASE + "/b": (PARENT_FORM, form(PARENT_POST)),
+              PARENT_POST: (pu, "<p>hi</p>")}, {"broker": "parent"}),
+        ]
+        for routes, kw in cases:
+            out = run(FakeOpener(routes), **kw)
+            self.assertTrue(out.startswith("step "), out)
+            for bad in ("?", "MARKER", "/cb/", "/realms/", "session_state"):
+                self.assertNotIn(bad, out)
 
 
 class ReadErrors(unittest.TestCase):
