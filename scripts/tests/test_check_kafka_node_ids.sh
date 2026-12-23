@@ -96,7 +96,8 @@ has() { printf '%s\n' "$OUT" | grep -qxF -- "$1"; }
 # 1. Redpanda render
 reset; run "${RED[@]}"
 ok "1 redpanda render exits 0" "$([ "$RC" -eq 0 ]; echo $?)" "rc=$RC"
-ok "1 nothing-to-check line" "$(has 'no Kafka node pool in this render: nothing to check'; echo $?)" "$OUT"
+NRP="$(helm template t "$CHART" "${RED[@]}" 2>/dev/null | awk '/^---/ { k = ""; m = 0 } /^kind:/ { k = $2 } /^metadata:/ { m = 1; next } /^[^ #]/ { m = 0 } m && /^  name:/ { if (k == "StatefulSet" && index($2, "t-redpanda-") == 1) c++; m = 0 } END { print c + 0 }')"
+ok "1 nothing-to-check line" "$(has "broker kind redpanda in this render ($NRP Redpanda brokers, no Kafka node pool): nothing to check"; echo $?)" "$OUT"
 ok "1 no cluster call" "$([ ! -s "$LOG" ]; echo $?)" "$(cat "$LOG")"
 
 # 2. all [0]
@@ -152,6 +153,51 @@ ok "11 no get call" "$(! grep -q '^get ' "$LOG"; echo $?)" "$(cat "$LOG")"
 reset; export KT_CONTEXT=some-other-context; run "${KAF[@]}"
 ok "12 other context exits 78" "$([ "$RC" -eq 78 ]; echo $?)" "rc=$RC"
 ok "12 no get call" "$(! grep -q '^get ' "$LOG"; echo $?)" "$(cat "$LOG")"
+
+# 14 to 16 use a stand-in helm or a PATH with no cluster client; case 13
+# below runs last, over the calls of every case.
+# The stand-in prints a fixed render chosen by HT_MODE; printf keeps its own
+# source free of lines starting kind:, which the no-saved-render check reads.
+mkdir -p "$T/hbin"
+cat > "$T/hbin/helm" <<'STUB'
+#!/usr/bin/env bash
+case "${HT_MODE:-}" in
+  strimzi)
+    printf '%s\n' '---' 'apiVersion: kafka.strimzi.io/v1' 'kind: Kafka' 'metadata:' '  name: t-redpanda-edge-01'
+    printf '%s\n' '---' 'apiVersion: kafka.strimzi.io/v1' 'kind: KafkaTopic' 'metadata:' '  name: t-edge-01-telemetry'
+    ;;
+  none)
+    printf '%s\n' '---' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: t-config'
+    printf '%s\n' '---' 'apiVersion: apps/v1' 'kind: StatefulSet' 'metadata:' '  name: t-postgres-hq'
+    ;;
+esac
+exit 0
+STUB
+chmod +x "$T/hbin/helm"
+
+# 14. Strimzi objects but no node pool: broker kind kafka without what the check reads
+reset; HT_MODE=strimzi PATH="$T/hbin:$PATH" run "${KAF[@]}"
+ok "14 kafka with no pool exits 3" "$([ "$RC" -eq 3 ]; echo $?)" "rc=$RC"
+ok "14 named" "$(has 'broker kind kafka shows in this render (2 Strimzi objects) but no Kafka node pool: GATE NOT RUN'; echo $?)" "$OUT"
+ok "14 no cluster call" "$([ ! -s "$LOG" ]; echo $?)" "$(cat "$LOG")"
+
+# 15. no broker of either kind
+reset; HT_MODE=none PATH="$T/hbin:$PATH" run "${KAF[@]}"
+ok "15 no broker exits 3" "$([ "$RC" -eq 3 ]; echo $?)" "rc=$RC"
+ok "15 named" "$(has 'no broker of either kind in this render: GATE NOT RUN'; echo $?)" "$OUT"
+ok "15 no cluster call" "$([ ! -s "$LOG" ]; echo $?)" "$(cat "$LOG")"
+
+# 16. pools rendered, no cluster client on PATH: "not run", before the guard
+# (which calls kubectl itself and would refuse with 78)
+mkdir -p "$T/nokube"
+for t in bash env awk grep tail sed dirname cat mktemp rm helm; do
+  p="$(command -v "$t")" && ln -sf "$p" "$T/nokube/$t"
+done
+reset; PATH="$T/nokube" run "${KAF[@]}"
+ok "16 no cluster client exits 3" "$([ "$RC" -eq 3 ]; echo $?)" "rc=$RC"
+ok "16 named" "$(has 'kubectl not found: GATE NOT RUN'; echo $?)" "$OUT"
+ok "16 the guard did not run" "$(! printf '%s\n' "$OUT" | grep -q 'REFUSING'; echo $?)" "$OUT"
+ok "16 no cluster call" "$([ ! -s "$LOG" ]; echo $?)" "$(cat "$LOG")"
 
 # 13. over all cases
 bad="$(grep -vE '^(config current-context|get namespace [^ ]+|get kafkanodepools\.kafka\.strimzi\.io [^ ]+ -n [^ ]+ -o jsonpath=\{\.status\.nodeIds\})$' "$T/all-calls.txt" | head -n 1)"
