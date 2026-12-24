@@ -255,6 +255,67 @@ redpandaHq:
   outsidePort: 19093
   adminPort: 19644
 
+# --- Broker choice -----------------------------------------------------------
+# kind: redpanda (default) or kafka. With redpanda the chart renders the
+# broker StatefulSets above, as always. With kafka it renders, per broker id
+# (each edge, each tier-managed region, and hq), an Apache Kafka cluster run by
+# the Strimzi operator in KRaft mode: a Kafka, a KafkaNodePool and a KafkaTopic
+# per topic the topic-init Job would create. The Services keep their names and
+# ports, so no client changes. The chart does NOT install the Strimzi operator
+# or its CRDs; like cert-manager they are a prerequisite of the cluster.
+# With kafka the topic-init Jobs, the auto-create-off hook and the rpk
+# connectivity test pods are not rendered, and the redpandaEdge / redpandaHq
+# image, resources and admin-port values are unused (ports and persistence are
+# still read). Any other kind fails the render.
+#
+# Switching a release that is already installed is not a migration: changing
+# broker.kind on a live release removes the other kind's broker workloads,
+# leaves their volume claims behind, and carries over no topic data and no
+# consumer offsets. Treat it as a fresh install.
+# The OUTSIDE listener is not rendered with kafka.
+# The operator-managed pods use the operator's own images: global.imageRegistry,
+# the mirror list and the images-pullable hook do not cover them.
+# The operator must be installed first and must watch the release's namespace;
+# without its resource kinds Helm refuses the install with a "no matches for
+# kind" error before anything is applied.
+# One broker per pool, node id 0. The uplink advertisement is written for
+# broker 0; if the operator gave the pod another id it would not apply.
+# scripts/check-kafka-node-ids.sh reads each pool's ids after an install and
+# fails when one is not 0; run it before any sever. This has not been run
+# against an operator.
+broker:
+  kind: redpanda
+  kafka:
+    version: "4.4.0"
+    strimziApiVersion: kafka.strimzi.io/v1
+    # Empty: the Strimzi default image for the version.
+    image: ""
+    # Starting figures, to be measured. Heap is set equal for -Xms and -Xmx.
+    edge:
+      resources:
+        requests: { cpu: 250m, memory: 768Mi }
+        limits:   { cpu: "1",  memory: 1Gi }
+      jvmOptions:
+        "-Xms": 512m
+        "-Xmx": 512m
+    hq:
+      resources:
+        requests: { cpu: 250m, memory: 768Mi }
+        limits:   { cpu: "1",  memory: 1Gi }
+      jvmOptions:
+        "-Xms": 512m
+        "-Xmx": 512m
+    # Extra broker config, merged over the chart's own (which sets
+    # auto.create.topics.enable false, replication factors and min ISR 1).
+    config: {}
+    # The entity operator's topic operator, one per Kafka. Starting figures,
+    # to be measured.
+    entityOperator:
+      topicOperator:
+        resources:
+          requests: { cpu: 50m, memory: 256Mi }
+          limits: { memory: 384Mi }
+
 # --- Redpanda auto-create-topics enforcement ---------------------------------
 # See openddil-contracts/decisions/FOLLOW-UPS.md, "OPEN 2026-09-27 —
 # auto_create_topics_enabled=false, as a revision 52 chart change": Redpanda's

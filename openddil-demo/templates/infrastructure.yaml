@@ -128,6 +128,11 @@ spec:
      Edges get one unconditionally: they are the ingest point whether or not
      a tier node runs there. Regions get one only when tier-managed, because
      a region with no tier node has nothing to put in it. */ -}}
+{{- /* broker.kind: "redpanda" renders the StatefulSets below; "kafka" renders
+       the Strimzi objects of openddil.kafkaBroker (_kafka.tpl) in their place:
+       a Kafka, a KafkaNodePool, the same Service and a KafkaTopic per topic.
+       Neither the topic-init Jobs nor the auto-create hook render with kafka. */}}
+{{- $brokerKind := include "openddil.brokerKind" . }}
 {{- $tiers := include "openddil.tierList" . | fromYamlArray }}
 {{- range $tier := $tiers }}
 {{- if or (eq $tier.kind "edge") (include "openddil.isTierManaged" (dict "id" $tier.id "root" $)) }}
@@ -148,6 +153,9 @@ spec:
 {{- $extraKafkaAddr = printf "%s,%s://0.0.0.0:%d" $extraKafkaAddr .listenerName (.port | int) -}}
 {{- $extraAdvertiseAddr = printf "%s,%s://%s-toxiproxy%s:%d" $extraAdvertiseAddr .listenerName $.Release.Name (include "openddil.svcDomain" $) (.port | int) -}}
 {{- end }}
+{{- if eq $brokerKind "kafka" }}
+{{ include "openddil.kafkaBroker" (dict "root" $ "id" $edge.id "edge" (eq $edge.kind "edge") "serviceName" $name "port" $.Values.redpandaEdge.internalPort "links" $childLinks) }}
+{{- else }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -464,6 +472,7 @@ spec:
 ---
 {{- end }}
 {{- end }}
+{{- end }}
 # =============================================================================
 # Redpanda-HQ
 # =============================================================================
@@ -486,6 +495,9 @@ spec:
 {{- $hqExtraKafkaAddr = printf "%s,%s://0.0.0.0:%d" $hqExtraKafkaAddr .listenerName (.port | int) -}}
 {{- $hqExtraAdvertiseAddr = printf "%s,%s://%s-toxiproxy%s:%d" $hqExtraAdvertiseAddr .listenerName $.Release.Name (include "openddil.svcDomain" $) (.port | int) -}}
 {{- end }}
+{{- if eq $brokerKind "kafka" }}
+{{ include "openddil.kafkaBroker" (dict "root" $ "id" "hq" "serviceName" (printf "%s-redpanda-hq" .Release.Name) "port" .Values.redpandaHq.kafkaPort "links" $hqChildLinks) }}
+{{- else }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -676,6 +688,7 @@ spec:
       targetPort: {{ .listenerName | replace "_" "-" }}
     {{- end }}
 ---
+{{- end }}
 # =============================================================================
 # Redpanda broker alias Services — bare names for docker-compose-baked configs
 # =============================================================================
@@ -696,7 +709,12 @@ metadata:
     {{- include "openddil.labels" $ | nindent 4 }}
 spec:
   selector:
+    {{- if eq $brokerKind "kafka" }}
+    strimzi.io/cluster: {{ $.Release.Name }}-kafka-{{ .id }}
+    strimzi.io/broker-role: "true"
+    {{- else }}
     {{- include "openddil.selectorLabels" (dict "component" (printf "redpanda-%s" .id) "root" $) | nindent 4 }}
+    {{- end }}
   ports:
     - name: kafka
       port: {{ $.Values.redpandaEdge.internalPort }}
@@ -711,7 +729,12 @@ metadata:
     {{- include "openddil.labels" . | nindent 4 }}
 spec:
   selector:
+    {{- if eq $brokerKind "kafka" }}
+    strimzi.io/cluster: {{ .Release.Name }}-kafka-hq
+    strimzi.io/broker-role: "true"
+    {{- else }}
     {{- include "openddil.selectorLabels" (dict "component" "redpanda-hq" "root" .) | nindent 4 }}
+    {{- end }}
   ports:
     - name: kafka
       port: {{ .Values.redpandaHq.kafkaPort }}
@@ -859,6 +882,7 @@ spec:
 # because the hq broker is part of the hub stack this same chart always
 # creates -- there is no "new backend" case for hq to distinguish between
 # installs and upgrades, so there is nothing for a lookup to gate.
+{{- if eq $brokerKind "redpanda" }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -947,11 +971,7 @@ spec:
               # each topic. It is not fixed and not fatal: topic-init never
               # alters partitions, and the hook's log is deleted on success, so
               # scripts/check-topic-partitions.sh is the durable report.
-              {{- if .Values.releasability.enabled }}
-              for spec in                 "egress-c2-status|-p 8 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1" "parts-availability|-p 8 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1"{{- range .Values.egress.hubTopics }} "{{ . }}"{{- end }}               ; do
-              {{- else }}
-              for spec in                 "egress-c2-status|-p 8 -r 1 -c cleanup.policy=compact -c min.cleanable.dirty.ratio=0.1 -c segment.ms=60000 -c retention.ms=-1"               ; do
-              {{- end }}
+              for spec in                 {{ range $i, $spec := (include "openddil.hqOnlyTopicSpecs" . | fromJsonArray) }}{{ if $i }} {{ end }}"{{ $spec }}"{{ end }}               ; do
                 topic="${spec%%|*}"
                 args="${spec##*|}"
                 rpk -X brokers=$HQB topic create $topic $args || true
@@ -963,3 +983,4 @@ spec:
               done
               {{- include "openddil.topicInitDriftSummary" (dict "broker" "$HQB") | nindent 14 }}
               echo "INFO: HQ-only egress topics initialized on $HQB"
+{{- end }}
