@@ -10,8 +10,16 @@
 #   C. set -e, and a command fails before the check.
 #   D. kill -TERM while the child waits.
 #   E. kill -KILL while the child waits.
-# Flip: HELPER=<a copy without the watcher> and B to E fail, each naming the
-# folder left behind; A still passes.
+#   F. kill -TERM to the child's whole process group while it waits, as a
+#      job's time limit sends it. The child leads its own group (setsid), so
+#      the watcher is in that group too.
+#   G. wait with no arguments, then the check, then more work: the child
+#      must end by itself within 10 s, and its error output must not report
+#      the watcher's end.
+# Flip: HELPER=<a copy without the watcher> and B to F fail, each naming the
+# folder left behind; A still passes. With a watcher that does not set TERM
+# aside, F fails; with one that is not disowned, G fails. Not covered: a KILL to the whole group, which ends
+# the watcher too (the helper's header says so).
 # ===========================================================================
 set -u
 
@@ -49,7 +57,7 @@ verdict() {  # <case> <label>
   else fail "$1: $2: the folder is left behind: $dir"; rm -rf -- "$dir"; fi
   if [ -n "$watcher" ]; then
     gone_within 5 "$watcher" && pass "$1: the watcher has ended" \
-      || { fail "$1: the watcher $watcher is still running"; kill "$watcher" 2> /dev/null; }
+      || { fail "$1: the watcher $watcher is still running"; kill -KILL "$watcher" 2> /dev/null; }
   fi
 }
 
@@ -72,6 +80,32 @@ for sig in TERM KILL; do
   kill "$(grep '^SLEEP:' "$W/$c.out" | cut -c7-)" 2> /dev/null
   verdict "$c" "kill -$sig"
 done
+
+# F: setsid does not fork here, because the child does not lead a group yet,
+# so $! is the child and its group. Checked before any group is signalled.
+setsid bash -c "$child_body"'; sleep 30 & echo "SLEEP:$!"; wait "$!"' _ "$HELPER" > "$W/F.out" &
+cpid=$!
+i=0; until grep -q '^SLEEP:' "$W/F.out" 2> /dev/null || [ "$i" -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
+pgid="$(ps -o pgid= -p "$cpid" | tr -d ' ')"
+if [ "$pgid" = "$cpid" ]; then
+  kill -TERM -- "-$pgid"
+  wait "$cpid" 2> /dev/null
+  verdict F "kill -TERM to the whole group"
+else
+  fail "F: the child $cpid does not lead its own group (group ${pgid:-none}), so no group was signalled"
+  kill -KILL "$cpid" 2> /dev/null
+  wait "$cpid" 2> /dev/null
+  verdict F "no group signal"
+fi
+kill "$(grep '^SLEEP:' "$W/F.out" | cut -c7-)" 2> /dev/null
+
+timeout 10 bash -c "$child_body"'; wait; cluster_client_refused_check > /dev/null; sleep 0.5; echo DONE' _ "$HELPER" > "$W/G.out" 2> "$W/G.err"
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^DONE' "$W/G.out"; then pass "G: wait with no arguments returned"
+else fail "G: the child did not end by itself (rc $rc): wait with no arguments waited for the watcher"; fi
+if grep -q 'Killed\|Terminated' "$W/G.err"; then fail "G: the watcher's end was reported: $(head -1 "$W/G.err")"
+else pass "G: the watcher's end was not reported"; fi
+verdict G "wait, the check, then more work"
 
 echo
 if [ "$FAIL" = 0 ]; then echo "test_reset_refused_kubectl_cleanup: ALL PASS"; else echo "test_reset_refused_kubectl_cleanup: FAILED"; exit 1; fi

@@ -16,10 +16,16 @@
 # set -e, a signal. A trap here would not cover that, because a test sets its
 # own EXIT trap after sourcing this file and replaces it. So a watcher started
 # here removes the folder once the test's shell is gone, however it ended,
-# within a second. The watcher closes its input and its output, so a caller
-# reading the test's output is not kept waiting. Other descriptors the test
-# inherited stay open in the watcher until it ends. A test that runs wait with
-# no arguments would wait for it too.
+# within a second. The watcher sets INT, HUP and TERM aside, so a signal sent
+# to the test's whole process group (a terminal's Ctrl-C, or a job's time
+# limit) ends the test and not the watcher. A KILL sent to the whole group
+# ends the watcher too, and the folder is left behind: nothing here covers
+# that. The check stops the watcher with KILL for the same reason. The
+# watcher closes its input and its output, so a caller reading the test's
+# output is not kept waiting. Other descriptors the test inherited stay open
+# in the watcher until it ends. The watcher is disowned, so a test that runs
+# wait with no arguments does not wait for it, and its end is not reported
+# on the test's output.
 #
 # PATH may not be the only way in. A test that runs a program by its full path,
 # or empties PATH, gets past the stand-in.
@@ -40,11 +46,12 @@ chmod +x "$_ccr_dir/kubectl"
 _ccr_owner=$$
 (
   exec < /dev/null > /dev/null 2>&1
-  trap '' INT HUP
+  trap '' INT HUP TERM
   while kill -0 "$_ccr_owner" 2> /dev/null; do sleep 1; done
   rm -rf -- "$_ccr_dir"
 ) &
 _ccr_watcher=$!
+disown "$_ccr_watcher" 2> /dev/null || true
 PATH="$_ccr_dir:$PATH"
 export PATH
 
@@ -59,11 +66,11 @@ cluster_client_refused_check() {
     echo "FAIL: $n call(s) reached the refusing kubectl:"
     sed 's/^/    /' "$CLUSTER_CLIENT_REFUSED_LOG"
     rm -rf -- "$_ccr_dir"
-    kill "$_ccr_watcher" 2> /dev/null || true
+    kill -KILL "$_ccr_watcher" 2> /dev/null || true
     return 1
   fi
   echo "PASS: no call reached the refusing kubectl"
   rm -rf -- "$_ccr_dir"
-  kill "$_ccr_watcher" 2> /dev/null || true
+  kill -KILL "$_ccr_watcher" 2> /dev/null || true
   return 0
 }
