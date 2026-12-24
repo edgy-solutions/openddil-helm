@@ -777,7 +777,7 @@ metadata:
     "helm.sh/hook-weight": "20"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
-  backoffLimit: 6
+  backoffLimit: 6{{ include "openddil.hookJobDeadline" $ }}
   template:
     metadata:
       labels:
@@ -961,7 +961,7 @@ metadata:
     "helm.sh/hook-weight": "21"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
-  backoffLimit: 6
+  backoffLimit: 6{{ include "openddil.hookJobDeadline" $ }}
   template:
     metadata:
       labels:

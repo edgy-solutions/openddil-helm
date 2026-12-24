@@ -293,7 +293,7 @@ spec:
   # 0, not 10: an unready store has a real problem retrying 10x would only
   # delay surfacing, and SCHEMA_INIT_REFUSED is meant to fail this hook
   # loudly and fast.
-  backoffLimit: 0
+  backoffLimit: 0{{ include "openddil.hookJobDeadline" $ }}
   template:
     metadata:
       labels:
@@ -1977,7 +1977,7 @@ metadata:
     "helm.sh/hook-weight": "5"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
-  backoffLimit: 20
+  backoffLimit: 20{{ include "openddil.hookJobDeadline" $ }}
   template:
     metadata:
       labels:

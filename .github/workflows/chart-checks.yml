@@ -24,6 +24,7 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
+      - "scripts/tests/test_hook_job_deadline.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
@@ -55,6 +56,7 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
+      - "scripts/tests/test_hook_job_deadline.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
@@ -254,6 +256,11 @@ jobs:
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh
+
+      # hookJobs.deadlineSeconds: unset, no render changes; set, every hook Job but the image
+      # check carries it as its activeDeadlineSeconds; a bad value fails the render by name.
+      - name: Hook Job deadline render test
+        run: bash scripts/tests/test_hook_job_deadline.sh
 
       # The Restate wipe hook refuses while a failure-episodes backfill pod does not read ok. The wipe script is
       # piped from the render into sh against a stub kubectl; nothing rendered is saved.
