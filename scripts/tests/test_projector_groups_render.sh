@@ -103,9 +103,10 @@ fi
 for setargs in "" "--set tierNode.enabled=true"; do
   echo "-- render ${setargs:-default values}"
   # shellcheck disable=SC2086
-  if ! helm template t "$CHART" $setargs 2>/dev/null | "$PY" -c "$READER" "$EXPECTED" "${PROJECTOR_CONFIG:-}"; then
-    FAIL=1
-  fi
+  helm template t "$CHART" $setargs 2>/dev/null | "$PY" -c "$READER" "$EXPECTED" "${PROJECTOR_CONFIG:-}"
+  ps=("${PIPESTATUS[@]}")
+  [ "${ps[0]}" = 0 ] || { echo "FAIL render ${setargs:-default values}: helm template exited ${ps[0]}"; exit 1; }
+  [ "${ps[1]}" = 0 ] || FAIL=1
 done
 
 echo

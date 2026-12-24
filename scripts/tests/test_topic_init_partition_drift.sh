@@ -34,7 +34,7 @@ FAIL=0; RUNS=0
 mkdir -p "$TMP/bin"
 
 write_render "$TMP/render.yaml" helm template t "$CHART" --set releasability.enabled=true 2>/dev/null \
-  || { echo "FAIL: render"; exit 1; }
+  || { rc=$?; echo "FAIL render: helm template exited $rc"; exit 1; }
 
 # Extract the scripts and the spec table (topic -> -p N) of each.
 "$PY" - "$TMP" <<'PYEOF'

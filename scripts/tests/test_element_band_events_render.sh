@@ -60,7 +60,7 @@ tiers:
 YAML
 
 write_render "$TMP/out.yaml" helm template t "$CHART" -f "$TMP/values.yaml" 2> "$TMP/err" \
-  || { echo "FAIL render failed:"; head -5 "$TMP/err"; exit 1; }
+  || { rc=$?; echo "FAIL render: helm template exited $rc"; head -3 "$TMP/err"; exit 1; }
 
 "$PY" - "$TMP/out.yaml" <<'PYEOF'
 import sys, re, yaml

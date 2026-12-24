@@ -26,9 +26,9 @@ FAIL=0
 # Every fan-in spec line carries exactly the expected cap.
 check_cap() {
   local label="$1" want="$2"; shift 2
-  if ! write_render "$TMP/r.yaml" helm template t "$CHART" "$@" 2>"$TMP/r.err"; then
-    echo "FAIL $label: render: $(tail -1 "$TMP/r.err")"; FAIL=1; return
-  fi
+  write_render "$TMP/r.yaml" helm template t "$CHART" "$@" 2>"$TMP/r.err"
+  local rc=$?
+  [ "$rc" = 0 ] || { echo "FAIL $label: helm template exited $rc"; tail -3 "$TMP/r.err"; exit 1; }
   local all bad
   all="$(grep -c -- '-fan-in|' "$TMP/r.yaml")"
   bad="$(grep -- '-fan-in|' "$TMP/r.yaml" | grep -vc -- "-c retention.bytes=$want\"")"

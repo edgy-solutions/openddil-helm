@@ -36,6 +36,7 @@ import sys, yaml
 for d in yaml.safe_load_all(sys.stdin):
     if d and d.get("kind") == "Job" and "-restate-wipe-" in d["metadata"]["name"]:
         sys.stdout.write(d["spec"]["template"]["spec"]["containers"][0]["command"][2])
+        sys.stdin.read()  # drain, so helm is not cut off by a closed pipe
         sys.exit(0)
 sys.stderr.write("no restate-wipe Job in render\n")
 sys.exit(3)
@@ -60,15 +61,19 @@ rc=0
 fail() { echo "FAIL $*"; rc=1; }
 pass() { echo "PASS $*"; }
 
+# The wipe script is rendered and extracted once; helm's own status is read here, and each case
+# feeds the script to sh.
+SCRIPT="$(helm template t "$CHART" --set restate.ephemeralOnUpgrade=true --set tierNode.enabled=true 2>/dev/null \
+  | "$PY" -c "$EXTRACT"; exit "${PIPESTATUS[0]}")" || { echo "FAIL render: helm template exited $?"; exit 1; }
+[ -n "$SCRIPT" ] || { echo "FAIL extract: no restate-wipe Job script in the render"; exit 1; }
+
 # run_case <fixture> <stubfail> -> sets OUT and CODE
 run_case() {
-  OUT="$(helm template t "$CHART" --set restate.ephemeralOnUpgrade=true --set tierNode.enabled=true 2>/dev/null \
-    | "$PY" -c "$EXTRACT" \
-    | env PATH="$TMPD:$PATH" FIXTURE="$1" STUBFAIL="$2" sh -s 2>&1)"
+  OUT="$(printf '%s\n' "$SCRIPT" | env PATH="$TMPD:$PATH" FIXTURE="$1" STUBFAIL="$2" sh -s 2>&1)"
   CODE=$?
 }
-# helm | python | sh: the pipeline status is sh's, which is what is wanted;
-# a render or extract failure shows as missing output and fails the case.
+# CODE is sh's status. A case that expects a refusal exits non-zero on purpose, so it cannot
+# tell a failed render or extract from a refusal; both are checked once above, before any case.
 
 no_scaling() { printf '%s\n' "$OUT" | grep -q 'scaling to 0' && fail "$1: 'scaling to 0' appeared in a refused case" || pass "$1: no 'scaling to 0'"; }
 

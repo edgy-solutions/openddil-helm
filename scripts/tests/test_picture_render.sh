@@ -29,7 +29,7 @@ FAIL=0
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
   write_render "$out" helm template t "$CHART" --set releasability.enabled=true --set egress.assembler.enabled=true "$@" 2> "$out.err" \
-    || { echo "render failed:"; cat "$out.err"; return 1; }
+    || { rc=$?; echo "FAIL $(basename "$out" .yaml): helm template exited $rc"; head -3 "$out.err"; return 1; }
 }
 
 topaz_of() {  # $1 = rendered file, $2 = Deployment name -> env value or <absent>

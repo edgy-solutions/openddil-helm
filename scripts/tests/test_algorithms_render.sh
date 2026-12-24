@@ -115,7 +115,7 @@ PYEOF
 }
 
 # ---- A: defaults
-render "$TMP/default.yaml" || { echo "render failed:"; tail -3 "$TMP/default.yaml.err"; exit 1; }
+render "$TMP/default.yaml" || { rc=$?; echo "FAIL default render: helm template exited $rc"; tail -3 "$TMP/default.yaml.err"; exit 1; }
 got="$(inspect "$TMP/default.yaml")"
 echo "$got" | sed 's/^/  /'
 fe="$(val "$got" faust_edges)"
@@ -134,9 +134,7 @@ fi
 expect_json() {  # $1 = label, $2 = expected ALGORITHM_PARAMS_JSON, rest = helm flags
   local label="$1" want="$2"; shift 2
   local key="${label%% *}"
-  if ! render "$TMP/$key.yaml" "$@"; then
-    echo "FAIL $label: render failed:"; tail -2 "$TMP/$key.yaml.err"; FAIL=1; return
-  fi
+  render "$TMP/$key.yaml" "$@" || { rc=$?; echo "FAIL $label: helm template exited $rc"; tail -2 "$TMP/$key.yaml.err"; exit 1; }
   local g; g="$(inspect "$TMP/$key.yaml")"
   if [ "$(val "$g" params_json)" = "$want" ]; then
     echo "PASS $label: ALGORITHM_PARAMS_JSON = $want"
@@ -165,15 +163,12 @@ elementState:
   healthBands:
     hysteresis: 0.02
 Y
-if render "$TMP/B4.yaml" -f "$TMP/B4.values.yaml"; then
-  b4="$(val "$(inspect "$TMP/B4.yaml")" bands)"
-  case "$b4" in
-    *'"hysteresis": 0.02'*) echo "PASS B4 healthBands.hysteresis=0.02 reaches element_bands.bands";;
-    *) echo "FAIL B4: bands $b4"; FAIL=1;;
-  esac
-else
-  echo "FAIL B4: render failed:"; tail -2 "$TMP/B4.yaml.err"; FAIL=1
-fi
+render "$TMP/B4.yaml" -f "$TMP/B4.values.yaml" || { rc=$?; echo "FAIL B4: helm template exited $rc"; tail -2 "$TMP/B4.yaml.err"; exit 1; }
+b4="$(val "$(inspect "$TMP/B4.yaml")" bands)"
+case "$b4" in
+  *'"hysteresis": 0.02'*) echo "PASS B4 healthBands.hysteresis=0.02 reaches element_bands.bands";;
+  *) echo "FAIL B4: bands $b4"; FAIL=1;;
+esac
 
 # ---- C: refusals
 expect_fail() {  # $1 = label, $2 = text stderr must contain, rest = helm flags

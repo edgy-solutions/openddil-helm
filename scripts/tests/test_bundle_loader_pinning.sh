@@ -128,9 +128,10 @@ render() {  # <name> <values-file>: $TMP/<name>.json, .rc, .err
 }
 rc() { cat "$TMP/$1.rc"; }
 must_render() {
-  local n
+  local n r
   for n in "$@"; do
-    [ "$(rc "$n")" = 0 ] || { echo "FAIL render $n:"; tail -3 "$TMP/$n.err"; echo "OVERALL FAIL"; exit 1; }
+    r="$(rc "$n")"
+    [ "$r" = 0 ] || { echo "FAIL $n: helm template exited $r"; tail -3 "$TMP/$n.err"; exit 1; }
   done
 }
 

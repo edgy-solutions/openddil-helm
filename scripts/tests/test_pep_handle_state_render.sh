@@ -47,7 +47,8 @@ YEOF
 render() {
   local out="$1"; shift
   helm template t "$CHART" -f "$TMP/tiers.yaml" "$@" 2> "$out.err" | drop_secrets > "$out"
-  if [ "${PIPESTATUS[0]}" != 0 ]; then echo "render failed:"; cat "$out.err"; exit 1; fi
+  local rc="${PIPESTATUS[0]}"
+  if [ "$rc" != 0 ]; then echo "FAIL $(basename "$out" .yaml): helm template exited $rc"; head -3 "$out.err"; exit 1; fi
 }
 
 # Prints one line per failed assertion.

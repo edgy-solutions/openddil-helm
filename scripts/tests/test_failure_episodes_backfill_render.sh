@@ -206,14 +206,20 @@ EN=(--set cmService.failureEpisodesBackfill.enabled=true)
 rc=0
 
 echo "== disabled"
-helm template t "$CHART" "${TIERARGS[@]}" 2>/dev/null | "$PY" -c "$READER" disabled || rc=1
+helm template t "$CHART" "${TIERARGS[@]}" 2>/dev/null | "$PY" -c "$READER" disabled; ps=("${PIPESTATUS[@]}")
+[ "${ps[0]}" = 0 ] || { echo "FAIL disabled: helm template exited ${ps[0]}"; exit 1; }
+[ "${ps[1]}" = 0 ] || rc=1
 echo "== enabled, no files"
-helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" 2>/dev/null | "$PY" -c "$READER" nofiles || rc=1
+helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" 2>/dev/null | "$PY" -c "$READER" nofiles; ps=("${PIPESTATUS[@]}")
+[ "${ps[0]}" = 0 ] || { echo "FAIL enabled, no files: helm template exited ${ps[0]}"; exit 1; }
+[ "${ps[1]}" = 0 ] || rc=1
 echo "== enabled, files for hub and edge-01"
 helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" \
     --set-file "cmService.failureEpisodesBackfill.files.hub=$HUBP" \
     --set-file "cmService.failureEpisodesBackfill.files.edge-01=$TIERP" 2>/dev/null \
-  | "$PY" -c "$READER" files "hub=$HUBP" "edge-01=$TIERP" || rc=1
+  | "$PY" -c "$READER" files "hub=$HUBP" "edge-01=$TIERP"; ps=("${PIPESTATUS[@]}")
+[ "${ps[0]}" = 0 ] || { echo "FAIL enabled, files for hub and edge-01: helm template exited ${ps[0]}"; exit 1; }
+[ "${ps[1]}" = 0 ] || rc=1
 
 if [ "$rc" = 0 ]; then echo; echo "test_failure_episodes_backfill_render.sh: ALL PASS"; exit 0
 else echo; echo "test_failure_episodes_backfill_render.sh: SOME FAILED"; exit 1; fi

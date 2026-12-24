@@ -61,15 +61,15 @@ fail() { echo "FAIL $*"; rc=1; }
 pass() { echo "PASS $*"; }
 
 render() { # <values file, or empty for the defaults>
-  if [ -n "$1" ]; then helm template t "$CHART" -f "$1" 2>/dev/null | "$PY" -c "$READ"
-  else helm template t "$CHART" 2>/dev/null | "$PY" -c "$READ"; fi
+  if [ -n "$1" ]; then helm template t "$CHART" -f "$1" 2>/dev/null | "$PY" -c "$READ"; return "${PIPESTATUS[0]}"
+  else helm template t "$CHART" 2>/dev/null | "$PY" -c "$READ"; return "${PIPESTATUS[0]}"; fi
 }
 
-U="$(render "")"
+U="$(render "")" || { echo "FAIL unset: helm template exited $?"; exit 1; }
 [ "$U" = "cm=- mounts=-" ] && pass "unset: no ConfigMap and no mount" || fail "unset: got '$U'"
 
-A="$(render "$TMPD/v1.yaml")"
-B="$(render "$TMPD/v2.yaml")"
+A="$(render "$TMPD/v1.yaml")" || { echo "FAIL v1: helm template exited $?"; exit 1; }
+B="$(render "$TMPD/v2.yaml")" || { echo "FAIL v2: helm template exited $?"; exit 1; }
 NAME_A="$(printf '%s' "$A" | sed -n 's/^cm=\([^|]*\)|.*/\1/p')"
 NAME_B="$(printf '%s' "$B" | sed -n 's/^cm=\([^|]*\)|.*/\1/p')"
 

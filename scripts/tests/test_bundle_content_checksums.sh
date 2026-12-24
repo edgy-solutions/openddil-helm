@@ -149,9 +149,10 @@ check() {  # $1 = case, $2 = got, $3 = want
   if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1:"; echo "  got:  $(echo "$2" | tr '\n' ';')"; echo "  want: $(echo "$3" | tr '\n' ';')"; FAIL=1; fi
 }
 must_render() {  # <name>...
-  local n
+  local n r
   for n in "$@"; do
-    [ "$(rc "$n")" = 0 ] || { echo "FAIL render $n:"; tail -3 "$TMP/$n.err"; echo "OVERALL FAIL"; exit 1; }
+    r="$(rc "$n")"
+    [ "$r" = 0 ] || { echo "FAIL $n: helm template exited $r"; tail -3 "$TMP/$n.err"; exit 1; }
   done
 }
 

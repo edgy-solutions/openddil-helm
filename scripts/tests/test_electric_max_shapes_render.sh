@@ -44,7 +44,7 @@ YEOF
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
   write_render "$out" helm template t "$CHART" -f "$TMP/tiers.yaml" "$@" 2> "$out.err" \
-    || { echo "render failed:"; cat "$out.err"; exit 1; }
+    || { rc=$?; echo "FAIL $(basename "$out" .yaml): helm template exited $rc"; head -3 "$out.err"; exit 1; }
 }
 
 # One line per Electric container: <deployment> n=<count> val=<value|->

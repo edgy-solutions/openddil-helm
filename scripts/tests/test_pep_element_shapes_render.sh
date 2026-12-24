@@ -87,7 +87,7 @@ check() {  # $1 = case, $2 = got, $3 = want
   if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1:"; echo "  got:  $(echo "$2" | tr '\n' ' ')"; echo "  want: $(echo "$3" | tr '\n' ' ')"; FAIL=1; fi
 }
 
-render "$TMP/default.yaml" || { echo "render failed:"; cat "$TMP/default.yaml.err"; exit 1; }
+render "$TMP/default.yaml" || { rc=$?; echo "FAIL default render: helm template exited $rc"; head -3 "$TMP/default.yaml.err"; exit 1; }
 facts="$(pep_facts "$TMP/default.yaml")"
 n="$(printf '%s\n' "$facts" | grep -c .)"
 [ "$n" -ge 3 ] || { echo "FAIL: expected the hub PEP and several tier PEPs, found $n"; FAIL=1; }

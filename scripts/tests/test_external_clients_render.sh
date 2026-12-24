@@ -73,7 +73,7 @@ ok() {  # $1 = case, $2 = condition result (0 = pass), $3 = detail
 
 # ---- A -------------------------------------------------------------------
 render "$TMP/a.yaml" "${ENTRY[@]}" --set "releasability.keycloak.externalClients[0].redirectUris[0]=$URI_A" \
-  || { echo "render A failed:"; cat "$TMP/a.yaml.err"; exit 1; }
+  || { rc=$?; echo "FAIL A: helm template exited $rc"; head -3 "$TMP/a.yaml.err"; exit 1; }
 pick "$TMP/a.yaml" tier-clients.json > "$TMP/a.clients"
 pick "$TMP/a.yaml" substitutions.sh  > "$TMP/a.subst"
 miss=""
@@ -87,13 +87,13 @@ grep -qF 'case "${OPENDDIL_EXT_CLIENT_SECRET_0}" in' "$TMP/a.subst" || miss="$mi
 ok "A one entry" "$([ -z "$miss" ] && echo 0 || echo 1)" "missing:$miss"
 
 # ---- B -------------------------------------------------------------------
-render "$TMP/b.yaml" || { echo "render B failed:"; cat "$TMP/b.yaml.err"; exit 1; }
+render "$TMP/b.yaml" || { rc=$?; echo "FAIL B: helm template exited $rc"; head -3 "$TMP/b.yaml.err"; exit 1; }
 n="$(grep -c '__EXT_CLIENT_SECRET_\|OPENDDIL_EXT_CLIENT_SECRET' "$TMP/b.yaml")"
 ok "B empty list" "$([ "$n" = 0 ] && echo 0 || echo 1)" "$n matches"
 
 # ---- C -------------------------------------------------------------------
 render "$TMP/c.yaml" "${ENTRY[@]}" --set "releasability.keycloak.externalClients[0].redirectUris[0]=$URI_B" \
-  || { echo "render C failed:"; cat "$TMP/c.yaml.err"; exit 1; }
+  || { rc=$?; echo "FAIL C: helm template exited $rc"; head -3 "$TMP/c.yaml.err"; exit 1; }
 ca="$(pick "$TMP/a.yaml" checksum)"; cc="$(pick "$TMP/c.yaml" checksum)"
 ok "C checksum" "$([ -n "$ca" ] && [ "$ca" != "<none>" ] && [ "$ca" != "$cc" ] && echo 0 || echo 1)" "a=$ca c=$cc"
 

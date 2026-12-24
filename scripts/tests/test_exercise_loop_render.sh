@@ -70,20 +70,22 @@ failcase "F6 stub enabled, no simSourceConfigMap" "exerciseControl.stubAdapter.s
 failcase "F6b message says the image has no script" "carries no simulator script"   "${BASE[@]}" --set exerciseControl.stubAdapter.enabled=true
 
 # P4: stub disabled, exercise-control on.
-write_render "$TMP/p4.yaml" helm template t "$CHART" "${BASE[@]}" 2>/dev/null
+write_render "$TMP/p4.yaml" helm template t "$CHART" "${BASE[@]}" 2>/dev/null \
+  || { rc=$?; echo "FAIL P4: helm template exited $rc"; exit 1; }
 if grep -q "exercise-stub-adapter" "$TMP/p4.yaml"; then
   echo "FAIL P4 stub disabled still renders stub objects"; FAIL=1
 else echo "PASS P4 stub disabled renders no stub objects"; fi
 
 # P0: default render has none of it.
-write_render "$TMP/p0.yaml" helm template t "$CHART" 2>/dev/null
+write_render "$TMP/p0.yaml" helm template t "$CHART" 2>/dev/null \
+  || { rc=$?; echo "FAIL P0: helm template exited $rc"; exit 1; }
 if grep -q "exercise-loop-record\|exercise-stub-adapter\|EXERCISE_LOOP" "$TMP/p0.yaml"; then
   echo "FAIL P0 default render carries loop/stub objects"; FAIL=1
 else echo "PASS P0 default render carries no loop/stub objects"; fi
 
 # P1/P2: loop enabled.
 write_render "$TMP/p1.yaml" helm template t "$CHART" "${BASE[@]}" "${LOOP[@]}" "${RESET[@]}" 2>"$TMP/p1.err" \
-  || { echo "FAIL P1 render: $(tail -1 "$TMP/p1.err")"; FAIL=1; }
+  || { rc=$?; echo "FAIL P1: helm template exited $rc"; tail -3 "$TMP/p1.err"; exit 1; }
 "$PY" - "$TMP/p1.yaml" <<'PYEOF' || FAIL=1
 import json, sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
@@ -132,7 +134,7 @@ write_render "$TMP/p3.yaml" helm template t "$CHART" "${BASE[@]}" --set exercise
   --set exerciseControl.stubAdapter.simArgs="--rate 2" \
   --set-json 'exerciseControl.stubAdapter.simArgsCycle=["--a","--b"]' \
   --set exerciseControl.stubAdapter.env.DIS_TARGET_HOST=h 2>"$TMP/p3.err" \
-  || { echo "FAIL P3 render: $(tail -1 "$TMP/p3.err")"; FAIL=1; }
+  || { rc=$?; echo "FAIL P3: helm template exited $rc"; tail -3 "$TMP/p3.err"; exit 1; }
 "$PY" - "$TMP/p3.yaml" <<'PYEOF' || FAIL=1
 import json, sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]

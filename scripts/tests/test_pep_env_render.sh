@@ -74,16 +74,17 @@ check() {  # $1 = case, $2 = got, $3 = want
 N=MALLOC_ARENA_MAX
 
 # A
-got_a="$(run_filter "$TMP/a.err" pep $N -- )" || { echo "FAIL A: render failed"; cat "$TMP/a.err"; exit 1; }
+got_a="$(run_filter "$TMP/a.err" pep $N -- )" || { rc=$?; echo "FAIL A: helm template exited $rc"; head -3 "$TMP/a.err"; exit 1; }
 n_a="$(printf '%s\n' "$got_a" | grep -c .)"
-n_all="$(run_filter "$TMP/a2.err" count -- | grep -c .)"
+got_all="$(run_filter "$TMP/a2.err" count -- )" || { rc=$?; echo "FAIL A count: helm template exited $rc"; head -3 "$TMP/a2.err"; exit 1; }
+n_all="$(printf '%s\n' "$got_all" | grep -c .)"
 [ "$n_a" -ge 2 ] || { echo "FAIL A: expected the hub PEP and tier PEPs, found $n_a"; FAIL=1; }
 [ "$n_a" = "$n_all" ] || { echo "FAIL A: $n_a PEP containers listed, $n_all run /app/pep.py"; FAIL=1; }
 check "A default: every PEP ($n_a) has MALLOC_ARENA_MAX=2 once" "$(printf '%s\n' "$got_a" | awk '{print NF, $2}' | sort -u)" "2 MALLOC_ARENA_MAX=2"
 
 # B
 got_b="$(run_filter "$TMP/b.err" pep $N PYTHONFAULTHANDLER -- --set releasability.pep.env.MALLOC_ARENA_MAX=4 --set releasability.pep.env.PYTHONFAULTHANDLER=1)" \
-  || { echo "FAIL B: render failed"; cat "$TMP/b.err"; exit 1; }
+  || { rc=$?; echo "FAIL B: helm template exited $rc"; head -3 "$TMP/b.err"; exit 1; }
 check "B two vars: every PEP has both, sorted, MALLOC_ARENA_MAX=4 once" "$(printf '%s\n' "$got_b" | awk '{print NF, $2, $3}' | sort -u)" "3 MALLOC_ARENA_MAX=4 PYTHONFAULTHANDLER=1"
 check "B two vars: same PEPs as the default" "$(printf '%s\n' "$got_b" | awk '{print $1}')" "$(printf '%s\n' "$got_a" | awk '{print $1}')"
 
@@ -91,7 +92,7 @@ check "B two vars: same PEPs as the default" "$(printf '%s\n' "$got_b" | awk '{p
 cat > "$TMP/null.yaml" <<'YEOF'
 releasability: {pep: {env: {MALLOC_ARENA_MAX: null}}}
 YEOF
-got_c="$(run_filter "$TMP/c.err" pep $N -- -f "$TMP/null.yaml")" || { echo "FAIL C: render failed"; cat "$TMP/c.err"; FAIL=1; }
+got_c="$(run_filter "$TMP/c.err" pep $N -- -f "$TMP/null.yaml")" || { rc=$?; echo "FAIL C: helm template exited $rc"; head -3 "$TMP/c.err"; exit 1; }
 n_c="$(printf '%s\n' "$got_c" | grep -c .)"
 check "C null in a later -f: no PEP ($n_c) has it" "$(printf '%s\n' "$got_c" | awk '{print NF}' | sort -u)" "1"
 [ "$n_c" = "$n_a" ] || { echo "FAIL C: $n_c PEP containers, want $n_a"; FAIL=1; }
@@ -108,12 +109,12 @@ failcase "D LOG_LEVEL" releasability.pep.env.LOG_LEVEL=DEBUG "releasability.pep.
 failcase "E bad-name" releasability.pep.env.bad-name=1 "releasability.pep.env.bad-name"
 
 # F
-got_f="$(run_filter "$TMP/g.err" other $N -- )" || { echo "FAIL F: render failed"; exit 1; }
+got_f="$(run_filter "$TMP/g.err" other $N -- )" || { rc=$?; echo "FAIL F: helm template exited $rc"; head -3 "$TMP/g.err"; exit 1; }
 if printf '%s\n' "$got_f" | grep -q "$N="; then echo "FAIL F: a non-PEP python container carries $N"; FAIL=1
 else echo "PASS F non-PEP python-image containers ($(printf '%s\n' "$got_f" | grep -c .)) do not carry $N"; fi
 
 # G
-got_g="$(run_filter "$TMP/h.err" dup -- )" || { echo "FAIL G: render failed"; exit 1; }
+got_g="$(run_filter "$TMP/h.err" dup -- )" || { rc=$?; echo "FAIL G: helm template exited $rc"; head -3 "$TMP/h.err"; exit 1; }
 check "G no duplicate env names in any PEP container" "$(printf '%s\n' "$got_g" | awk '{print $2}' | sort -u)" "0"
 
 exit "$FAIL"

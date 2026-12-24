@@ -106,9 +106,11 @@ sys.exit(1)
 PYEOF
 
 render() { # label, then helm args
-  local label="$1"; shift
-  helm template t "$CHART" --set tierNode.enabled=true "$@" 2>"$TMP/h.err" | drop_secrets | $PY "$TMP/filter.py" > "$TMP/$label.jsonl" \
-    || { fail "$label: render/filter: $(tail -1 "$TMP/h.err")"; return 1; }
+  local label="$1" ps; shift
+  helm template t "$CHART" --set tierNode.enabled=true "$@" 2>"$TMP/h.err" | drop_secrets | $PY "$TMP/filter.py" > "$TMP/$label.jsonl"
+  ps=("${PIPESTATUS[@]}")
+  [ "${ps[0]}" = 0 ] || { echo "FAIL $label: helm template exited ${ps[0]}"; tail -3 "$TMP/h.err"; exit 1; }
+  [ "${ps[2]}" = 0 ] || { fail "$label: render/filter: $(tail -1 "$TMP/h.err")"; return 1; }
   [ -s "$TMP/$label.jsonl" ] || { fail "$label: no relay Deployments rendered: $(tail -1 "$TMP/h.err")"; return 1; }
 }
 

@@ -103,12 +103,15 @@ sys.exit(1 if fail else 0)
 
 # A leaf tier (edge-01), a tier with children (region-east) and a tier under
 # it (sector-7, also with children).
-if helm template t "$CHART" \
+helm template t "$CHART" \
     --set tierNode.enabled=true \
     --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].udpPort=62040' \
     --set 'edges[1].id=region-east' --set 'edges[1].region=hq' --set 'edges[1].hasChildren=true' \
     --set 'edges[2].id=sector-7' --set 'edges[2].parent=region-east' --set 'edges[2].hasChildren=true' \
-    2>/dev/null | "$PY" -c "$READER"; then
+    2>/dev/null | "$PY" -c "$READER"
+ps=("${PIPESTATUS[@]}")
+[ "${ps[0]}" = 0 ] || { echo "FAIL tier render: helm template exited ${ps[0]}"; exit 1; }
+if [ "${ps[1]}" = 0 ]; then
   echo; echo "test_failure_episodes_wiring_render.sh: ALL PASS"; exit 0
 else
   echo; echo "test_failure_episodes_wiring_render.sh: SOME FAILED"; exit 1

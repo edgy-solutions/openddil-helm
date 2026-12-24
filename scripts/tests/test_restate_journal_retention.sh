@@ -44,7 +44,7 @@ YAML
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
   write_render "$out" helm template t "$CHART" -f "$TMP/values.yaml" "$@" 2> "$out.err" \
-    || { echo "render failed:"; cat "$out.err"; return 1; }
+    || { rc=$?; echo "FAIL $(basename "$out" .yaml): helm template exited $rc"; head -3 "$out.err"; return 1; }
 }
 
 # Prints one line per restate server: "<name> <retention-line-index|-> <first-[[-index|-> <parses ok|bad> "

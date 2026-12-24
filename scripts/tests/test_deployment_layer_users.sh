@@ -54,7 +54,7 @@ render() {  # $1 = out file, rest = extra helm flags
   local out="$1"; shift
   # shellcheck disable=SC2086
   write_render "$out" helm template t "$CHART" $BASE "$@" 2> "$out.err" \
-    || { echo "render failed:"; cat "$out.err"; return 1; }
+    || { rc=$?; echo "FAIL $(basename "$out" .yaml): helm template exited $rc"; head -3 "$out.err"; return 1; }
 }
 refuses() {  # $1 = name, $2 = expected message fragment, rest = helm flags
   local name="$1" frag="$2"; shift 2

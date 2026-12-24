@@ -89,8 +89,8 @@ render() {  # $1 = errfile, rest = helm args; prints facts
   return "${PIPESTATUS[0]}"
 }
 
-on="$(render "$TMP/on.err" --set releasability.enabled=true)" || { echo "FAIL: render (on) failed"; head -5 "$TMP/on.err"; exit 1; }
-off="$(render "$TMP/off.err" --set releasability.enabled=false)" || { echo "FAIL: render (off) failed"; head -5 "$TMP/off.err"; exit 1; }
+on="$(render "$TMP/on.err" --set releasability.enabled=true)" || { rc=$?; echo "FAIL on: helm template exited $rc"; head -3 "$TMP/on.err"; exit 1; }
+off="$(render "$TMP/off.err" --set releasability.enabled=false)" || { rc=$?; echo "FAIL off: helm template exited $rc"; head -3 "$TMP/off.err"; exit 1; }
 
 check() {  # $1 = case, $2 = got, $3 = want
   if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1:"; echo "  got:  $(echo "$2" | tr '\n' ' ')"; echo "  want: $(echo "$3" | tr '\n' ' ')"; FAIL=1; fi

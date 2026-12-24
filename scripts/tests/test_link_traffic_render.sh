@@ -95,7 +95,7 @@ ok() {
   if [ "$2" = 0 ]; then echo "PASS $1"; else echo "FAIL $1: $3"; FAIL=1; fi
 }
 
-render "$TMP/m.yaml" || { echo "render failed:"; cat "$TMP/m.yaml.err"; exit 1; }
+render "$TMP/m.yaml" || { rc=$?; echo "FAIL M render: helm template exited $rc"; head -3 "$TMP/m.yaml.err"; exit 1; }
 env_of "$TMP/m.yaml" | tr -d '\r' > "$TMP/m.env"
 
 # ---- A -------------------------------------------------------------------
@@ -146,13 +146,16 @@ ok "E childLinks" "$([ "$got" = "$want" ] && echo 0 || echo 1)" "got=$got"
 # Baseline = the BRIDGE_TOPICS the chart rendered before this change, default values.
 BASE_F="${BRIDGE_BASELINE:-$HERE/fixtures/link_traffic_default_bridge_topics.txt}"
 helm template t "$CHART" 2>/dev/null | drop_secrets | grep -A1 'name: BRIDGE_TOPICS' | grep 'value:' > "$TMP/f.now"
+rc="${PIPESTATUS[0]}"
+[ "$rc" = 0 ] || { echo "FAIL F: helm template exited $rc"; exit 1; }
 if cmp -s "$TMP/f.now" "$BASE_F"; then echo "PASS F default BRIDGE_TOPICS unchanged"
 else echo "FAIL F default BRIDGE_TOPICS changed vs baseline"; FAIL=1; fi
 
 # ---- G -------------------------------------------------------------------
 # Releasability off and no pane: the hub frontend still gets deployment.json,
 # because the header places each child link's row from childLinks.
-write_render "$TMP/g.yaml" helm template t "$CHART" 2>/dev/null
+write_render "$TMP/g.yaml" helm template t "$CHART" 2>/dev/null \
+  || { rc=$?; echo "FAIL G: helm template exited $rc"; exit 1; }
 gotg="$(childlinks "$TMP/g.yaml" | "$PY" -c 'import sys,json; c=json.load(sys.stdin).get("childLinks") or []; print("ok" if c and all(e.get("hasChildren") is False for e in c) else "bad %r" % c)')"
 ok "G childLinks rendered with releasability off" "$([ "$gotg" = "ok" ] && echo 0 || echo 1)" "got=$gotg"
 
@@ -180,7 +183,7 @@ edges:
     region: region-b
     udpPort: 62042
 YAML
-write_render "$TMP/h.out" helm template t "$CHART" -f "$TMP/h.yaml" 2>"$TMP/h.err" || { echo "FAIL H render failed"; cat "$TMP/h.err"; FAIL=1; }
+write_render "$TMP/h.out" helm template t "$CHART" -f "$TMP/h.yaml" 2>"$TMP/h.err" || { rc=$?; echo "FAIL H: helm template exited $rc"; head -3 "$TMP/h.err"; exit 1; }
 want='[{"hasChildren":false,"id":"edge-a","parent":"region-a"},{"hasChildren":false,"id":"edge-b","parent":"region-a"},{"hasChildren":false,"id":"edge-c","parent":"root"},{"hasChildren":true,"id":"region-a","parent":"root"}]'
 goth="$(childlinks "$TMP/h.out" | "$PY" -c 'import sys,json; t=json.load(sys.stdin).get("tiers"); print(json.dumps(sorted(t,key=lambda e:e["id"]),sort_keys=True,separators=(",",":")) if t is not None else "<absent>")')"
 ok "H tiers rendered with parents" "$([ "$goth" = "$want" ] && echo 0 || echo 1)" "got=$goth"
@@ -194,7 +197,7 @@ a=sorted(e["id"] for e in d.get("tiers") or [] if e["parent"]=="root"); b=sorted
 print("ok" if a==b else "bad tiers=%s childLinks=%s" % (a,b))')"
 ok "H tiers under HQ == childLinks" "$([ "$gotc" = "ok" ] && echo 0 || echo 1)" "got=$gotc"
 printf 'edges: []\nregions: []\ntiers: []\n' > "$TMP/h0.yaml"
-write_render "$TMP/h0.out" helm template t "$CHART" -f "$TMP/h0.yaml" 2>"$TMP/h0.err" || { echo "FAIL H0 render failed"; head -5 "$TMP/h0.err"; FAIL=1; }
+write_render "$TMP/h0.out" helm template t "$CHART" -f "$TMP/h0.yaml" 2>"$TMP/h0.err" || { rc=$?; echo "FAIL H0: helm template exited $rc"; head -3 "$TMP/h0.err"; exit 1; }
 goth0="$(childlinks "$TMP/h0.out" | "$PY" -c '
 import sys,json
 raw=sys.stdin.read().strip()

@@ -162,6 +162,7 @@ out="$("$CHECK" "$CHART" -f "$M/fallback-empty.yaml" 2>&1)"; rc=$?
   || fail "7b: rc=$rc -- output: $out"
 
 helm template t "$CHART" -f "$M/fallback-only.yaml" 2>&1 | drop_secrets > "$M/fallback-only-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 7c: helm template exited $rc"; head -3 "$M/fallback-only-render.yaml"; exit 1; }
 [ "$rc" -eq 0 ] && pass "7c: a fallback-only deployment renders" || fail "7c: rc=$rc"
 grep -qE 'DIS_DENIED_ENTITY_IDS|DIS_ADMITTED_ENTITY_IDS' "$M/fallback-only-render.yaml" \
   && fail "7c: an env rendered although there is nothing to deny" || pass "7c: no deny and no admit env"
@@ -169,7 +170,8 @@ out="$("$CHECK" "$CHART" -f "$M/fallback-only.yaml" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && pass "7c: the check passes" || fail "7c: rc=$rc -- output: $out"
 
 # tampers: a dropped deny id, and an admit env on the fallback edge
-helm template t "$CHART" -f "$M/valid.yaml" 2>&1 | drop_secrets > "$M/valid-render.yaml"
+helm template t "$CHART" -f "$M/valid.yaml" 2>&1 | drop_secrets > "$M/valid-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 7d valid render: helm template exited $rc"; head -3 "$M/valid-render.yaml"; exit 1; }
 sed 's/value: "dis:1:1:1,dis:1:1:2,dis:2:1:7"/value: "dis:1:1:1,dis:1:1:2"/' "$M/valid-render.yaml" > "$M/tamper3.yaml"
 cmp -s "$M/valid-render.yaml" "$M/tamper3.yaml" && fail "7d: tamper planted nothing"
 out="$(CHECK_ENTITY_ASSIGNMENT_RENDER_FILE="$M/tamper3.yaml" "$CHECK" "$CHART" -f "$M/valid.yaml" 2>&1)"; rc=$?
@@ -186,6 +188,7 @@ out="$(CHECK_ENTITY_ASSIGNMENT_RENDER_FILE="$M/tamper4.yaml" "$CHECK" "$CHART" -
 # case 8 -- nonAssetSources renders on every edge; a dropped one is caught.
 # ===========================================================================
 helm template t "$CHART" -f "$M/sources.yaml" 2>&1 | drop_secrets > "$M/sources-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 8: helm template exited $rc"; head -3 "$M/sources-render.yaml"; exit 1; }
 [ "$rc" -eq 0 ] && pass "8: nonAssetSources renders" || fail "8: rc=$rc"
 [ "$(grep -cF 'value: "1:900,1:901:3"' "$M/sources-render.yaml")" -eq 3 ] \
   && pass "8: DIS_NON_ASSET_SOURCES is on all three sidecars" || fail "8: not on exactly three sidecars"
@@ -303,6 +306,7 @@ PYEOF
 
 # (a) rules: the same JSON on every sidecar, no admit or deny env.
 helm template t "$CHART" -f "$M/rules.yaml" 2>&1 | drop_secrets > "$M/rules-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 9a: helm template exited $rc"; head -3 "$M/rules-render.yaml"; exit 1; }
 [ "$rc" -eq 0 ] && pass "9a: a rules deployment renders" || fail "9a: rc=$rc -- $(tail -3 "$M/rules-render.yaml")"
 sidecar_env "$M/rules-render.yaml" > "$M/rules-env.json" 2>&1
 if "$PY" - "$M/rules-env.json" <<'PYEOF'
@@ -382,6 +386,7 @@ sensorIngest:
       - { name: box-1, nation: ATL, match: { geofence: { south: 10.0, west: 20.0, north: 11.5, east: 21.5 } } }
 YAML
 helm template t "$CHART" -f "$M/nation.yaml" 2>&1 | drop_secrets > "$M/nation-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 9e: helm template exited $rc"; head -3 "$M/nation-render.yaml"; exit 1; }
 [ "$rc" -eq 0 ] && pass "9e: nation stamping renders" || fail "9e: rc=$rc"
 sidecar_env "$M/nation-render.yaml" > "$M/nation-env.json" 2>&1
 if "$PY" - "$M/nation-env.json" <<'PYEOF'
@@ -408,6 +413,7 @@ sensorIngest:
     overrides: { "dis:1:1:1": exempt, "dis:7:1:42": ATL }
 YAML
 helm template t "$CHART" -f "$M/nation-exempt.yaml" 2>&1 | drop_secrets > "$M/nation-exempt-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 9e exempt: helm template exited $rc"; head -3 "$M/nation-exempt-render.yaml"; exit 1; }
 [ "$rc" -eq 0 ] && grep -qF '\":\"exempt\"' "$M/nation-exempt-render.yaml"   && pass "9e: an exempt override renders into DIS_NATION_RULES"   || fail "9e: exempt override rc=$rc or not in DIS_NATION_RULES"
 
 expect_fail n-badkey "sensorIngest.nationStamping.overrides" sensorIngest: \
@@ -429,6 +435,7 @@ sensorIngest:
     - { application: 902, kind: 4, name: any-site-kind }
 YAML
 helm template t "$CHART" -f "$M/nosite.yaml" 2>&1 | drop_secrets > "$M/nosite-render.yaml"; rc=${PIPESTATUS[0]}
+[ "$rc" -eq 0 ] || { echo "FAIL 9f: helm template exited $rc"; head -3 "$M/nosite-render.yaml"; exit 1; }
 [ "$rc" -eq 0 ] && pass "9f: a site-less source renders" || fail "9f: rc=$rc"
 [ "$(grep -cF 'value: "*:900,*:902:4,1:901:3"' "$M/nosite-render.yaml")" -eq 3 ] \
   && pass "9f: *:900 is on all three sidecars, sorted" || fail "9f: expected token list not on three sidecars"
@@ -442,7 +449,8 @@ expect_fail s-dup "source *:900 is listed twice" sensorIngest: \
 GOLD="$HERE/golden-entity-assignment"
 for f in default valid sources fallback-only; do
   if [ "$f" = default ]; then args=(); else args=(-f "$M/$f.yaml"); fi
-  helm template t "$CHART" "${args[@]}" 2>/dev/null | drop_secrets | "$PY" "$HERE/sensor_ingest_docs.py" > "$M/gold-$f.yaml"
+  helm template t "$CHART" "${args[@]}" 2>/dev/null | drop_secrets | "$PY" "$HERE/sensor_ingest_docs.py" > "$M/gold-$f.yaml"; rc=${PIPESTATUS[0]}
+  [ "$rc" -eq 0 ] || { echo "FAIL 9g $f: helm template exited $rc"; exit 1; }
   cmp -s "$M/gold-$f.yaml" "$GOLD/$f.yaml" && pass "9g: $f sidecar Deployments are byte-identical to the unchanged chart" \
     || fail "9g: $f sidecar Deployments differ from the golden"
 done

@@ -27,7 +27,7 @@ FAIL=0
 render() {  # $1 = out file, rest = extra --set flags
   local out="$1"; shift
   write_render "$out" helm template t "$CHART" --set releasability.enabled=true --set egress.forwarder.enabled=true "$@" 2> "$out.err" \
-    || { echo "render failed:"; cat "$out.err"; return 1; }
+    || { rc=$?; echo "FAIL $(basename "$out" .yaml): helm template exited $rc"; head -3 "$out.err"; return 1; }
 }
 
 env_of_raw() {  # $1 = rendered file -> the forwarder container's env as NAME=VALUE lines

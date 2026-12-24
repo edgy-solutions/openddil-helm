@@ -53,14 +53,14 @@ check() {  # $1 = case, $2 = got, $3 = want
   if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1:"; echo "  got:  $(echo "$2" | tr '\n' ' ')"; echo "  want: $(echo "$3" | tr '\n' ' ')"; FAIL=1; fi
 }
 
-render "$TMP/default.yaml" || { echo "render failed:"; cat "$TMP/default.yaml.err"; exit 1; }
+render "$TMP/default.yaml" || { rc=$?; echo "FAIL default render: helm template exited $rc"; head -3 "$TMP/default.yaml.err"; exit 1; }
 got_a="$(pep_env "$TMP/default.yaml")"
 n_a="$(printf '%s\n' "$got_a" | grep -c .)"
 [ "$n_a" -ge 2 ] || { echo "FAIL A: expected the hub PEP and tier PEPs, found $n_a"; FAIL=1; }
 printf '%s\n' "$got_a" | grep -q '^t-pep ' || { echo "FAIL A: the hub PEP t-pep did not render"; FAIL=1; }
 check "A default: every PEP ($n_a) has it once, true" "$(printf '%s\n' "$got_a" | awk '{print $2, $3}' | sort -u)" "1 true"
 
-render "$TMP/off.yaml" --set releasability.pep.electricCompaction=false || { echo "render failed:"; cat "$TMP/off.yaml.err"; exit 1; }
+render "$TMP/off.yaml" --set releasability.pep.electricCompaction=false || { rc=$?; echo "FAIL off render: helm template exited $rc"; head -3 "$TMP/off.yaml.err"; exit 1; }
 got_b="$(pep_env "$TMP/off.yaml")"
 check "B false: every PEP has it once, false" "$(printf '%s\n' "$got_b" | awk '{print $2, $3}' | sort -u)" "1 false"
 check "B false: the same PEPs as the default" "$(printf '%s\n' "$got_b" | awk '{print $1}')" "$(printf '%s\n' "$got_a" | awk '{print $1}')"
