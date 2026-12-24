@@ -28,9 +28,19 @@
 #                --directory=, cp, mv, rsync), each of which must be caught;
 #                one write under a readOnly mount; and a control with no
 #                read-only root, which must report no write.
-#   reasonless   an allow-list entry with no reason must be refused.
+#   reasonless   an allow-list entry with no reason, or only blanks, must be refused;
+#                so must an entry that normalises to / (it would cover every path).
+#   volumes      a secret, configMap, projected and downwardAPI volume mounted
+#                readOnly: false must still be reported as read-only; an emptyDir
+#                control must report no write.
+#   climb        a write to /shared/../outside/x must be judged as /outside/x.
+#   unrendered   a chart copy whose helper has a line that will not parse must be
+#                refused as "did not render", never counted as caught; the plants
+#                and empty-render checks refuse an unrendered copy the same way,
+#                and the form controls need the reader's READ line.
+#   ampersand    &> and &>> redirects must be caught; 2>&1 >&2 must not be.
 #
-# Written paths are the target of: a redirect, tee, mkdir, touch, install,
+# Written paths are the target of: a redirect (> >> &> &>>), tee, mkdir, touch, install,
 # ln -s, tar -C, --directory, and the last argument of cp, mv and rsync.
 # Whole-line shell comments are ignored. The allow list holds paths the image
 # provides writable, each with its reason, and must be empty unless a case
@@ -40,7 +50,8 @@
 # checks need live under this test's temp folder, removed on exit.
 # Override the chart with CHART=<dir>.
 #
-# Limits: a path built at run time, or written inside a mounted script file,
+# Limits: not read: sed -i, dd of=, curl -o, cp -t, brace groups, and a script
+# given to sh -c with arguments after it. A path built at run time, or written inside a mounted script file,
 # is not read; a relative path is not judged; only the three values sets
 # above are rendered. Commands are split on ; | && || ( ) and backticks
 # even inside quotes, so a quoted string that looks like a write (echo
@@ -100,11 +111,16 @@ cmReports:
   enabled: true
 YAML
 
-validate_allow() {  # args = allow entries; prints a FAIL line per entry with no reason
+validate_allow() {  # args = allow entries; prints a FAIL line per root entry and per entry with no reason
   local e p r
   for e in "$@"; do
     p="${e%%|*}"; r=""
     case "$e" in *'|'*) r="${e#*|}" ;; esac
+    case "$p" in
+      /*) [ "$("$PY" -I -B -c 'import posixpath, sys; print(posixpath.normpath(sys.argv[1]).lstrip("/") == "")' "$p")" = True ] \
+            && echo "FAIL allow list: entry $p would cover every path" ;;
+    esac
+    r="${r//[[:space:]]/}"
     [ -n "$r" ] || echo "FAIL allow list: entry $p carries no reason"
   done
 }
@@ -117,10 +133,22 @@ for e in ${ALLOW[@]+"${ALLOW[@]}"}; do ALLOW_PATHS="$ALLOW_PATHS${e%%|*}
 export ALLOW_PATHS
 
 READER='
-import sys, re, os, shlex, yaml
+import sys, re, os, shlex, yaml, posixpath
 case = sys.argv[1]
-ALLOW = [p for p in os.environ.get("ALLOW_PATHS", "").split("\n") if p]
+def norm(p):
+    """Normalise an absolute path: collapse . .. // and a leading //. Others pass through."""
+    if not p.startswith("/"):
+        return p
+    n = posixpath.normpath(p)
+    if n.startswith("//"):
+        n = "/" + n.lstrip("/")
+    return n
+
+ALLOW = [(norm(p), p) for p in os.environ.get("ALLOW_PATHS", "").split("\n") if p]
 used = set()
+RO_VOLUME_KEYS = ("secret", "configMap", "projected", "downwardAPI")
+WORKLOADS = ("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")
+nobj = 0
 
 # Split the text into documents ourselves: safe_load_all drops the
 # "# Source:" comment that says which template a document came from.
@@ -142,7 +170,7 @@ for line in sys.stdin.read().splitlines(True):
 flush()
 
 def under(path, base):
-    base = base.rstrip("/")
+    base = norm(base).rstrip("/")
     return path == base or path.startswith(base + "/")
 
 def covering(path, mounts):
@@ -154,8 +182,8 @@ def covering(path, mounts):
 
 SHELLS = ("sh", "bash", "ash", "dash", "zsh")
 PREFIX = ("sudo", "exec", "then", "do", "else", "if", "!", "time", "command", "nohup")
-REDIR = re.compile(r"(?<![-=>&])\d*>>?[ \t]*[\"\x27]?(/[^\s\"\x27|;&)<>]*)")
-REDIR_STRIP = re.compile(r"(?<![-=>&])\d*>>?[ \t]*&?\S+")
+REDIR = re.compile(r"(?:(?<![-=>&])\d*|&)>>?[ \t]*[\"\x27]?(/[^\s\"\x27|;&)<>]*)")
+REDIR_STRIP = re.compile(r"(?:(?<![-=>&])\d*|&)>>?[ \t]*&?\S+")
 DIRFLAG = re.compile(r"--directory(?:=|[ \t]+)[\"\x27]?(/[^\s\"\x27]+)")
 
 def words_of(seg):
@@ -230,6 +258,8 @@ def scan(text, writes, mk):
 total = nread = nwrit = bad = 0
 for src, d in docs:
     kind = d.get("kind")
+    if kind in WORKLOADS:
+        nobj += 1
     spec = d.get("spec") or {}
     meta = d.get("metadata") or {}
     if kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
@@ -245,7 +275,12 @@ for src, d in docs:
         if (c.get("securityContext") or {}).get("readOnlyRootFilesystem") is not True:
             continue
         total += 1
-        mounts = [(m.get("mountPath", ""), m.get("readOnly") is True) for m in c.get("volumeMounts") or []]
+        # A secret, configMap, projected or downwardAPI volume is read-only whatever the
+        # mount flag says; any other type, or a volume not found, follows the flag.
+        vols = {v.get("name"): v for v in pod.get("volumes") or [] if isinstance(v, dict)}
+        mounts = [(norm(m.get("mountPath", "")),
+                   m.get("readOnly") is True or any(k in (vols.get(m.get("name")) or {}) for k in RO_VOLUME_KEYS))
+                  for m in c.get("volumeMounts") or []]
         env = {e["name"]: e.get("value") for e in c.get("env") or [] if "value" in e}
         parts = [" ".join(str(a) for a in (c.get("command") or []) + (c.get("args") or []))]
         parts += [str(v) for v in env.values()]
@@ -256,7 +291,7 @@ for src, d in docs:
         tdir = env.get("TMPDIR")
         tmp_ok = False
         if tdir and absolute(tdir):
-            cv = covering(tdir, mounts)
+            cv = covering(norm(tdir), mounts)
             tmp_ok = bool(cv) and not cv[1]
         temp = []
         for dd in mk:
@@ -268,24 +303,30 @@ for src, d in docs:
         if re.search(r"\$\{?TMPDIR", text) and not tmp_ok:
             temp.append("TMPDIR")
         out = []
+        rawof = {}
         for p in sorted(writes):
+            rawof.setdefault(norm(p), p)
+        for p in sorted(rawof):
+            raw = rawof[p]
+            wr = p if raw == p else "%s (written %s)" % (p, raw)
             if p == "/dev" or p.startswith("/dev/") or p == "/proc" or p.startswith("/proc/"):
                 continue
-            al = [a for a in ALLOW if under(p, a)]
+            al = [(a, o) for a, o in ALLOW if under(p, a)]
             if al:
-                used.update(al)
+                used.update(o for a, o in al)
                 continue
             nwrit += 1
             cv = covering(p, mounts)
             if cv is None:
-                out.append("FAIL %s: %s container %s writes %s, which no mount covers (read-only root)" % (case, obj, c["name"], p))
+                out.append("FAIL %s: %s container %s writes %s, which no mount covers (read-only root)" % (case, obj, c["name"], wr))
             elif cv[1]:
-                out.append("FAIL %s: %s container %s writes %s under read-only mount %s" % (case, obj, c["name"], p, cv[0]))
+                out.append("FAIL %s: %s container %s writes %s under read-only mount %s" % (case, obj, c["name"], wr, cv[0]))
         for w in sorted(set(temp)):
             out.append("FAIL %s: %s container %s uses a temp folder no mount covers (%s)" % (case, obj, c["name"], w))
         bad += len(out)
         for line in out:
             print(line)
+print("READ %s: %d workload objects" % (case, nobj))
 if total == 0:
     print("FAIL %s: renders no read-only-root container" % case); bad += 1
 if bad == 0:
@@ -319,8 +360,23 @@ for p in ${ALLOW[@]+"${ALLOW[@]}"}; do
 done
 
 # ---- red checks -----------------------------------------------------------
-reader_on() {  # $1 = chart dir, $2 = case name: render default values, print the reader's output
-  helm template t "$1" 2>/dev/null | "$PY" -c "$READER" "$2" 2>&1
+read_n() {  # stdin = reader output: print the n of its READ line, if any
+  sed -n 's/^READ [^:]*: \([0-9][0-9]*\) workload objects$/\1/p' | head -n 1
+}
+
+reader_on() {  # $1 = chart dir, $2 = case name: render default values, print the reader's output.
+  # The render is piped; only helm's exit code and stderr (no render) go to files. A copy that
+  # exits non-zero, or renders no workload object, prints NOT RENDERED and the last 3 stderr lines.
+  local out rc n
+  rm -f "$TMP/hrc"
+  out="$({ helm template t "$1" 2>"$TMP/herr"; echo $? >"$TMP/hrc"; } | "$PY" -c "$READER" "$2" 2>&1)"
+  rc="$(cat "$TMP/hrc" 2>/dev/null)"
+  n="$(printf '%s\n' "$out" | read_n)"
+  if [ "$rc" != 0 ] || [ -z "$n" ] || [ "$n" = 0 ]; then
+    printf 'NOT RENDERED %s: ' "$2"; tail -n 3 "$TMP/herr"
+  else
+    printf '%s\n' "$out"
+  fi
 }
 
 red_result() {  # $1 = name, $2 = 0 when caught
@@ -342,17 +398,22 @@ add = ("      mkdir -p /var/cache/plant-a\n      echo x > /etc/plant-b\n      cp
 open(p, "w").write(t.replace(anchor + "\n", add + anchor + "\n"))
 ' "$TMP/plant/templates/_helpers.tpl" "$ANCHOR"
   POUT="$(reader_on "$TMP/plant" plant)"
-  for pl in /var/cache/plant-a /etc/plant-b /opt/plant-c /srv/plant-d; do
-    printf '%s\n' "$POUT" | grep -F "writes $pl," | grep -q '^FAIL '
-    red_result "plant $pl" $?
-  done
-  if printf '%s\n' "$POUT" | grep -qF '/shared/plant-e'; then
-    echo "FAIL red plant /shared/plant-e: not caught"; FAIL=1   # reported as a write: a covered write must stay silent
+  if printf '%s\n' "$POUT" | grep -q '^NOT RENDERED '; then
+    echo "FAIL red plants: copy did not render"; FAIL=1
   else
-    echo "PASS red plant /shared/plant-e: caught"
+    for pl in /var/cache/plant-a /etc/plant-b /opt/plant-c /srv/plant-d; do
+      printf '%s\n' "$POUT" | grep -F "writes $pl," | grep -q '^FAIL '
+      red_result "plant $pl" $?
+    done
+    PN="$(printf '%s\n' "$POUT" | read_n)"
+    if [ "${PN:-0}" -ge 1 ] && ! printf '%s\n' "$POUT" | grep -qF '/shared/plant-e'; then
+      echo "PASS red plant /shared/plant-e: caught"   # rendered, and a covered write stays silent
+    else
+      echo "FAIL red plant /shared/plant-e: not caught"; FAIL=1
+    fi
+    printf '%s\n' "$POUT" | grep -q '^FAIL .*uses a temp folder no mount covers (mktemp)'
+    red_result "plant mktemp" $?
   fi
-  printf '%s\n' "$POUT" | grep -q '^FAIL .*uses a temp folder no mount covers (mktemp)'
-  red_result "plant mktemp" $?
 fi
 
 # empty-render
@@ -360,11 +421,35 @@ cp -R "$CHART" "$TMP/empty"
 for f in "$TMP"/empty/templates/*.yaml "$TMP"/empty/templates/*.tpl; do
   sed -i 's/readOnlyRootFilesystem: true/readOnlyRootFilesystem: false/g' "$f"
 done
-reader_on "$TMP/empty" empty | grep -q 'renders no read-only-root container'
-red_result "empty-render" $?
+empty_render_result() {  # $1 = chart copy, $2 = label: the copy must render, with workloads and no read-only-root container
+  local out n
+  out="$(reader_on "$1" empty)"
+  if printf '%s\n' "$out" | grep -q '^NOT RENDERED '; then
+    echo "FAIL red $2: copy did not render"; return 1
+  fi
+  n="$(printf '%s\n' "$out" | read_n)"
+  if [ "${n:-0}" -ge 1 ] && printf '%s\n' "$out" | grep -q 'renders no read-only-root container'; then
+    echo "PASS red $2: caught"
+  else
+    echo "FAIL red $2: not caught"; return 1
+  fi
+}
+r="$(empty_render_result "$TMP/empty" empty-render)" || FAIL=1
+echo "$r"
+
+# unrendered copy: a template line that will not parse; the empty-render logic must refuse it
+cp -R "$CHART" "$TMP/unrendered"
+printf '%s\n' '{{ if }}' >> "$TMP/unrendered/templates/_helpers.tpl"
+r="$(empty_render_result "$TMP/unrendered" unrendered)"
+if printf '%s\n' "$r" | grep -q 'copy did not render'; then
+  echo "PASS red unrendered copy: refused"
+else
+  echo "FAIL red unrendered copy: not refused"; FAIL=1
+fi
 
 # forms: one Deployment each, built here with no helm
-form_doc() {  # $1 = command, $2 = read-only root (true|false), $3 = mount path, $4 = mount readOnly
+form_doc() {  # $1 = command, $2 = read-only root (true|false), $3 = mount path, $4 = mount readOnly,
+              # $5 (optional) = the pod volume "v" as one flow-style line, e.g. "secret: {secretName: x}"
   cat <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -386,6 +471,9 @@ spec:
               mountPath: $3
               readOnly: $4
 YAML
+  if [ -n "${5:-}" ]; then
+    printf '      volumes:\n        - name: v\n          %s\n' "$5"
+  fi
 }
 FORMS=(
   'redirect|echo x > /outside/redirect'
@@ -401,6 +489,8 @@ FORMS=(
   'cp|cp /shared/a /outside/cp'
   'mv|mv /shared/a /outside/mv'
   'rsync|rsync -a /shared/a /outside/rsync'
+  'amp-redirect|echo x &> /outside/amp-redirect'
+  'amp-append|echo x &>> /outside/amp-append'
 )
 for f in "${FORMS[@]}"; do
   n="${f%%|*}"; cmd="${f#*|}"
@@ -409,15 +499,45 @@ for f in "${FORMS[@]}"; do
 done
 form_doc 'echo x > /ro/f' true /ro true | "$PY" -c "$READER" form-ro 2>&1 | grep -q '^FAIL .* writes /ro/f under read-only mount /ro$'
 red_result "form read-only mount" $?
-if form_doc 'echo x > /outside/x' false /shared false | "$PY" -c "$READER" form-control 2>&1 | grep -q ' writes '; then
-  echo "FAIL red form control: reported a write with no read-only root"; FAIL=1
-else
-  echo "PASS red form control: caught"
-fi
+# a control passes only when the reader says it parsed the workload (READ n >= 1) and no write is reported:
+# a document the reader cannot parse crashes before it prints READ, and so is never a pass
+control_result() {  # $1 = label, $2 = READ case name, stdin = reader output (2>&1) for one workload
+  local out n
+  out="$(cat)"; n="$(printf '%s\n' "$out" | read_n)"
+  if [ "${n:-0}" -lt 1 ]; then
+    echo "FAIL red $1: reader printed no READ line"; FAIL=1
+  elif printf '%s\n' "$out" | grep -q ' writes '; then
+    echo "FAIL red $1: reported a write"; FAIL=1
+  else
+    echo "PASS red $1: caught"
+  fi
+}
+form_doc 'echo x > /outside/x' false /shared false | "$PY" -c "$READER" form-control 2>&1 | control_result "form control"
+form_doc 'echo x 2>&1 >&2' true /shared false | "$PY" -c "$READER" form-stderr-dup 2>&1 | control_result "form stderr-dup control"
+printf 'kind: [unclosed\n' | "$PY" -c "$READER" form-malformed 2>&1 | read_n | grep -q . && r=1 || r=0
+if [ "$r" = 0 ]; then echo "PASS red malformed form document: no READ line"; else echo "FAIL red malformed form document: read as a document"; FAIL=1; fi
+
+# volume types: a secret, configMap, projected or downwardAPI volume is read-only whatever the mount's flag says
+for vf in 'secret|secret: {secretName: x}' 'configMap|configMap: {name: x}' \
+          'projected|projected: {sources: [{configMap: {name: x}}]}' \
+          'downwardAPI|downwardAPI: {items: [{path: n, fieldRef: {fieldPath: metadata.name}}]}'; do
+  vn="${vf%%|*}"
+  form_doc 'echo x > /cfg/f' true /cfg false "${vf#*|}" | "$PY" -c "$READER" "form-vol-$vn" 2>&1 | grep -qF 'writes /cfg/f under read-only mount /cfg'
+  red_result "form volume $vn" $?
+done
+form_doc 'echo x > /cfg/f' true /cfg false 'emptyDir: {}' | "$PY" -c "$READER" form-vol-emptyDir 2>&1 | control_result "form volume emptyDir control"
+
+# normalised paths: a climb out of a writable mount is judged where it lands
+form_doc 'echo x > /shared/../outside/climb' true /shared false | "$PY" -c "$READER" form-climb 2>&1 | grep -qE 'writes /outside/climb .*which no mount covers'
+red_result "form climb" $?
 
 # reasonless allow entry
 validate_allow "/opt/x|" | grep -qF 'FAIL allow list: entry /opt/x carries no reason'
 red_result "reasonless allow entry" $?
+validate_allow "/opt/x|   " | grep -qF 'FAIL allow list: entry /opt/x carries no reason'
+red_result "blank-reason allow entry" $?
+validate_allow "/|image root" | grep -qF 'FAIL allow list: entry / would cover every path'
+red_result "root allow entry" $?
 
 if [ "$FAIL" = 0 ]; then echo "ALL PASS"; else echo "FAILED"; fi
 exit "$FAIL"
