@@ -10,8 +10,14 @@
 #   A. defaults  -> every tier-projector container whose config maps
 #                   asset_element_telemetry carries ELEMENT_STATE_JSON once
 #                   (4 layers at 11.19 / 38.7, heartbeat_s 300); every
-#                   faust-edge carries ELEMENT_BANDS_JSON once; the hub
-#                   projector carries no ELEMENT_STATE_JSON.
+#                   faust-edge carries ALGORITHM_PARAMS_JSON once, whose
+#                   element_bands.bands is the health band (limits, names,
+#                   hysteresis, severity; limits 0.9 / 0.97), and no
+#                   ELEMENT_BANDS_JSON (the algorithm units replaced it);
+#                   the hub projector carries no ELEMENT_STATE_JSON.
+#      A-P1, A-P2 plant faults in the default render, held in memory: the
+#                   bands without severity, and the old ELEMENT_BANDS_JSON
+#                   in place of the parameters. Each must fail case A.
 #   B. a profile layer with no kinds entry, or a field with no class.
 #   C. a window key on a band or transition field.
 #   D. upstream valueWindow other than none, or any upstream valueWindowS.
@@ -46,14 +52,33 @@ render() {  # $1 = out file, rest = extra helm flags
   write_render "$out" helm template t "$CHART" --set tierNode.enabled=true "$@" 2> "$out.err"
 }
 
-# Case A facts, one "key=value" per line.
+# Case A facts, one "key=value" per line. $2, when given, plants a fault in
+# the faust-edge containers of the render as read, in memory only:
+#   shape    element_bands.bands.health loses severity
+#   old-env  the parameters lose element_bands, and ELEMENT_BANDS_JSON comes
+#            back with the bands of the right shape
 inspect() {
-  "$PY" - "$1" <<'PYEOF' | tr -d '\r'
+  "$PY" - "$1" "${2:-}" <<'PYEOF' | tr -d '\r'
 import sys, json, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+plant = sys.argv[2]
 cms = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "ConfigMap"}
 state_ok = band_n = band_ok = mapped = other_state = ttl_ok = 0
 bad = []
+
+def plant_into(envs):
+    for e in envs:
+        if e["name"] != "ALGORITHM_PARAMS_JSON":
+            continue
+        p = json.loads(e["value"])
+        if plant == "shape":
+            p["element_bands"]["bands"]["health"].pop("severity")
+        elif plant == "old-env":
+            bands = p.pop("element_bands")["bands"]
+            envs.append({"name": "ELEMENT_BANDS_JSON", "value": json.dumps(bands)})
+        e["value"] = json.dumps(p)
+        return
+
 for d in docs:
     if d.get("kind") != "Deployment":
         continue
@@ -61,18 +86,25 @@ for d in docs:
     pod = d["spec"]["template"]["spec"]
     for c in pod["containers"]:
         envs = c.get("env", [])
+        if plant and c["name"] == "faust-edge":
+            plant_into(envs)
         st = [e["value"] for e in envs if e["name"] == "ELEMENT_STATE_JSON"]
         bd = [e["value"] for e in envs if e["name"] == "ELEMENT_BANDS_JSON"]
+        pa = [e["value"] for e in envs if e["name"] == "ALGORITHM_PARAMS_JSON"]
         if c["name"] == "faust-edge":
             band_n += 1
-            if len(bd) != 1:
-                bad.append(f"{name}: ELEMENT_BANDS_JSON x{len(bd)}")
+            if bd:
+                bad.append(f"{name}: ELEMENT_BANDS_JSON x{len(bd)}, which the algorithm units replaced")
+            if len(pa) != 1:
+                bad.append(f"{name}: ALGORITHM_PARAMS_JSON x{len(pa)}")
             else:
-                j = json.loads(bd[0])
-                if set(j) == {"health"} and set(j["health"]) == {"limits", "names", "hysteresis", "severity"}:
+                j = ((json.loads(pa[0]) or {}).get("element_bands") or {}).get("bands")
+                if (isinstance(j, dict) and set(j) == {"health"} and isinstance(j["health"], dict)
+                        and set(j["health"]) == {"limits", "names", "hysteresis", "severity"}
+                        and j["health"]["limits"] == [0.9, 0.97]):
                     band_ok += 1
                 else:
-                    bad.append(f"{name}: bands shape")
+                    bad.append(f"{name}: bands shape in ALGORITHM_PARAMS_JSON element_bands.bands")
         if c["name"] == "projector" and "-tier-projector-" in name:
             cfgname = None
             for v in pod.get("volumes", []):
@@ -120,14 +152,28 @@ render "$TMP/default.yaml" || { echo "render failed:"; cat "$TMP/default.yaml.er
 [ -n "${KEEP_A:-}" ] && cp "$TMP/default.yaml" "$KEEP_A"
 got="$(inspect "$TMP/default.yaml")"
 echo "$got" | sed 's/^/  /'
-mapped="$(val "$got" mapping_projectors)"; ok="$(val "$got" state_ok)"
-fe="$(val "$got" faust_edges)"; bok="$(val "$got" bands_ok)"
-if [ "${mapped:-0}" -ge 1 ] && [ "$mapped" = "$ok" ] && [ "$mapped" = "$(val "$got" custom_ttl_ok)" ] && [ "${fe:-0}" -ge 1 ] && [ "$fe" = "$bok" ] \
-   && [ "$(val "$got" other_projectors_with_state)" = 0 ] && [ "$(val "$got" problems)" = none ]; then
-  echo "PASS A defaults: $ok/$mapped tier projectors carry ELEMENT_STATE_JSON once, $bok/$fe faust-edges carry ELEMENT_BANDS_JSON once, hub none; $(val "$got" custom_ttl_ok)/$mapped element mappings are custom with asset_ttl_hours 24"
+a_holds() {  # $1 = inspect's output; true when case A holds
+  local mapped ok fe bok
+  mapped="$(val "$1" mapping_projectors)"; ok="$(val "$1" state_ok)"
+  fe="$(val "$1" faust_edges)"; bok="$(val "$1" bands_ok)"
+  [ "${mapped:-0}" -ge 1 ] && [ "$mapped" = "$ok" ] && [ "$mapped" = "$(val "$1" custom_ttl_ok)" ] && [ "${fe:-0}" -ge 1 ] && [ "$fe" = "$bok" ] \
+    && [ "$(val "$1" other_projectors_with_state)" = 0 ] && [ "$(val "$1" problems)" = none ]
+}
+if a_holds "$got"; then
+  echo "PASS A defaults: $(val "$got" state_ok)/$(val "$got" mapping_projectors) tier projectors carry ELEMENT_STATE_JSON once, $(val "$got" bands_ok)/$(val "$got" faust_edges) faust-edges carry the health band in ALGORITHM_PARAMS_JSON element_bands.bands and no ELEMENT_BANDS_JSON, hub none; $(val "$got" custom_ttl_ok)/$(val "$got" mapping_projectors) element mappings are custom with asset_ttl_hours 24"
 else
   echo "FAIL A defaults"; FAIL=1
 fi
+
+# A-P1, A-P2: a fault planted in the same render must fail case A, naming it.
+for plant in "shape:bands shape" "old-env:ELEMENT_BANDS_JSON x1"; do
+  pg="$(inspect "$TMP/default.yaml" "${plant%%:*}")"
+  case "$(val "$pg" problems)" in
+    *"${plant#*:}"*) a_holds "$pg" && { echo "FAIL A plant ${plant%%:*}: named but case A still holds"; FAIL=1; } \
+                       || echo "PASS A plant ${plant%%:*}: case A fails, naming \"${plant#*:}\"";;
+    *) echo "FAIL A plant ${plant%%:*}: not caught (problems: $(val "$pg" problems))"; FAIL=1;;
+  esac
+done
 
 expect_fail() {  # $1 = label, $2 = values file, $3 = text the stderr must contain
   local key="${1%% *}"
