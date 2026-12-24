@@ -7,20 +7,31 @@
 # x-openddil declarations, read from OPENDDIL_EGRESS_KINDS_DIR. Without the
 # env and mount the fallback is silent and every stamp is NULL.
 #
-# Cases (BASE_REF = the last chart without the wiring; override via env):
-#   A. defaults: the render equals BASE_REF's, chart version normalised.
+# The base is built from the chart under test: a copy whose forwarder
+# Deployment has its four blocks on `.Values.egress.kinds` taken out (the
+# checksum/kinds annotation, the env, the mount and the volume). Exactly four
+# must be found there, or the test fails and says how many it found, so it
+# never compares the chart with itself.
+#
+# Cases:
+#   A. defaults: the render equals the base's.
 #   B. egress.kinds set + forwarder enabled with a route: the forwarder has
 #      the env, a mount at that path, a volume naming <release>-egress-kinds,
 #      the checksum/kinds annotation, and that ConfigMap is in the render.
 #   C. same values as B: the forwarder is the only Deployment whose rendered
-#      spec differs from BASE_REF's.
-# Exit 2 = SKIP (no helm / python+PyYAML / BASE_REF).
+#      spec differs from the base's: the four blocks reach the forwarder
+#      and nothing else. A change outside them is in the base too, so C
+#      does not see it.
+#   D. forwarder enabled with a route, egress.kinds unset: the render equals
+#      the base's, so every block is gated on egress.kinds (the forwarder is
+#      off by default, so A alone cannot see it).
+# Renders are held in memory and never written to disk.
+# Exit 2 = SKIP (no helm / python+PyYAML).
 # ===========================================================================
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="${CHART:-$HERE/../../openddil-demo}"
-BASE_REF="${BASE_REF:-540f75d}"
 command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
 PY=""
 for c in python python3 py; do
@@ -29,12 +40,6 @@ done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-FAIL=0
-
-mkdir -p "$TMP/base"
-( cd "$HERE/../.." && git archive "$BASE_REF" openddil-demo 2>/dev/null ) | tar -x -C "$TMP/base" 2>/dev/null
-[ -f "$TMP/base/openddil-demo/Chart.yaml" ] || { echo "SKIP: no $BASE_REF to compare against"; exit 2; }
-BASE="$TMP/base/openddil-demo"
 
 cat > "$TMP/b.yaml" <<'YEOF'
 releasability:
@@ -54,33 +59,61 @@ egress:
         destination: https://sink.example.invalid/ingest
 YEOF
 
-render() {  # $1 chart $2 out, rest = helm args
-  local chart="$1" out="$2"; shift 2
-  helm template t "$chart" "$@" > "$out" 2> "$out.err" \
-    || { echo "FAIL render: $(tail -n 1 "$out.err")"; FAIL=1; return 1; }
-}
+cat > "$TMP/d.yaml" <<'YEOF'
+releasability:
+  enabled: true
+egress:
+  forwarder:
+    enabled: true
+    config:
+      - name: fault-out
+        source_topic: egress-sink-faults
+        destination: https://sink.example.invalid/ingest
+YEOF
 
-render "$BASE"  "$TMP/a_base.yaml" || exit 1
-render "$CHART" "$TMP/a_new.yaml"  || exit 1
-render "$BASE"  "$TMP/b_base.yaml" -f "$TMP/b.yaml" || exit 1
-render "$CHART" "$TMP/b_new.yaml"  -f "$TMP/b.yaml" || exit 1
-
-# A: default renders equal once the chart version is normalised.
-norm() { sed -E 's/0\.1\.15[0-9]/CHARTVER/g' "$1"; }
-if diff <(norm "$TMP/a_base.yaml") <(norm "$TMP/a_new.yaml") > "$TMP/a.diff"; then
-  echo "PASS A defaults: render identical to $BASE_REF (version normalised)"
-else
-  echo "FAIL A defaults: render differs from $BASE_REF ($(grep -c '^[<>]' "$TMP/a.diff") lines)"; FAIL=1
-fi
-
-# B and C in one python pass.
-"$PY" - "$TMP/b_base.yaml" "$TMP/b_new.yaml" <<'PYEOF'
-import sys, yaml, re
-def load(p):
-    return [d for d in yaml.safe_load_all(open(p, encoding="utf-8")) if d]
-base, new = load(sys.argv[1]), load(sys.argv[2])
+"$PY" - "$CHART" "$TMP" "$TMP/b.yaml" "$TMP/d.yaml" <<'PYEOF'
+import os, re, shutil, subprocess, sys, yaml
+chart, tmp, bvals, dvals = sys.argv[1:5]
 FWD, MOUNT, CMNAME = "t-egress-forwarder", "/etc/openddil/egress-kinds", "t-egress-kinds"
+
+# The base: the forwarder Deployment without its kinds blocks.
+base = os.path.join(tmp, "base")
+shutil.copytree(chart, base)
+egress = os.path.join(base, "templates", "egress.yaml")
+text = open(egress, encoding="utf-8").read()
+start = text.find("  name: {{ .Release.Name }}-egress-forwarder\n")
+stop = text.find("{{- if .Values.egress.stubSink.enabled }}", start)
+if start < 0 or stop < 0:
+    print("FAIL base: the forwarder Deployment was not found in templates/egress.yaml")
+    sys.exit(1)
+block = re.compile(r"^ *\{\{- if [^}]*\.Values\.egress\.kinds[^}]*\}\}\n.*?^ *\{\{- end \}\}\n", re.M | re.S)
+part = text[start:stop]
+found = len(block.findall(part))
+if found != 4:
+    print("FAIL base: %d kinds blocks in the forwarder Deployment, want 4" % found)
+    sys.exit(1)
+open(egress, "w", encoding="utf-8").write(text[:start] + block.sub("", part) + text[stop:])
+
+def render(c, *args):
+    p = subprocess.run(["helm", "template", "t", c] + list(args),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        print("FAIL render: %s" % (p.stderr.strip().splitlines() or ["(no message)"])[-1])
+        sys.exit(1)
+    return p.stdout
+
+def load(t):
+    return [d for d in yaml.safe_load_all(t) if d]
+
 fail = 0
+
+# A: default renders equal.
+if render(base) == render(chart):
+    print("PASS A defaults: render identical to the base")
+else:
+    print("FAIL A defaults: render differs from the base"); fail = 1
+
+b_base, new = load(render(base, "-f", bvals)), load(render(chart, "-f", bvals))
 
 dep = next((d for d in new if d["kind"] == "Deployment" and d["metadata"]["name"] == FWD), None)
 missing = []
@@ -110,14 +143,18 @@ else:
 
 def deps(docs):
     return {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "Deployment"}
-bd, nd = deps(base), deps(new)
+bd, nd = deps(b_base), deps(new)
 changed = sorted(n for n in set(bd) | set(nd) if bd.get(n) != nd.get(n))
 if changed == [FWD]:
-    print("PASS C scope: only %s changed against base (%d Deployments compared)" % (FWD, len(nd)))
+    print("PASS C scope: only %s changed against the base (%d Deployments compared)" % (FWD, len(nd)))
 else:
     print("FAIL C scope: changed Deployments = %s, want [%s]" % (changed, FWD)); fail = 1
+
+# D: forwarder on, kinds unset: renders equal.
+if render(base, "-f", dvals) == render(chart, "-f", dvals):
+    print("PASS D forwarder on, kinds unset: render identical to the base")
+else:
+    print("FAIL D forwarder on, kinds unset: render differs from the base"); fail = 1
 sys.exit(fail)
 PYEOF
-[ $? -eq 0 ] || FAIL=1
-
-exit $FAIL
+exit $?
