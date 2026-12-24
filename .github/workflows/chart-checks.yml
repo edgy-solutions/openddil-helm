@@ -44,6 +44,8 @@ on:
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
       - "values-artifactory.yaml"
+      - "scripts/tests/test_intake_kinds_declared.sh"
+      - "scripts/produces-fixture-values.yaml"
       - ".github/workflows/chart-checks.yml"
   pull_request:
     paths:
@@ -75,6 +77,8 @@ on:
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
       - "values-artifactory.yaml"
+      - "scripts/tests/test_intake_kinds_declared.sh"
+      - "scripts/produces-fixture-values.yaml"
       - ".github/workflows/chart-checks.yml"
   workflow_dispatch:
 
@@ -491,3 +495,9 @@ jobs:
 
       - name: Build workflow tag test
         run: bash scripts/tests/test_build_bundle_tags.sh
+
+      # The egress intake's kinds and credential-path refusals: each case renders the chart with one
+      # values file and wants either the intake Deployment or a refusal naming the fault. It needs
+      # helm only, set up above; a failed render that is not a refusal names helm's exit code.
+      - name: Intake kinds declared render test
+        run: bash scripts/tests/test_intake_kinds_declared.sh

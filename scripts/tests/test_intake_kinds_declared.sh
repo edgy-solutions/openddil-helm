@@ -123,9 +123,14 @@ KINDS="    Finding: {type: object, $BLOCK}
 GOOD='      - {name: in-a, kind: Finding, answers: {kind: Report, topic: reports}, onward_topic: findings}'
 
 accepts() {  # case label, values file
-  local n
-  n=$(helm template t "$CHART" -f "$2" 2>"$TMP/err" </dev/null | grep -c '^  name: t-egress-intake$')
-  if [ "$n" = 1 ]; then
+  local out n hs
+  # The count ends with a marker line "@<helm status>", so a failed render is named by its exit
+  # code instead of reading as a render that held no intake Deployment.
+  out="$(helm template t "$CHART" -f "$2" 2>"$TMP/err" </dev/null | grep -c '^  name: t-egress-intake$'; echo "@${PIPESTATUS[0]}")"
+  n="${out%%$'\n'@*}" hs="${out##*@}"
+  if [ "$hs" != 0 ]; then
+    echo "FAIL $1: helm template exited $hs ($(grep -m1 . "$TMP/err"))"; fail=1
+  elif [ "$n" = 1 ]; then
     echo "PASS $1: renders, with the intake Deployment"
   else
     echo "FAIL $1: want a render with one intake Deployment, got $n ($(grep -m1 . "$TMP/err"))"; fail=1
