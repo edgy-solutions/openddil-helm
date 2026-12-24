@@ -6,8 +6,10 @@
 # - stand-ins-ready.sh passes: the folder is first on PATH, each program resolves to its
 #   refusing stand-in, and KUBECONFIG names one absolute path that does not exist;
 # - the test file, outside its comments, sets PATH only by putting a folder in front of the
-#   PATH it was given, names no stand-in's program by a full path, and runs no program
-#   under env -i or command -p. Each of those reaches the real program past the stand-ins.
+#   PATH it was given, does not take PATH away (unset, env -u, export -n, declare or
+#   typeset +x), names no stand-in's program by a full path, and runs no program under
+#   env -i or command -p. Each of those reaches the real program past the stand-ins: with
+#   PATH unset or out of the environment, a program is looked for on a default path.
 #
 # The test runs with GITHUB_PATH, GITHUB_ENV, GITHUB_OUTPUT, GITHUB_STATE and
 # GITHUB_STEP_SUMMARY unset. A stand-in it reaches writes its line to the log and to
@@ -25,8 +27,15 @@
 #
 # Not stopped: a test that sets out to defeat both records, closing descriptor 198 and
 # rewriting the log to what it held, or that calls a real program through a path held in a
-# variable. Only the test file is read, not the scripts it runs. A process the test leaves
-# running with descriptor 198 open keeps this script waiting until the job's time limit.
+# variable. Only the test file is read, not the scripts it runs, and the reading is of
+# single lines, so it also lets through:
+# - a variable put in front of PATH that holds a real folder;
+# - a program run as ./name after the test changes to a folder that holds a real one;
+# - a full path split across lines;
+# - PATH set by eval or by printf -v;
+# - a stand-in overwritten while the test runs.
+# A process the test leaves running with descriptor 198 open keeps this script waiting
+# until the job's time limit.
 set -u
 d="${1:-}" log="${2:-}" t="${3:-}"
 no() { echo "not run: $*" >&2; exit 2; }
@@ -49,6 +58,9 @@ while IFS= read -r m; do
   [[ "$v" =~ $re ]] \
     || no "$t:$n sets PATH to $v: a test only puts a folder of its own in front of the PATH it was given"
 done < <(printf '%s\n' "$code" | grep -n -o -E '(^|[^A-Za-z0-9_])PATH=("[^"]*"|[^[:space:];)]*)')
+v='([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)*[[:space:]]+PATH([[:space:];)&|]|$)'
+m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_])(unset([[:space:]]+-[A-Za-z]+)*$v|export[[:space:]]+-[A-Za-z]*n[A-Za-z]*$v|(declare|typeset)[[:space:]]+\+[A-Za-z]*x[A-Za-z]*$v|env([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[A-Za-z]*u[[:space:]]*|--unset[=[:space:]])PATH([[:space:];)&|]|$))")" \
+  && no "$t:${m%%:*} takes PATH out, so a program is looked for on a default path: ${m#*:}"
 m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_.\$}/])/([A-Za-z0-9_.-]+/)*($alt)([^-A-Za-z0-9_.]|\$)")" \
   && no "$t:${m%%:*} names a stand-in's program by a full path: ${m#*:}"
 m="$(printf '%s\n' "$code" | grep -n -m 1 -E '(^|[^-A-Za-z0-9_])(env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[A-Za-z]*i[A-Za-z]*|--ignore-environment)|command[[:space:]]+-[A-Za-z]*p)([[:space:]]|$)')" \

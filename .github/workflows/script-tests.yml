@@ -40,7 +40,9 @@ name: Script tests
 # last step fails the job when the log holds a refusal. A step before the tests shows that
 # a stand-in refuses and logs, that the transfer client reaches loopback and nothing else
 # and refuses an option it does not know, and that the readiness check and the runner
-# script each refuse every way they name, each with its reason. A test's own stubs go in
+# script each refuse every way they name, each with its reason. It also checks that the
+# names the readiness check reads are the stand-ins this job installed, so the two lists of
+# names cannot drift apart. A test's own stubs go in
 # front of the stand-ins, as they do locally.
 #
 # Left out, each with its reason:
@@ -305,6 +307,9 @@ jobs:
           plant full '/usr/local/bin/kubectl version'
           plant envi 'env -i kubectl version'
           plant cmdp 'command -p kubectl version'
+          plant unsetpath 'unset PATH; /bin/sh -c "getent --version" > /dev/null'
+          plant envu 'env -u PATH getent --version > /dev/null'
+          plant exportn 'export -n PATH; env getent --version > /dev/null'
           behind 0 "" stub
           behind 3 "" fails
           behind 1 "1 call(s) reached a refusing stand-in" call
@@ -317,6 +322,9 @@ jobs:
           behind 2 "names a stand-in's program by a full path" full
           behind 2 "runs a program under env -i or command -p" envi
           behind 2 "runs a program under env -i or command -p" cmdp
+          behind 2 "takes PATH out" unsetpath
+          behind 2 "takes PATH out" envu
+          behind 2 "takes PATH out" exportn
           rm -r "$pl"
           : > "$log"
 
