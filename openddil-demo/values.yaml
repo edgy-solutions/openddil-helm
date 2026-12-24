@@ -198,12 +198,31 @@ persistence:
   # path it replaces. An escape hatch that silently drops a constraint is a
   # second failure mode hiding inside a workaround for the first.
   #
-  # SCOPE, stated rather than left implicit: only these two data volumes are
-  # bounded. The chart's other emptyDirs are bundle-asset and config copies
-  # whose contents are fixed by the image, so their size is bounded by
-  # construction rather than by policy. They were reviewed and deliberately
-  # left alone -- not missed. If one ever becomes a destination for
-  # component-generated data, it needs a sizeLimit at that moment.
+  # SCOPE, stated rather than left implicit: the emptyDirs that hold a
+  # component's own data are bounded -- these two, the tier node's Postgres
+  # and Restate (tierNode.*.useEmptyDir, bounded by their storageSize) and
+  # the egress stand-in (egress.stubSink.dataSizeLimit). When its emptyDir
+  # is rendered, each of those five sizes must be a number above zero with
+  # a unit, such as 8Gi or 1.5Gi, or the render stops. With the emptyDir
+  # off, a size goes only to its PVC request, and the chart does not check
+  # it there.
+  #
+  # Four other emptyDirs carry a limit written straight from values, and
+  # the helper that checks the five sizes above does not check theirs: the
+  # sensor spool (sensorIngest.spool.sizeLimit), the terrain volume
+  # (frontend.terrain.image.sizeLimit), the sync service's data volume
+  # (electric.persistence.emptyDirSizeLimit) and the releasability policy
+  # volume (releasability.topaz.policyVolumeSize). The chart's remaining
+  # emptyDirs have no limit. They hold bundle-asset and config copies
+  # that init containers make before the component starts. That is a
+  # statement about what the components do, not something the chart
+  # enforces: most of these volumes are mounted writable, so nothing stops
+  # a component writing more into one. Each is listed, with its reason and
+  # the templates that may use it, in scripts/scratch-volumes-without-limit.txt,
+  # and scripts/tests/test_scratch_volumes_bounded.sh fails on an emptyDir
+  # with no limit that is not listed for its template. If a listed one
+  # becomes a destination for a component's own data, it needs a sizeLimit
+  # then and comes off the list.
   redpandaUseEmptyDir: false
   restateUseEmptyDir: false
 
@@ -1629,6 +1648,13 @@ egress:
   stubSink:
     enabled: false
     port: 8099
+    # Bound on the stand-in's scratch data volume. It appends one line per
+    # event received (a body is at most 1 MiB), so the volume grows with
+    # traffic. Past this the stand-in's pod is evicted and starts empty,
+    # where an unbounded volume would fill the node and evict a neighbour
+    # (ADR-0036 UD-7). A chosen figure, not a measured one. The render
+    # fails if this is emptied while the stand-in is on.
+    dataSizeLimit: 1Gi
     kindField: kind
     idField: id
     # Artifacts the stub serves at GET /artifacts as {"items": [...]}, for an

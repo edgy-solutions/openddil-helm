@@ -3780,3 +3780,26 @@ strategy:
     claimName: {{ printf "%s-handle-state" .name }}
 {{- end -}}
 {{- end -}}
+
+{{- /*
+openddil.scratchSizeLimit: the sizeLimit of a scratch data volume, quoted.
+The render stops, naming the value, unless it is a number above zero with a
+unit: a whole number with no leading zero, or a decimal such as 0.5 or 1.5,
+followed by Ki, Mi, Gi, Ti, Pi, Ei, k, M, G, T, P or E. A bare number is a
+size in bytes and a zero size is no room at all, so either way the pod would
+be evicted almost at once; a word renders and is refused only by the cluster
+at apply.
+Call with (dict "value" V "key" "the.value.path" "when" "the.switch is true"
+"what" "the volume it bounds").
+*/ -}}
+{{- define "openddil.scratchSizeLimit" -}}
+{{- $v := required (printf "%s is needed when %s: it bounds %s" .key .when .what) .value -}}
+{{- $s := toString $v -}}
+{{- if not (regexMatch `^(0|[1-9][0-9]*)(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$` $s) -}}
+{{- fail (printf "%s is %q: it bounds %s, so it must be a number with a unit and no leading zero, such as 8Gi, 0.5Gi or 512Mi" .key $s .what) -}}
+{{- end -}}
+{{- if regexMatch `^0(\.0+)?[A-Za-z]+$` $s -}}
+{{- fail (printf "%s is %q: it bounds %s, so it must be more than zero" .key $s .what) -}}
+{{- end -}}
+{{- $s | quote -}}
+{{- end -}}

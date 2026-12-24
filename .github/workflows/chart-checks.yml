@@ -32,6 +32,8 @@ on:
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
       - "scripts/tests/release_retag_fixtures.py"
+      - "scripts/tests/test_scratch_volumes_bounded.sh"
+      - "scripts/scratch-volumes-without-limit.txt"
       - "scripts/release/**"
       - "release/**"
       - ".github/workflows/release-retag.yml"
@@ -63,6 +65,8 @@ on:
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
       - "scripts/tests/release_retag_fixtures.py"
+      - "scripts/tests/test_scratch_volumes_bounded.sh"
+      - "scripts/scratch-volumes-without-limit.txt"
       - "scripts/release/**"
       - "release/**"
       - ".github/workflows/release-retag.yml"
@@ -259,6 +263,10 @@ jobs:
       # piped from the render into sh against a stub kubectl; nothing rendered is saved.
       - name: Restate wipe backfill block test
         run: bash scripts/tests/test_restate_wipe_backfill_block.sh
+
+      # Every scratch volume (emptyDir) has a size limit or is on the list with its reason: the sources, four renders, the list itself. Piped, never saved.
+      - name: Scratch volumes bounded test
+        run: bash scripts/tests/test_scratch_volumes_bounded.sh
 
       # The bundle's source pin: scripts/bundle-sources.sh against the real lock and five bad locks.
       - name: Bundle sources lock test
