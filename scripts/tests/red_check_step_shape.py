@@ -62,13 +62,53 @@ TRAP = "trap 'rm -rf \"$t\"' EXIT"
 NAMED_FILE = r'(?:"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"|[A-Za-z0-9_./-]+)'
 TRAP_LINE = re.compile(r"""^trap '(?:rm -f %s; )*rm -rf "\$t"' EXIT$""" % NAMED_FILE)
 # Any other line that sets or resets the exit trap: `trap` at a command
-# position (line start, or after ; & |) with EXIT or 0 among its signals. A
-# sed argument holding the text "a trap '...' EXIT" is not at a command
-# position and does not count.
-OTHER_TRAP = re.compile(r"(?:^|[;&|])\s*trap(?:\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+))*?\s+(?:EXIT|0)(?![A-Za-z0-9_])")
+# position with EXIT or 0 among its signals. The shell reads a signal name in
+# any case and with an optional SIG prefix. A command position is the line's
+# start, a place after ; & | ( { or a backquote, or a place after a word that
+# starts a command (then, do, else, elif, if, while, until, !, time) or runs the
+# builtin by another route (builtin, command, exec). A sed argument holding the
+# text "a trap '...' EXIT" is not at a command position and does not count.
+# A line that runs eval with trap text counts too, whatever its signals. When
+# unsure, flag: a false alarm is fixed by a listed exception, a miss is not seen.
+CMD_START = (r"(?:^|[;&|({`]|(?<![A-Za-z0-9_.-])(?:then|do|else|elif|if|while|until|time"
+             r"|builtin|command|exec)(?=\s)|(?<![^\s;&|({`])!(?=\s))")
+OTHER_TRAP = re.compile(CMD_START + r"\s*trap(?:\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+))*?\s+"
+                        r"(?:SIG)?(?:EXIT|0)(?![A-Za-z0-9_])", re.IGNORECASE)
+EVAL_TRAP = re.compile(r"(?<![A-Za-z0-9_.-])eval(?![A-Za-z0-9_.-]).*?(?<![A-Za-z0-9_])trap(?![A-Za-z0-9_])"
+                       r"|(?<![A-Za-z0-9_])trap(?![A-Za-z0-9_]).*?(?<![A-Za-z0-9_.-])eval(?![A-Za-z0-9_.-])")
+
 USES_FOLDER = re.compile(r"\$\{?t(?![A-Za-z0-9_])")
 NO_TRAP = "sets no trap that removes the folder before the folder's first use"
 TRAP_AGAIN = "sets or resets the exit trap on a line other than its own trap line"
+# Other forms of the exit trap's reset, each planted on its own copy (F552's
+# list): the shell obeys every one, so each must fail the step.
+OTHER_TRAP_FORMS = [
+    ("the signal name in lower case", "trap - exit"),
+    ("the signal name with the SIG prefix", "trap - SIGEXIT"),
+    ("the signal given as 0", "trap - 0"),
+    ("a trap after then", "if true; then trap - EXIT; fi"),
+    ("a trap after do", "for x in 1; do trap - EXIT; done"),
+    ("a trap after else", "if false; then :; else trap - EXIT; fi"),
+    ("a trap in a brace group", "{ trap - EXIT; }"),
+    ("a trap in a subshell", "( trap - EXIT )"),
+    ("a trap run by eval", 'eval "trap - EXIT"'),
+    ("a trap continued over two lines", "trap - \\\nEXIT"),
+]
+
+
+def other_trap_lines(lines, trap_at):
+    """Indexes of the lines, other than trap_at, that set or reset the exit
+    trap. A line ending in a backslash is read joined to the next."""
+    found, i = [], 0
+    while i < len(lines):
+        j, text = i, lines[i]
+        while text.endswith("\\") and j + 1 < len(lines):
+            j += 1
+            text = text[:-1] + " " + lines[j]
+        if i != trap_at and (OTHER_TRAP.search(text) or EVAL_TRAP.search(text)):
+            found.append(i)
+        i = j + 1
+    return found
 
 
 def steps_of(doc):
@@ -103,7 +143,7 @@ def check(doc, exceptions=None):
                           if i and not TRAP_LINE.match(l) and USES_FOLDER.search(l)), None)
         if trap_at is None or (first_use is not None and first_use < trap_at):
             fails.append("%s: %s" % (name, NO_TRAP))
-        if any(OTHER_TRAP.search(l) for i, l in enumerate(lines) if i != trap_at):
+        if other_trap_lines(lines, trap_at):
             fails.append("%s: %s" % (name, TRAP_AGAIN))
         if fixed_name("\n".join(lines[1:])) or (
                 lines and not FOLDER.match(lines[0]) and fixed_name(lines[0])):
@@ -211,6 +251,10 @@ def main():
         ("a listed step renamed", STEPS[2], lambda s: s.update(name=s["name"] + " (renamed)"),
          "%s: no such step with a run body" % STEPS[2]),
     ]
+    for label, line in OTHER_TRAP_FORMS:
+        plants.append(("the exit trap reset: %s" % label, STEPS[0],
+                       (lambda line: lambda s: s.update(run=s["run"] + line + "\n"))(line),
+                       "%s: %s" % (STEPS[0], TRAP_AGAIN)))
     for name in EXCEPTIONS:
         plants.append(("the exception's fixed names removed", name,
                        lambda s: s.update(run=s["run"].replace("/tmp", "$t")),
