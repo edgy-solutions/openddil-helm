@@ -3,20 +3,42 @@ name: Script tests
 # Shell tests under scripts/tests that no other workflow runs. Each one here was run
 # behind the same stand-ins this job installs, passed, and called none.
 #
-# Every program that could reach a cluster, a broker, a database or another host is a
-# stand-in first on PATH: it refuses, exits 97 and writes one line to the job's refusal
-# log. The transfer client (curl) goes through only to a loopback address. A refusal
-# does not fail the call's test by itself, because a script under test may hide the
-# error and read an empty answer, so the last step fails the job when the log holds a
-# line. A step before the tests shows that a stand-in refuses and logs, and that the
-# transfer client reaches loopback and nothing else. A test's own stubs go in front of
-# the stand-ins, as they do locally.
+# These programs are stand-ins, first on PATH: the cluster, broker and database clients
+# (kubectl, rpk, psql), the container tools (docker, podman), the remote shell and copy
+# tools (ssh, scp, sftp, rsync), the socket tools (socat, nc, ncat, telnet), the download
+# tool (wget), the forge client (gh) and the name-lookup tools (dig, nslookup, host, drill,
+# resolvectl, getent). Each refuses, exits 97, and writes one line to the job's refusal
+# log and to the step's own record. The transfer client (curl) is a stand-in too: it
+# passes a call through only when it knows every option in the call, each letter of a
+# combined short option included, and every URL names a loopback host, and its pinning
+# options go after the caller's, so the caller cannot undo them.
 #
-# Each test step first runs scripts/tests/stand-ins-ready.sh, which stops the step unless
-# the stand-in folder exists, holds every stand-in, each refusing, is first on PATH, and
-# each program resolves to its stand-in, and unless KUBECONFIG names one path that holds
-# nothing, so no call can read the default config. The step before the tests shows that
-# the check passes here and refuses each of those ways, each with its reason.
+# Left real, each with its reason, though each can reach another host:
+# - helm: test_exercise_restart_env.sh renders the chart from the checkout with helm
+#   template, which reads no cluster and no registry.
+# - git: electric_secret_scripts.sh reads an older copy of a script from the checkout's
+#   history. The checkout keeps no credentials, and the job can only read the repository.
+# - python3: the tests and the scripts under them run it, and a stand-in cannot limit
+#   what a script it runs connects to.
+# - bash and the other programs on the runner: bash can open a connection with no other
+#   program, so a stand-in could not stop a test that set out to.
+#
+# Each test step runs its test through scripts/tests/run-behind-stand-ins.sh. It stops
+# the step before the test unless scripts/tests/stand-ins-ready.sh passes (the stand-in
+# folder exists, holds every stand-in, each refusing, is first on PATH, each program
+# resolves to its stand-in, and KUBECONFIG names one path that holds nothing, so no call
+# can read the default config), and unless the test file puts only a folder of its own
+# ahead on PATH, names no stand-in's program by a full path, and runs nothing under env -i
+# or command -p. It fails the step when a stand-in was reached, when the refusal log was
+# emptied, removed, moved or rewritten, when the log and the step's own record of
+# refusals differ, or when the test wrote to the files that change the steps after it.
+# A refusal does not fail the call's test by itself, because a script under test may hide
+# the error and read an empty answer; the runner script fails the step instead, and the
+# last step fails the job when the log holds a refusal. A step before the tests shows that
+# a stand-in refuses and logs, that the transfer client reaches loopback and nothing else
+# and refuses an option it does not know, and that the readiness check and the runner
+# script each refuse every way they name, each with its reason. A test's own stubs go in
+# front of the stand-ins, as they do locally.
 #
 # Left out, each with its reason:
 # - Waiting for scripts/reset-scenario.sh to make no cluster call when it is sourced.
@@ -49,6 +71,7 @@ name: Script tests
 #   been run behind these stand-ins yet.
 # - compose-kubectl-shim.sh: a helper the compose tests source, not a test.
 # - stand-ins-ready.sh: the check each test step runs first, not a test.
+# - run-behind-stand-ins.sh: runs each test here, not a test.
 
 on:
   push:
@@ -77,6 +100,8 @@ jobs:
         with:
           # electric_secret_scripts.sh reads an older copy of a script from history.
           fetch-depth: 0
+          # No credentials are left in the checkout for a later git call to use.
+          persist-credentials: false
 
       - uses: azure/setup-helm@v4
         with:
@@ -94,43 +119,75 @@ jobs:
           log="$RUNNER_TEMP/refused.log"
           mkdir -p "$d"
           : > "$log"
-          # One log line per call: newlines in the arguments become spaces, and the line
-          # is written by printf, since the runner's sh reads backslash escapes in echo.
-          for p in kubectl rpk psql docker podman ssh scp sftp rsync socat nc ncat telnet wget gh; do
-            cat > "$d/$p" <<EOF
-          #!/bin/sh
-          line="\$(printf '%s' "refused: $p \$*" | tr '\n' ' ')"
-          printf '%s\n' "\$line" >> "$log"
-          printf '%s\n' "\$line" >&2
+          # Each stand-in is a bash script with the log's path and its own name written in.
+          # It writes one line per call, newlines in the arguments made spaces, to the log
+          # and to descriptor 198, which the runner script holds open as the step's own
+          # record (writing there does nothing when it is not open).
+          for p in kubectl rpk psql docker podman ssh scp sftp rsync socat nc ncat telnet wget gh dig nslookup host drill resolvectl getent; do
+            { printf '#!/bin/bash\nlog=%q p=%q\n' "$log" "$p"; cat <<'EOF'
+          line="$(printf '%s' "refused: $p $*" | tr '\n' ' ')"
+          printf '%s\n' "$line" >> "$log"
+          { printf '%s\n' "$line" >&198; } 2> /dev/null
+          printf '%s\n' "$line" >&2
           exit 97
           EOF
+            } > "$d/$p"
             chmod +x "$d/$p"
           done
-          # The transfer client passes a call through only when every URL in it names a
-          # loopback host, and pins every connection it makes to 127.0.0.1, so a host it
-          # does not see as a URL still goes nowhere else. -q, first, skips any config file.
+          # The transfer client passes a call through only when it knows every option in
+          # it, each letter of a combined short option included, every option that takes a
+          # value has one, and every URL names a loopback host. Any other option is
+          # refused, those that would undo a pin among them. The pins go after the caller's
+          # options, so a later one of the caller's could not undo them either, and every
+          # connection goes to 127.0.0.1, so a host it does not see as a URL still goes
+          # nowhere else. -q, first, skips any config file.
           real="$(command -v curl)"
-          cat > "$d/curl" <<EOF
-          #!/bin/sh
+          { printf '#!/bin/bash\nlog=%q real=%q\n' "$log" "$real"; cat <<'EOF'
           refuse() {
-            line="\$(printf '%s' "refused: curl (\$1) \$ARGS" | tr '\n' ' ')"
-            printf '%s\n' "\$line" >> "$log"; printf '%s\n' "\$line" >&2; exit 97
+            line="$(printf '%s' "refused: curl ($1) $ARGS" | tr '\n' ' ')"
+            printf '%s\n' "$line" >> "$log"; { printf '%s\n' "$line" >&198; } 2> /dev/null
+            printf '%s\n' "$line" >&2; exit 97
           }
-          ARGS="\$*"
-          for a in "\$@"; do
-            case "\$a" in
-              -K|-K?*|--config|--config=*|--next|-:|--connect-to*|--resolve*|-x|-x?*|--proxy|--proxy=*|--preproxy*|--socks*|--unix-socket*|--abstract-unix-socket*|--dns-servers*|--interface*|--doh-url*)
-                refuse "option \$a" ;;
+          ARGS="$*"
+          flags=" -s -S -f -i -I -L -v -N -g -G --silent --show-error --fail --fail-with-body --include --head --location --verbose --no-buffer --globoff --get --compressed "
+          valued=" -m -o -w -X -D -H -d -u -A -e --max-time --connect-timeout --output --write-out --request --dump-header --header --data --data-raw --data-binary --data-urlencode --user --user-agent --referer --retry --retry-delay --retry-max-time "
+          loopback() {
+            case "$1" in
               *://*)
-                h="\${a#*://}"; h="\${h%%/*}"; h="\${h%%\\?*}"; h="\${h##*@}"
-                case "\$h" in
+                h="${1#*://}"; h="${h%%/*}"; h="${h%%\?*}"; h="${h##*@}"
+                case "$h" in
                   127.0.0.1|127.0.0.1:*|localhost|localhost:*|"[::1]"|"[::1]":*) ;;
-                  *) refuse "host \$h" ;;
+                  *) refuse "host $h" ;;
                 esac ;;
             esac
+          }
+          need=
+          for a in "$@"; do
+            if [ -n "$need" ]; then need=; loopback "$a"; continue; fi
+            case "$a" in
+              --*)
+                case "$valued" in *" $a "*) need="$a"; continue ;; esac
+                case "$flags" in *" $a "*) continue ;; esac
+                refuse "option $a" ;;
+              -?*)
+                rest="${a#-}"
+                while [ -n "$rest" ]; do
+                  c="${rest%"${rest#?}"}"; rest="${rest#?}"
+                  case "$flags" in *" -$c "*) continue ;; esac
+                  case "$valued" in
+                    *" -$c "*)
+                      if [ -n "$rest" ]; then loopback "$rest"; else need="-$c"; fi
+                      break ;;
+                  esac
+                  refuse "option -$c in $a"
+                done ;;
+              *) loopback "$a" ;;
+            esac
           done
-          exec "$real" -q --noproxy '*' --proto =http,https --proto-redir =http,https --connect-to ::127.0.0.1: "\$@"
+          [ -z "$need" ] || refuse "option $need without a value"
+          exec "$real" -q "$@" --noproxy '*' --proto =http,https --proto-redir =http,https --connect-to ::127.0.0.1:
           EOF
+          } > "$d/curl"
           chmod +x "$d/curl"
           echo "$d" >> "$GITHUB_PATH"
           # The cluster client's config names a path that does not exist, so a call that got past
@@ -152,6 +209,19 @@ jobs:
           }
           refused 'refused: kubectl version' kubectl version
           refused 'refused: curl (host 192.0.2.1) -s -m 5 http://192.0.2.1/' curl -s -m 5 http://192.0.2.1/
+          # An option the transfer client does not know is refused, alone or as a letter
+          # inside a combined short option, and so is one that would undo a pin.
+          u=http://127.0.0.1:1/
+          refused "refused: curl (option -K in -sK) -sK cfg $u" curl -sK cfg "$u"
+          refused "refused: curl (option -x in -sx) -sx $u $u" curl -sx "$u" "$u"
+          refused "refused: curl (option -: in -s:) -s: $u" curl -s: "$u"
+          refused "refused: curl (option --resolve) --resolve probe:1:127.0.0.1 $u" curl --resolve probe:1:127.0.0.1 "$u"
+          refused "refused: curl (option --proto) --proto =all $u" curl --proto =all "$u"
+          refused "refused: curl (option --noproxy) --noproxy x $u" curl --noproxy x "$u"
+          refused "refused: curl (option --max-time=5) --max-time=5 $u" curl --max-time=5 "$u"
+          refused "refused: curl (option --) -- $u" curl -- "$u"
+          refused "refused: curl (option -o without a value) $u -o" curl "$u" -o
+          refused "refused: curl (host 192.0.2.1) -sSo /dev/null http://192.0.2.1/" curl -sSo /dev/null http://192.0.2.1/
           dir="$(mktemp -d)"; srv=
           trap 'if [ -n "$srv" ]; then kill "$srv" 2>/dev/null; fi; rm -rf "$dir"' EXIT
           echo served > "$dir/probe"
@@ -161,7 +231,9 @@ jobs:
           for _ in $(seq 1 50); do curl -s -m 2 "http://127.0.0.1:$port/probe" > /dev/null 2>&1 && break; sleep 0.1; done
           got="$(curl -s -m 5 "http://127.0.0.1:$port/probe" || true)"
           pinned="$(curl -s -m 5 "probe.invalid:$port/probe" || true)"
+          combined="$(curl -sSm 5 "http://127.0.0.1:$port/probe" || true)"
           [ "$got" = served ] || fail "the transfer client did not reach a loopback server"
+          [ "$combined" = served ] || fail "a combined short option the transfer client knows was not passed through"
           [ "$pinned" = served ] || fail "a host given without a scheme was not pinned to loopback"
           # The check each test step runs first passes here, and refuses each way the stand-ins
           # can be not ready, with its reason. Each refusal is exit 2 and names why.
@@ -189,57 +261,82 @@ jobs:
           printf 'apiVersion: v1\n' > "$k/config"
           not_ready "which holds a config" env KUBECONFIG="$k/config" bash "$ready" "$d"
           rm -r "$k"
+          # The runner script passes a test that runs clean behind the stand-ins, its own stub
+          # in front of them, gives a failing test's code, and refuses or fails each way it
+          # names, each with its reason. A plant writes to a stand-in file for GITHUB_PATH, so
+          # the steps after this one are not changed.
+          w=scripts/tests/run-behind-stand-ins.sh pl="$(mktemp -d)"
+          plant() { printf '%s\n' "$2" > "$pl/$1.sh"; }
+          behind() { # <exit> <reason> <plant>
+            local want="$1" why="$2" out rc=0
+            out="$(GITHUB_PATH="$pl/later" PLANT_LOG="$log" PLANT_LATER="$pl/later" PLANT_DIR="$pl" \
+              bash "$w" "$d" "$log" "$pl/$3.sh" 2>&1 > /dev/null)" || rc=$?
+            [ -f "$log" ] || : > "$log"
+            [ "$rc" = "$want" ] && printf '%s\n' "$out" | grep -qF -- "$why" \
+              || fail "the runner script did not give $want with: $why, for the $3 plant (exit $rc: $out)"
+          }
+          : > "$pl/later"
+          plant stub 'T="$(mktemp -d)"; mkdir "$T/bin"; printf "#!/bin/sh\nexit 0\n" > "$T/bin/kubectl"
+          chmod +x "$T/bin/kubectl"; PATH="$T/bin:$PATH" kubectl get pods; rm -r "$T"'
+          plant fails 'exit 3'
+          plant call 'kubectl get pods || true'
+          plant empty ': > "$PLANT_LOG"'
+          plant remove 'rm "$PLANT_LOG"'
+          plant move 'mv "$PLANT_LOG" "$PLANT_DIR/moved"'
+          plant closed 'kubectl get pods 198>&- || true'
+          plant later 'echo /usr/bin >> "$PLANT_LATER"'
+          plant ahead 'PATH="/usr/bin:$PATH" kubectl version'
+          plant full '/usr/local/bin/kubectl version'
+          plant envi 'env -i kubectl version'
+          plant cmdp 'command -p kubectl version'
+          behind 0 "" stub
+          behind 3 "" fails
+          behind 1 "1 call(s) reached a refusing stand-in" call
+          behind 1 "the refusal log was emptied, removed, moved or rewritten" empty
+          behind 1 "the refusal log was emptied, removed, moved or rewritten" remove
+          behind 1 "the refusal log was emptied, removed, moved or rewritten" move
+          behind 1 "the refusal log and the step's own record differ" closed
+          behind 1 "the test wrote to GITHUB_PATH or GITHUB_ENV" later
+          behind 2 "sets PATH to \"/usr/bin:\$PATH\"" ahead
+          behind 2 "names a stand-in's program by a full path" full
+          behind 2 "runs a program under env -i or command -p" envi
+          behind 2 "runs a program under env -i or command -p" cmdp
+          rm -r "$pl"
           : > "$log"
 
       - name: electric_secret_scripts
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/electric_secret_scripts.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/electric_secret_scripts.sh
       - name: test-completeness-declaration-state
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test-completeness-declaration-state.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test-completeness-declaration-state.sh
       - name: test-completeness-declared-extra
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test-completeness-declared-extra.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test-completeness-declared-extra.sh
       - name: test-completeness-sparse-producer
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test-completeness-sparse-producer.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test-completeness-sparse-producer.sh
       - name: test-effector-consumer-parse
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test-effector-consumer-parse.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test-effector-consumer-parse.sh
       - name: test-subscription-liveness
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test-subscription-liveness.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test-subscription-liveness.sh
       - name: test_exercise_restart_env
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test_exercise_restart_env.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_exercise_restart_env.sh
       - name: test_require_cluster_allowlist
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test_require_cluster_allowlist.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_require_cluster_allowlist.sh
       - name: test_require_cluster_incluster
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test_require_cluster_incluster.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_require_cluster_incluster.sh
       - name: test_reset_simulator_discovery
-        run: |
-          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
-          bash scripts/tests/test_reset_simulator_discovery.sh
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_reset_simulator_discovery.sh
 
       - name: No test called a stand-in
         if: always()
         run: |
+          # A fixed PATH, so nothing left ahead on PATH runs here. The runner script adds a
+          # line of its own before each test, so only refusal lines are counted.
+          PATH=/usr/bin:/bin
           log="$RUNNER_TEMP/refused.log"
           [ -e "$log" ] || { echo "::error::no refusal log: the stand-in step did not run"; exit 1; }
-          if [ -s "$log" ]; then
-            echo "::error::$(wc -l < "$log") call(s) reached a refusing stand-in:"
-            cat "$log"
+          n="$(grep -c '^refused:' "$log" || true)"
+          if [ "$n" != 0 ]; then
+            echo "::error::$n call(s) reached a refusing stand-in:"
+            grep '^refused:' "$log"
             exit 1
           fi
           echo "no call reached a stand-in"

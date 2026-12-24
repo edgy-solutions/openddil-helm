@@ -9,7 +9,7 @@
 # step, and a local run of those tests runs it before each test.
 # usage: stand-ins-ready.sh <stand-in folder>
 set -u
-NAMES="kubectl rpk psql docker podman ssh scp sftp rsync socat nc ncat telnet wget gh curl"
+NAMES="kubectl rpk psql docker podman ssh scp sftp rsync socat nc ncat telnet wget gh dig nslookup host drill resolvectl getent curl"
 no() { echo "stand-ins not ready: $*" >&2; exit 2; }
 d="${1:-}"
 [ -n "$d" ] || no "no stand-in folder named"
