@@ -2,6 +2,8 @@
 their own. Each step named in STEPS must open with the folder line and then
 the exit trap that removes the folder, and hold no /tmp name of its own. No
 other step may hold a fixed /tmp name either, except those in EXCEPTIONS.
+The runner's temp folder counts as /tmp: RUNNER_TEMP is allowed only in a
+listed step's folder line, so a fixed file written under it fails too.
 
 A fixed name under a shared temp folder lets one step read another step's
 leftovers, or a stale file from an earlier run on the same runner, and pass
@@ -46,7 +48,6 @@ EXCEPTIONS = {
 }
 FOLDER = re.compile(r'^t="\$\(mktemp -d "\$\{RUNNER_TEMP:-/tmp\}/[a-z-]+\.XXXXXX"\)"$')
 TRAP = "trap 'rm -rf \"$t\"' EXIT"
-DEFAULT = "${RUNNER_TEMP:-/tmp}/"
 
 
 def steps_of(doc):
@@ -55,7 +56,10 @@ def steps_of(doc):
 
 
 def fixed_name(run):
-    return "/tmp" in run.replace(DEFAULT, "")
+    """/tmp or the runner's temp folder named anywhere in run. The folder line
+    a listed step opens with is the one place either may stand; check() keeps
+    that line out of what it hands here."""
+    return "/tmp" in run or "RUNNER_TEMP" in run
 
 
 def check(doc):
@@ -73,7 +77,8 @@ def check(doc):
             fails.append("%s: does not open with its own mktemp folder line" % name)
         if len(lines) < 2 or lines[1] != TRAP:
             fails.append("%s: its second line is not the trap that removes the folder" % name)
-        if fixed_name("\n".join(lines[1:])) or (lines and fixed_name(lines[0])):
+        if fixed_name("\n".join(lines[1:])) or (
+                lines and not FOLDER.match(lines[0]) and fixed_name(lines[0])):
             fails.append("%s: holds a fixed /tmp name" % name)
     for step in steps:
         name = step.get("name")
@@ -86,7 +91,14 @@ def check(doc):
                 fails.append("%s: is an exception but holds no fixed /tmp name; remove it "
                              "from EXCEPTIONS" % name)
         elif fixed_name(step["run"]):
-            fails.append("%s: holds a fixed /tmp name" % (name or "(unnamed step)"))
+            lines = step["run"].splitlines()
+            if FOLDER.match(lines[0]) and not fixed_name("\n".join(lines[1:])):
+                # The right shape in a step this test does not list: its trap
+                # goes unchecked until it is listed.
+                fails.append("%s: opens with its own folder but is not in STEPS; list it "
+                             "so its trap is checked" % (name or "(unnamed step)"))
+            else:
+                fails.append("%s: holds a fixed /tmp name" % (name or "(unnamed step)"))
     for name in EXCEPTIONS:
         if name not in by_name:
             fails.append("%s: is an exception but there is no such step; remove it "
@@ -132,6 +144,7 @@ def main():
     unlisted = next((s.get("name") for s in steps_of(doc)
                      if "run" in s and s.get("name") and s.get("name") not in STEPS
                      and s.get("name") not in EXCEPTIONS and not fixed_name(s["run"])), None)
+    folder_line = 't="$(mktemp -d "${RUNNER_TEMP:-/tmp}/planted.XXXXXX")"'
     plants = [
         ("the folder line removed", STEPS[0], drop_line(0),
          "%s: does not open with its own mktemp folder line" % STEPS[0]),
@@ -143,6 +156,15 @@ def main():
         ("a fixed name in an unlisted step", unlisted,
          lambda s: s.update(run=s["run"] + "\necho x > /tmp/planted.log\n"),
          "%s: holds a fixed /tmp name" % unlisted),
+        ("a fixed name under the runner's temp folder in a listed step", STEPS[3],
+         lambda s: s.update(run=s["run"] + 'echo x > "${RUNNER_TEMP:-/tmp}/planted.log"\n'),
+         "%s: holds a fixed /tmp name" % STEPS[3]),
+        ("a fixed name under the runner's temp folder in an unlisted step", unlisted,
+         lambda s: s.update(run=s["run"] + '\necho x > "$RUNNER_TEMP/planted.log"\n'),
+         "%s: holds a fixed /tmp name" % unlisted),
+        ("an unlisted step given its own folder", unlisted,
+         lambda s: s.update(run=folder_line + "\n" + TRAP + "\n" + s["run"]),
+         "%s: opens with its own folder but is not in STEPS" % unlisted),
         ("a listed step renamed", STEPS[2], lambda s: s.update(name=s["name"] + " (renamed)"),
          "%s: no such step with a run body" % STEPS[2]),
     ]
