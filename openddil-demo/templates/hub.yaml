@@ -422,10 +422,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- include "openddil.bundleInit" (dict "pin" true "paths" (list
-            (dict "src" "contracts/gen/python" "dst" "proto")
-            (dict "src" "contracts/baselines"  "dst" "baselines")
-          ) "root" .) | nindent 8 }}
+        {{- $cmPaths := list (dict "src" "contracts/gen/python" "dst" "proto") (dict "src" "contracts/baselines" "dst" "baselines") -}}
+        {{- if ((.Values.cmService.usageMeters | default dict).enabled) -}}
+        {{- $cmPaths = append $cmPaths (dict "src" "contracts/ontology" "dst" "usage-meters") -}}
+        {{- end }}
+        {{- include "openddil.bundleInit" (dict "pin" true "paths" $cmPaths "root" .) | nindent 8 }}
       containers:
         - name: cm-service
           image: {{ include "openddil.image" (dict "name" .Values.cmService.image.name "tag" .Values.cmService.image.tag "digest" .Values.cmService.image.digest "root" .) }}
@@ -454,6 +455,9 @@ spec:
             {{- with (include "openddil.baselinesLayerCmEnv" .) }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "openddil.cmUsageMetersEnv" .) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: CM_KAFKA_BROKERS
               value: {{ $hqBroker | quote }}
             - name: CM_HTTP_PORT
@@ -480,6 +484,9 @@ spec:
               subPath: baselines
               readOnly: true
             {{- with (include "openddil.baselinesLayerMount" .) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with (include "openddil.cmUsageMetersMount" .) }}
             {{- . | nindent 12 }}
             {{- end }}
           resources:

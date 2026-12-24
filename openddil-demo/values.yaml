@@ -992,6 +992,15 @@ cmService:
   # Additional baselines come from the top-level `baselinesLayer` value.
   # A patch that adds the same volume/mount/env names
   # (cm-baselines-overlay, /baselines-overlay) is redundant but harmless.
+  # Usage meters. Off by default: a default install renders exactly as before
+  # and cm-service reads count:rounds and count:moves for every asset. When on,
+  # every cm-service pod gets the bundle's `contracts/ontology` folder as a
+  # read-only mount at /usage-meters and CM_USAGE_METERS_DIR names it;
+  # cm-service then stops at start if that folder holds no readable
+  # usage_meters.yaml, so turn it on only with a bundle that carries the file
+  # and a cm-service image that reads the variable.
+  usageMeters:
+    enabled: false
   # One-shot backfill of failure-episodes from AssetCM state and export files.
   # Enabled for one upgrade at a time; the next upgrade's values turn it off.
   failureEpisodesBackfill:

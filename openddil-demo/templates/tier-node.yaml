@@ -1760,10 +1760,11 @@ spec:
         # decoration — without them the service produces meaningless CM
         # output. Its deployment surface diverged from fusion's even though
         # the two are structural twins at the code layer.
-        {{- include "openddil.bundleInit" (dict "pin" true "paths" (list
-            (dict "src" "contracts/gen/python" "dst" "proto")
-            (dict "src" "contracts/baselines" "dst" "baselines")
-          ) "root" $root) | nindent 8 }}
+        {{- $cmPaths := list (dict "src" "contracts/gen/python" "dst" "proto") (dict "src" "contracts/baselines" "dst" "baselines") -}}
+        {{- if (($root.Values.cmService.usageMeters | default dict).enabled) -}}
+        {{- $cmPaths = append $cmPaths (dict "src" "contracts/ontology" "dst" "usage-meters") -}}
+        {{- end }}
+        {{- include "openddil.bundleInit" (dict "pin" true "paths" $cmPaths "root" $root) | nindent 8 }}
       containers:
         - name: cm-service
           image: {{ include "openddil.image" (dict "name" $root.Values.cmService.image.name "tag" $root.Values.cmService.image.tag "digest" $root.Values.cmService.image.digest "root" $root) }}
@@ -1789,6 +1790,9 @@ spec:
             {{- with (include "openddil.baselinesLayerCmEnv" $root) }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "openddil.cmUsageMetersEnv" $root) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: PYTHONPATH
               value: "/proto:/app/src"
             - name: LOG_LEVEL
@@ -1810,6 +1814,9 @@ spec:
               subPath: baselines
               readOnly: true
             {{- with (include "openddil.baselinesLayerMount" $root) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with (include "openddil.cmUsageMetersMount" $root) }}
             {{- . | nindent 12 }}
             {{- end }}
       volumes:

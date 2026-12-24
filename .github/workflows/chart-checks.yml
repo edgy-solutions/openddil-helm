@@ -24,6 +24,7 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
+      - "scripts/tests/test_cm_usage_meters_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
@@ -59,6 +60,7 @@ on:
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
+      - "scripts/tests/test_cm_usage_meters_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
@@ -256,6 +258,10 @@ jobs:
       # the matching cm Deployment and bootstrap Job, optional --file ConfigMap. The renders are piped, never saved.
       - name: Failure-episodes backfill render test
         run: bash scripts/tests/test_failure_episodes_backfill_render.sh
+      # cmService.usageMeters: the bundle's contracts/ontology folder as a read-only mount for every cm-service pod, off by
+      # default (the default render is unchanged). The renders are piped, never saved.
+      - name: Usage meters mount render test
+        run: bash scripts/tests/test_cm_usage_meters_render.sh
       # releasability.pep.env: the default, an overlay, a null, and the refusals, piped (the render is never saved).
       - name: PEP env render test
         run: bash scripts/tests/test_pep_env_render.sh
