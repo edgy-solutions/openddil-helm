@@ -33,6 +33,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_pep_element_shapes_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -69,6 +70,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_pep_element_shapes_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -516,6 +518,12 @@ jobs:
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
+
+      # The PEP's element-state serving and bounds: the edge PEPs list the element-state table, the regional and hub
+      # PEPs do not, every PEP carries its tier and metrics port, and set values flow through. Piped, never saved.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: PEP element shapes render test
+        run: bash scripts/tests/test_pep_element_shapes_render.sh
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
