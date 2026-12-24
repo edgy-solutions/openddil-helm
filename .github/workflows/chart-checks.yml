@@ -42,6 +42,7 @@ on:
       - "scripts/tests/test_algorithms_render.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
+      - "scripts/tests/test_tier_relay_parent.sh"
       - "scripts/mirror-to-artifactory.ps1"
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
@@ -73,6 +74,7 @@ on:
       - "scripts/tests/test_algorithms_render.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
+      - "scripts/tests/test_tier_relay_parent.sh"
       - "scripts/mirror-to-artifactory.ps1"
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
@@ -325,6 +327,12 @@ jobs:
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
+      # Each tier's relay goes to its parent's broker: the test renders the tier tree with and without
+      # link control and reads every relay's broker address, and each parent that names no tier, or
+      # names its own tier, or forms a loop, must fail the render naming it. Needs helm and PyYAML.
+      - name: Tier relay parent render test
+        run: bash scripts/tests/test_tier_relay_parent.sh
+
       - name: Algorithms render test
         run: bash scripts/tests/test_algorithms_render.sh
 
