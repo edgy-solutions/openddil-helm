@@ -29,6 +29,15 @@
 # form (--root-only), the same way the all-tiers dispatcher invokes it per
 # store.
 #
+# THE DECLARATIONS ARE THE TEST'S OWN. The gate finds its declared-empty
+# file, by default, in a sibling openddil-demo checkout next to this repo.
+# A clone of this repo alone, a worktree or a CI runner has none, and then
+# every sparse table reads as empty and undeclared, and every case fails.
+# Where the sibling exists, the test read whatever that file said that day.
+# So the test writes its own file, holding only the three sparse entries
+# below, names it through OPENDDIL_EXPECTED_EMPTY, and checks that the gate
+# read that file and no other.
+#
 # THE TWO SPARSE TABLES ARE KEPT DELIBERATELY INDEPENDENT. tactical_events
 # (producer derive-stage) and effector_launch (producer effector-launch) are
 # driven by two SEPARATE result files, and cases (f) and (g) each hold one
@@ -106,6 +115,15 @@ export OPENDDIL_MUNITION_TRACK_CONSUMER_RESULT="$RESULTS_DIR/munition-track.resu
 # A deliberately-missing declared-unlabelled file: no asset excuse must
 # participate in a result that is only about the two sparse tables.
 export OPENDDIL_DECLARED_UNLABELLED="$RESULTS_DIR/no-such-declared-unlabelled.yaml"
+# The test's own declared-empty file: the three sparse tables, each naming
+# its own producer, in the shape of ontology/expected-empty.yaml.
+export OPENDDIL_EXPECTED_EMPTY="$RESULTS_DIR/expected-empty.yaml"
+{
+  printf 'version: 1\n\nexpected_empty:\n\n'
+  printf '  tactical_events:\n    sparse: true\n    producer: derive-stage\n    reason: >-\n      Synthetic.\n\n'
+  printf '  effector_launch:\n    sparse: true\n    producer: effector-launch\n    reason: >-\n      Synthetic.\n\n'
+  printf '  munition_track:\n    sparse: true\n    producer: munition-track\n    reason: >-\n      Synthetic.\n'
+} > "$OPENDDIL_EXPECTED_EMPTY"
 
 cleanup() { rm -rf "$STUBDIR" "$RESULTS_DIR"; }
 trap cleanup EXIT
@@ -190,6 +208,10 @@ out_a="$(run_gate)"; rc_a=$?
 expect_line "(a) effector_launch line: SPARSE, producer alive" "$out_a" \
   "effector_launch" "SPARSE, producer effector-launch alive"
 [ "$rc_a" -eq 0 ] && pass "(a) gate exit 0" || fail "(a) expected gate exit 0, got $rc_a"
+# The gate read the test's own declarations, and no file outside this run.
+expect_line "(a) declarations from the test's own file" "$out_a" \
+  "(from $OPENDDIL_EXPECTED_EMPTY, in scope for: root)" \
+  "declared-sparse: tactical_events effector_launch munition_track "
 
 # ---------------------------------------------------------------------------
 # (b) effector NOT_ALIVE, fresh, right ns/group; derive still good ->

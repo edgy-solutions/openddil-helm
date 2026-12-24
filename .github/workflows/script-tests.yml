@@ -1,7 +1,7 @@
 name: Script tests
 
 # Shell tests under scripts/tests that no other workflow runs. Each one here was run
-# against master behind the same stand-ins this job installs, passed, and called none.
+# behind the same stand-ins this job installs, passed, and called none.
 #
 # Every program that could reach a cluster, a broker, a database or another host is a
 # stand-in first on PATH: it refuses, exits 97 and writes one line to the job's refusal
@@ -42,8 +42,6 @@ name: Script tests
 #   test_pep_handle_state_render.sh:58, test_relay_gate.sh:109. None of the four has
 #   been run behind these stand-ins yet.
 # - compose-kubectl-shim.sh: a helper the compose tests source, not a test.
-# - test-completeness-sparse-producer.sh: it fails at master, first at its case (a)
-#   effector_launch line, "SPARSE, producer alive".
 
 on:
   push:
@@ -163,6 +161,8 @@ jobs:
         run: bash scripts/tests/test-completeness-declaration-state.sh
       - name: test-completeness-declared-extra
         run: bash scripts/tests/test-completeness-declared-extra.sh
+      - name: test-completeness-sparse-producer
+        run: bash scripts/tests/test-completeness-sparse-producer.sh
       - name: test-effector-consumer-parse
         run: bash scripts/tests/test-effector-consumer-parse.sh
       - name: test-subscription-liveness
