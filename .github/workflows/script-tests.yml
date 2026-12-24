@@ -31,8 +31,9 @@ name: Script tests
 # folder exists, holds every stand-in, each refusing, is first on PATH, each program
 # resolves to its stand-in, and KUBECONFIG names one absolute path that does not exist, so
 # no call can read a config), and unless the test file puts only a folder of its own
-# ahead on PATH, names no stand-in's program by a full path, and runs nothing under env -i
-# or command -p. It fails the step when a stand-in was reached, when the refusal log was
+# ahead on PATH, does not take PATH away (a program is then looked for on a default path,
+# past the stand-ins), names no stand-in's program by a full path, and runs nothing under
+# env -i or command -p. It fails the step when a stand-in was reached, when the refusal log was
 # emptied, removed, moved or rewritten, when the log and the step's own record of
 # refusals differ, or when the test wrote to the files that change the steps after it.
 # A refusal does not fail the call's test by itself, because a script under test may hide
@@ -310,6 +311,16 @@ jobs:
           plant unsetpath 'unset PATH; /bin/sh -c "getent --version" > /dev/null'
           plant envu 'env -u PATH getent --version > /dev/null'
           plant exportn 'export -n PATH; env getent --version > /dev/null'
+          plant declx 'declare +x PATH; env getent --version > /dev/null'
+          plant typesetx 'typeset +x PATH; env getent --version > /dev/null'
+          plant envunset 'env --unset=PATH getent --version > /dev/null'
+          plant envuattached 'env -uPATH getent --version > /dev/null'
+          plant unsetdd 'unset -- PATH; /bin/sh -c "getent --version" > /dev/null'
+          plant declg 'declare -g +x PATH; env getent --version > /dev/null'
+          plant dquoted 'unset "PATH"; /bin/sh -c "getent --version" > /dev/null'
+          plant squoted "unset 'PATH'; /bin/sh -c 'getent --version' > /dev/null"
+          # Names that only start with PATH are left alone.
+          plant nearname 'PATH_SAVED=x; unset PATH_SAVED; env -u PATH_SAVED -u KUBECONFIG true'
           behind 0 "" stub
           behind 3 "" fails
           behind 1 "1 call(s) reached a refusing stand-in" call
@@ -325,6 +336,10 @@ jobs:
           behind 2 "takes PATH out" unsetpath
           behind 2 "takes PATH out" envu
           behind 2 "takes PATH out" exportn
+          for p in declx typesetx envunset envuattached unsetdd declg dquoted squoted; do
+            behind 2 "takes PATH out" "$p"
+          done
+          behind 0 "" nearname
           rm -r "$pl"
           : > "$log"
 

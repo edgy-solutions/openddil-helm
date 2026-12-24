@@ -6,8 +6,9 @@
 # - stand-ins-ready.sh passes: the folder is first on PATH, each program resolves to its
 #   refusing stand-in, and KUBECONFIG names one absolute path that does not exist;
 # - the test file, outside its comments, sets PATH only by putting a folder in front of the
-#   PATH it was given, does not take PATH away (unset, env -u, export -n, declare or
-#   typeset +x), names no stand-in's program by a full path, and runs no program under
+#   PATH it was given, does not take PATH away (unset, env -u or --unset, export -n,
+#   declare or typeset +x, with other options or names before PATH, after --, or with
+#   PATH in quotes), names no stand-in's program by a full path, and runs no program under
 #   env -i or command -p. Each of those reaches the real program past the stand-ins: with
 #   PATH unset or out of the environment, a program is looked for on a default path.
 #
@@ -33,6 +34,8 @@
 # - a program run as ./name after the test changes to a folder that holds a real one;
 # - a full path split across lines;
 # - PATH set by eval or by printf -v;
+# - PATH taken away with its name written with a backslash or built from parts, or held in
+#   a variable (unset "$name");
 # - a stand-in overwritten while the test runs.
 # A process the test leaves running with descriptor 198 open keeps this script waiting
 # until the job's time limit.
@@ -58,8 +61,12 @@ while IFS= read -r m; do
   [[ "$v" =~ $re ]] \
     || no "$t:$n sets PATH to $v: a test only puts a folder of its own in front of the PATH it was given"
 done < <(printf '%s\n' "$code" | grep -n -o -E '(^|[^A-Za-z0-9_])PATH=("[^"]*"|[^[:space:];)]*)')
-v='([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)*[[:space:]]+PATH([[:space:];)&|]|$)'
-m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_])(unset([[:space:]]+-[A-Za-z]+)*$v|export[[:space:]]+-[A-Za-z]*n[A-Za-z]*$v|(declare|typeset)[[:space:]]+\+[A-Za-z]*x[A-Za-z]*$v|env([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[A-Za-z]*u[[:space:]]*|--unset[=[:space:]])PATH([[:space:];)&|]|$))")" \
+# PATH as a whole word, bare or in quotes; options, --, and other names before it.
+q='["'\'']?'
+p="(PATH|\"PATH\"|'PATH')([[:space:];)&|]|\$)"
+o='([[:space:]]+([-+][A-Za-z]+|--))*'
+v="([[:space:]]+([-+][A-Za-z]+|--|${q}[A-Za-z_][A-Za-z0-9_]*${q}))*[[:space:]]+$p"
+m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_])(unset$v|export$o[[:space:]]+-[A-Za-z]*n[A-Za-z]*$v|(declare|typeset)$o[[:space:]]+\+[A-Za-z]*x[A-Za-z]*$v|env([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[A-Za-z]*u[[:space:]]*|--unset[=[:space:]])$p)")" \
   && no "$t:${m%%:*} takes PATH out, so a program is looked for on a default path: ${m#*:}"
 m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_.\$}/])/([A-Za-z0-9_.-]+/)*($alt)([^-A-Za-z0-9_.]|\$)")" \
   && no "$t:${m%%:*} names a stand-in's program by a full path: ${m#*:}"
