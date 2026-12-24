@@ -7,6 +7,7 @@ Exit 0 when every case passes, 1 otherwise.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -473,29 +474,47 @@ def t17():
     case("T17 idle sweep refusals", p)
 
 
+# What shape deletion adds to openddil.electricEnv: the guard's include, and
+# the env block on the flag, through its end.
+DELETION_INCLUDE = '{{- include "openddil.electricDeletionGuard" . -}}\n'
+DELETION_BLOCK = re.compile(
+    r"\{\{- if [^}]*\.Values\.electric\.allowShapeDeletion[^}]*\}\}\n.*?\{\{- end \}\}\n", re.S)
+
+
+def without_deletion(text):
+    """The helpers text with shape deletion's two parts taken out of
+    openddil.electricEnv, and a list naming each part not found exactly once."""
+    missing = []
+    head, sep, rest = text.partition('{{- define "openddil.electricEnv" -}}\n')
+    body, sep2, tail = rest.partition('{{- end }}\n\n')
+    if not sep or not sep2:
+        return text, ["the openddil.electricEnv definition"]
+    if body.count(DELETION_INCLUDE) != 1:
+        missing.append("the deletion guard's include line")
+    body = body.replace(DELETION_INCLUDE, "", 1)
+    if len(DELETION_BLOCK.findall(body)) != 1:
+        missing.append("the env block on electric.allowShapeDeletion")
+    body = DELETION_BLOCK.sub("", body, count=1)
+    return head + sep + body + sep2 + tail, missing
+
+
 def t12():
-    """Flag off: Electric Deployments are the same as with the c0021a1 helpers."""
+    """Flag off: Electric Deployments are the same as from this chart with
+    shape deletion's parts taken out of the Electric env helper, so the
+    flag adds nothing until it is turned on."""
     p = []
-    repo = os.path.abspath(os.path.join(CHART, ".."))
-    # The PEP templates call a helper that c0021a1 lacks, so they go back too.
-    names = ("_helpers.tpl", "releasability.yaml", "tier-node.yaml")
-    olds = {}
-    for nm in names:
-        o = subprocess.run(["git", "-C", repo, "show", "c0021a1:openddil-demo/templates/" + nm],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if o.returncode != 0:
-            p.append("git show c0021a1 %s failed" % nm)
-        olds[nm] = o.stdout
-    if p:
-        pass
-    else:
+    helpers = os.path.join(CHART, "templates", "_helpers.tpl")
+    with open(helpers, encoding="utf-8") as f:
+        old_helpers, missing = without_deletion(f.read())
+    for m in missing:
+        p.append("not found exactly once in _helpers.tpl: %s" % m)
+    if not p:
         tmp = tempfile.mkdtemp()
         try:
             copy = os.path.join(tmp, "chart")
             shutil.copytree(CHART, copy)
-            for nm in names:
-                with open(os.path.join(copy, "templates", nm), "wb") as f:
-                    f.write(olds[nm])
+            with open(os.path.join(copy, "templates", "_helpers.tpl"), "w", encoding="utf-8") as f:
+                f.write(old_helpers)
             for label, args in (("default", BASE), ("secure", SECURE)):
                 new_docs = must_render(args)
                 rc, old_docs, err = render_chart(copy, args)
@@ -505,7 +524,7 @@ def t12():
                 a = {n: c.get("env") for n, (_, c) in electric_deploys(new_docs).items()}
                 b = {n: c.get("env") for n, (_, c) in electric_deploys(old_docs).items()}
                 if not a or a != b:
-                    p.append("%s: Electric env lists differ from c0021a1 (%d vs %d)" % (label, len(a), len(b)))
+                    p.append("%s: Electric env lists differ from the chart without shape deletion (%d vs %d Deployments)" % (label, len(a), len(b)))
                 da = named(new_docs, "Deployment")
                 db = named(old_docs, "Deployment")
                 for n in a:
@@ -513,7 +532,7 @@ def t12():
                         p.append("%s: Deployment %s differs" % (label, n))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-    case("T12 byte-identity with flag off", p)
+    case("T12 flag off adds nothing to the Electric Deployments", p)
 
 
 if __name__ == "__main__":
