@@ -98,15 +98,24 @@ else
   echo "FAIL list: _helpers.tpl differs from EXPECTED"; FAIL=1
 fi
 
+# Each render runs into the reader inside $( ... ), which ends with a marker line
+# "@<helm status> <reader status>". held() reads helm's status before any of the reader's
+# lines are shown: a failed render prints its FAIL line and none of the reader's, so no
+# PASS line comes before it.
+held() {  # <label> <captured output>: prints the reader's lines; sets RS to its status
+  local st="${2##*@}" hs
+  hs="${st%% *}" RS="${st#* }"
+  [ "$hs" = 0 ] || { echo "FAIL $1: helm template exited $hs"; exit 1; }
+  printf '%s' "${2%@*}"
+}
+
 # A + B (+ C): default values (no edge is tier-managed, so every per-edge
 # projector renders), then tierNode on (only projector-hq carries the list).
 for setargs in "" "--set tierNode.enabled=true"; do
   echo "-- render ${setargs:-default values}"
   # shellcheck disable=SC2086
-  helm template t "$CHART" $setargs 2>/dev/null | "$PY" -c "$READER" "$EXPECTED" "${PROJECTOR_CONFIG:-}"
-  ps=("${PIPESTATUS[@]}")
-  [ "${ps[0]}" = 0 ] || { echo "FAIL render ${setargs:-default values}: helm template exited ${ps[0]}"; exit 1; }
-  [ "${ps[1]}" = 0 ] || FAIL=1
+  out="$(helm template t "$CHART" $setargs 2>/dev/null | "$PY" -c "$READER" "$EXPECTED" "${PROJECTOR_CONFIG:-}"; echo "@${PIPESTATUS[0]} ${PIPESTATUS[1]}")"
+  held "render ${setargs:-default values}" "$out"; [ "$RS" = 0 ] || FAIL=1
 done
 
 echo

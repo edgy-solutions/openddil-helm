@@ -119,7 +119,10 @@ render "$TMP/default.yaml" || { rc=$?; echo "FAIL default render: helm template 
 got="$(inspect "$TMP/default.yaml")"
 echo "$got" | sed 's/^/  /'
 fe="$(val "$got" faust_edges)"
-want_bands="$(helm show values "$CHART" 2>/dev/null | "$PY" -c '
+# The chart's values, held in memory under their own status: a failed show stops the test.
+sv="$(helm show values "$CHART" 2> "$TMP/show.err")" \
+  || { rc=$?; echo "FAIL show values: helm show values exited $rc"; tail -2 "$TMP/show.err"; exit 1; }
+want_bands="$(printf '%s\n' "$sv" | "$PY" -c '
 import json, sys, yaml
 h = yaml.safe_load(sys.stdin)["elementState"]["healthBands"]
 print(json.dumps({"health": {k: h[k] for k in ("limits", "names", "hysteresis", "severity")}}, sort_keys=True))

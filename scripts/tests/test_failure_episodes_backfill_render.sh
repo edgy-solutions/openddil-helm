@@ -205,21 +205,29 @@ TIERARGS=(
 EN=(--set cmService.failureEpisodesBackfill.enabled=true)
 rc=0
 
+# Each render runs into the reader inside $( ... ), which ends with a marker line
+# "@<helm status> <reader status>". held() reads helm's status before any of the reader's
+# lines are shown: a failed render prints its FAIL line and none of the reader's, so no
+# PASS line comes before it.
+held() {  # <label> <captured output>: prints the reader's lines; sets RS to its status
+  local st="${2##*@}" hs
+  hs="${st%% *}" RS="${st#* }"
+  [ "$hs" = 0 ] || { echo "FAIL $1: helm template exited $hs"; exit 1; }
+  printf '%s' "${2%@*}"
+}
+
 echo "== disabled"
-helm template t "$CHART" "${TIERARGS[@]}" 2>/dev/null | "$PY" -c "$READER" disabled; ps=("${PIPESTATUS[@]}")
-[ "${ps[0]}" = 0 ] || { echo "FAIL disabled: helm template exited ${ps[0]}"; exit 1; }
-[ "${ps[1]}" = 0 ] || rc=1
+out="$(helm template t "$CHART" "${TIERARGS[@]}" 2>/dev/null | "$PY" -c "$READER" disabled; echo "@${PIPESTATUS[0]} ${PIPESTATUS[1]}")"
+held disabled "$out"; [ "$RS" = 0 ] || rc=1
 echo "== enabled, no files"
-helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" 2>/dev/null | "$PY" -c "$READER" nofiles; ps=("${PIPESTATUS[@]}")
-[ "${ps[0]}" = 0 ] || { echo "FAIL enabled, no files: helm template exited ${ps[0]}"; exit 1; }
-[ "${ps[1]}" = 0 ] || rc=1
+out="$(helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" 2>/dev/null | "$PY" -c "$READER" nofiles; echo "@${PIPESTATUS[0]} ${PIPESTATUS[1]}")"
+held "enabled, no files" "$out"; [ "$RS" = 0 ] || rc=1
 echo "== enabled, files for hub and edge-01"
-helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" \
+out="$(helm template t "$CHART" "${TIERARGS[@]}" "${EN[@]}" \
     --set-file "cmService.failureEpisodesBackfill.files.hub=$HUBP" \
     --set-file "cmService.failureEpisodesBackfill.files.edge-01=$TIERP" 2>/dev/null \
-  | "$PY" -c "$READER" files "hub=$HUBP" "edge-01=$TIERP"; ps=("${PIPESTATUS[@]}")
-[ "${ps[0]}" = 0 ] || { echo "FAIL enabled, files for hub and edge-01: helm template exited ${ps[0]}"; exit 1; }
-[ "${ps[1]}" = 0 ] || rc=1
+  | "$PY" -c "$READER" files "hub=$HUBP" "edge-01=$TIERP"; echo "@${PIPESTATUS[0]} ${PIPESTATUS[1]}")"
+held "enabled, files for hub and edge-01" "$out"; [ "$RS" = 0 ] || rc=1
 
 if [ "$rc" = 0 ]; then echo; echo "test_failure_episodes_backfill_render.sh: ALL PASS"; exit 0
 else echo; echo "test_failure_episodes_backfill_render.sh: SOME FAILED"; exit 1; fi

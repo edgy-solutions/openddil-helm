@@ -101,17 +101,27 @@ if tiers == 0:
 sys.exit(1 if fail else 0)
 '
 
+# Each render runs into the reader inside $( ... ), which ends with a marker line
+# "@<helm status> <reader status>". held() reads helm's status before any of the reader's
+# lines are shown: a failed render prints its FAIL line and none of the reader's, so no
+# PASS line comes before it.
+held() {  # <label> <captured output>: prints the reader's lines; sets RS to its status
+  local st="${2##*@}" hs
+  hs="${st%% *}" RS="${st#* }"
+  [ "$hs" = 0 ] || { echo "FAIL $1: helm template exited $hs"; exit 1; }
+  printf '%s' "${2%@*}"
+}
+
 # A leaf tier (edge-01), a tier with children (region-east) and a tier under
 # it (sector-7, also with children).
-helm template t "$CHART" \
+out="$(helm template t "$CHART" \
     --set tierNode.enabled=true \
     --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].udpPort=62040' \
     --set 'edges[1].id=region-east' --set 'edges[1].region=hq' --set 'edges[1].hasChildren=true' \
     --set 'edges[2].id=sector-7' --set 'edges[2].parent=region-east' --set 'edges[2].hasChildren=true' \
-    2>/dev/null | "$PY" -c "$READER"
-ps=("${PIPESTATUS[@]}")
-[ "${ps[0]}" = 0 ] || { echo "FAIL tier render: helm template exited ${ps[0]}"; exit 1; }
-if [ "${ps[1]}" = 0 ]; then
+    2>/dev/null | "$PY" -c "$READER"; echo "@${PIPESTATUS[0]} ${PIPESTATUS[1]}")"
+held "tier render" "$out"
+if [ "$RS" = 0 ]; then
   echo; echo "test_failure_episodes_wiring_render.sh: ALL PASS"; exit 0
 else
   echo; echo "test_failure_episodes_wiring_render.sh: SOME FAILED"; exit 1
