@@ -53,10 +53,14 @@ is the demo's most visible mechanism. Before any cut:
   `openddil-demo/templates/infrastructure.yaml`. **Change both**, or a cold-open
   recreates topics with the wrong configuration.
 - The runtime bundle image is built from `bundle/Dockerfile` by
-  `.github/workflows/build-bundle.yml`, triggered by a `repository_dispatch`
-  from `openddil-contracts`. If the projector reports a Postgres "column X does
-  not exist", the bundle's migrations are lagging the code — fix the chain, not
-  just the column.
+  `.github/workflows/build-bundle.yml`, from the source commits that
+  `bundle-sources.lock` names (contracts, stack, tactical-agents, demo). It
+  builds on a push to master, or a pull request, touching `bundle/**`, the lock
+  or the workflow, and on a manual run. A push to a source repo builds nothing:
+  a source moves only when a helm commit changes its line in the lock. If the
+  projector reports a Postgres "column X does not exist", the bundle's
+  migrations are lagging the code. Move the lock to the commit that adds the
+  migration, and then pin the new bundle digest. Don't just fix the column.
 
 ## Current State Comes From a Pre-Flight Run
 
