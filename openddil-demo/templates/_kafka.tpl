@@ -6,12 +6,17 @@ by this chart.
 
 {{- /*
 openddil.brokerKind -- the validated broker.kind ("redpanda" when unset).
-Any value other than redpanda or kafka fails the render.
+Any value other than redpanda or kafka fails the render. So does kafka with
+brokerSecurity.uplinkTls.enabled: the Kafka broker renders no TLS listener,
+so the switch would change nothing on it and the uplinks would stay plain.
 */ -}}
 {{- define "openddil.brokerKind" -}}
 {{- $kind := ((.Values.broker | default dict).kind | default "redpanda") -}}
 {{- if not (has $kind (list "redpanda" "kafka")) -}}
 {{- fail (printf "broker.kind must be \"redpanda\" or \"kafka\", got %q" (toString $kind)) -}}
+{{- end -}}
+{{- if and (eq $kind "kafka") ((.Values.brokerSecurity | default dict).uplinkTls | default dict).enabled -}}
+{{- fail "broker.kind \"kafka\" does not serve uplink TLS: brokerSecurity.uplinkTls.enabled is true, and the Kafka broker would render with no TLS listener. Set brokerSecurity.uplinkTls.enabled to false, or broker.kind to \"redpanda\"." -}}
 {{- end -}}
 {{- $kind -}}
 {{- end }}

@@ -27,6 +27,9 @@
 #      "-p 0") and an entity operator or topic operator that is cleared or
 #      is not a mapping (a string, a list, a number, a boolean), each with its
 #      message; the redpanda render of the same topic spec still succeeds.
+#   H. kafka with brokerSecurity.uplinkTls.enabled fails the render, naming
+#      both settings: the Kafka broker has no TLS listener, so the switch
+#      would otherwise do nothing. Kafka with the switch false still renders.
 # ===========================================================================
 set -u
 
@@ -323,6 +326,20 @@ if helm template t "$CHART" --set releasability.enabled=true --set-json 'egress.
   echo "PASS G redpanda render of a topic spec with no partition count still succeeds"
 else
   echo "FAIL G redpanda render of a topic spec with no partition count fails"; FAIL=1
+fi
+
+# ---- H. kafka refuses uplink TLS -----------------------------------------
+TLSMSG='broker.kind "kafka" does not serve uplink TLS: brokerSecurity.uplinkTls.enabled is true'
+OUT="$(helm template t "$CHART" --set broker.kind=kafka --set brokerSecurity.uplinkTls.enabled=true 2>&1 >/dev/null)"; RC=$?
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -qF -- "$TLSMSG"; then
+  echo "PASS H kafka with uplink TLS on fails with the message"
+else
+  echo "FAIL H kafka with uplink TLS on: rc=$RC $(printf '%s' "$OUT" | grep -v WARN | tail -2 | tr '\n' ' ')"; FAIL=1
+fi
+if helm template t "$CHART" --set broker.kind=kafka --set brokerSecurity.uplinkTls.enabled=false >/dev/null 2>&1; then
+  echo "PASS H kafka with uplink TLS off renders"
+else
+  echo "FAIL H kafka with uplink TLS off does not render"; FAIL=1
 fi
 
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "FAILED"
