@@ -14,6 +14,12 @@ Environment:
   OPENDDIL_SSO_TTL_SECONDS     fallback for both when the two above are unset
   OPENDDIL_LOGIN_THEME         the login theme name
   OPENDDIL_REALM_VERSION       the chart's digest of the realm inputs (echoed only)
+  OPENDDIL_TIER_BROKER         optional: a JSON file holding the tier's identity
+                               brokering (see BROKER INPUT). Unset or empty, the
+                               output is exactly what it is without brokering.
+  OPENDDIL_BROKER_CLIENT_SECRET_<i>   the credential of child client i of that file
+  OPENDDIL_PARENT_CLIENT_SECRET       the credential this tier presents to its
+                                      parent, when the file carries a parent
 
 WHAT A TIER'S REALM HOLDS (ADR-0045 §2's table, the rows this step builds):
   - every user, with their pinned id, so `sub` names one person at every tier;
@@ -39,6 +45,22 @@ admit nobody never reaches Keycloak:
      tier they first signed in, and fork the realm, as a required action does.
      Checked on the merged set before credentials are filtered by home_tiers,
      so a visitor's temporary credential is refused too.
+  5. with a broker input: a bundle realm that already carries
+     identityProviders, identityProviderMappers or authenticationFlows (the
+     chart owns them), a tier client that already carries protocol mappers, a
+     broker credential that is empty or has a character outside
+     [A-Za-z0-9._~-] (its value is never printed), and a child client whose id
+     equals the tier client's or another child's.
+
+BROKER INPUT (OPENDDIL_TIER_BROKER): a JSON object with an optional `children`
+list and an optional `parent` object.
+  - Each child is a confidential client that a lower tier's Keycloak brokers
+    sign-in through. It is added to the realm's clients after this tier's own
+    client, with its `__BROKER_CLIENT_SECRET_<i>__` placeholder filled.
+  - `parent` holds the one identity provider (alias `parent`) that sends a
+    visitor to the ancestor tier, its mappers, the first-broker-login flow that
+    links to an existing user and never creates one, and the protocol mappers
+    that this tier's own client gains so the upstream subject is emitted.
 
 Every refusal is collected before exiting, so one run names every defect.
 
@@ -185,12 +207,62 @@ def main(argv):
         if key in doc:
             refuse("the bundle realm already sets %s; the chart owns the SSO lifetime" % key)
 
+    broker_path = os.environ.get("OPENDDIL_TIER_BROKER", "")
+    broker = None
+    children = []
+    parent = None
+    if broker_path:
+        broker = json.load(open(broker_path, encoding="utf-8"))
+        if not isinstance(broker, dict):
+            refuse("the tier broker input is not a JSON object")
+            halt()
+        children = broker.get("children") or []
+        parent = broker.get("parent") or None
+        if not isinstance(children, list) or (parent is not None and not isinstance(parent, dict)):
+            refuse("the tier broker input needs `children` as a list and `parent` as an object")
+            halt()
+        for key in ("identityProviders", "identityProviderMappers", "authenticationFlows"):
+            if key in doc:
+                refuse("the bundle realm already carries %s; the chart owns them" % key)
+        charset = re.compile(r"[A-Za-z0-9._~-]+")
+        names = []
+        for i in range(len(children)):
+            names.append("OPENDDIL_BROKER_CLIENT_SECRET_%d" % i)
+        if parent:
+            names.append("OPENDDIL_PARENT_CLIENT_SECRET")
+        for name in names:
+            if not charset.fullmatch(os.environ.get(name, "")):
+                refuse("%s is empty or has a character outside [A-Za-z0-9._~-]" % name)
+        tier_client_id = clients[0].get("clientId") if len(clients) == 1 else None
+        taken = {tier_client_id}
+        for i, c in enumerate(children):
+            cid = c.get("clientId") if isinstance(c, dict) else None
+            if not cid:
+                refuse("broker child [%d] has no clientId" % i)
+            elif cid in taken:
+                refuse("broker child client id %r equals the tier client's or another child's" % cid)
+            taken.add(cid)
+        if len(clients) == 1 and clients[0].get("protocolMappers"):
+            refuse("the tier client already carries protocol mappers; the chart owns them")
+
     if refusals:
         halt()
 
     client = json.loads(json.dumps(clients[0]).replace("__PEP_CLIENT_SECRET__", secret))
+    all_clients = [client]
+    if broker_path:
+        for i, c in enumerate(children):
+            all_clients.append(json.loads(json.dumps(c).replace(
+                "__BROKER_CLIENT_SECRET_%d__" % i, os.environ["OPENDDIL_BROKER_CLIENT_SECRET_%d" % i])))
+        if parent:
+            idp = json.loads(json.dumps(parent["identityProvider"]).replace(
+                "__PARENT_CLIENT_SECRET__", os.environ["OPENDDIL_PARENT_CLIENT_SECRET"]))
+            doc["identityProviders"] = [idp]
+            doc["identityProviderMappers"] = parent.get("identityProviderMappers", [])
+            doc["authenticationFlows"] = parent.get("authenticationFlows", [])
+            client["protocolMappers"] = parent.get("tierClientProtocolMappers", [])
     doc["users"] = merged
-    doc["clients"] = [client]
+    doc["clients"] = all_clients
     doc["ssoSessionIdleTimeout"] = int(sso_idle)
     doc["ssoSessionMaxLifespan"] = int(sso_max)
     if theme:
@@ -208,7 +280,11 @@ def main(argv):
     print("tier realm prepared for %s: %d users, all with pinned ids" % (tier, len(merged)))
     print("credentials kept (homed here): %s" % (", ".join(kept) or "none"))
     print("credentials withheld (homed elsewhere or unassigned): %s" % (", ".join(withheld) or "none"))
-    print("realm clients: %s" % client.get("clientId"))
+    print("realm clients: %s" % ", ".join(c.get("clientId") for c in all_clients))
+    if parent:
+        print("parent broker: %s -> %s" % (idp.get("alias"), idp.get("config", {}).get("issuer")))
+    if children:
+        print("broker children: %s" % ", ".join(c.get("clientId") for c in children))
     print("sso lifetimes: idle=%s max=%s" % (sso_idle, sso_max))
     print("realm_version: %s" % (os.environ.get("OPENDDIL_REALM_VERSION") or "unversioned"))
 

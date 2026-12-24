@@ -839,6 +839,8 @@ data:
 {{- if $root.Values.releasability.oidc.enabled }}
 {{- include "openddil.keycloakExternalClients" $root }}
 {{- end }}
+{{- /* One client per child tier that brokers its sign-in through the root. */ -}}
+{{- include "openddil.keycloakBrokerClients" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root) }}
 
 {{- $realmUsers := include "openddil.realmUsersOverlay" $root }}
 {{- if $realmUsers }}
@@ -911,6 +913,13 @@ data:
     esac
 {{- end }}
 {{- end }}
+{{- range $i, $c := (include "openddil.tierBrokerChildren" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root) | fromJsonArray) }}
+    # A child tier's broker credential goes through sed too, so it gets the
+    # same character guard. Never echoed.
+    case "${OPENDDIL_BROKER_CLIENT_SECRET_{{ $i }}}" in
+      ""|*[!A-Za-z0-9._~-]*) echo "FATAL: the broker client secret for tier {{ $c.id }} is empty or has a character outside [A-Za-z0-9._~-]" >&2; exit 1 ;;
+    esac
+{{- end }}
     sed -e "s|__PEP_CLIENT_SECRET__|${OPENDDIL_PEP_CLIENT_SECRET}|g" \
         -e "s|__PEP_REDIRECT_URI__|${OPENDDIL_PEP_REDIRECT_URI}|g" \
 {{- if $root.Values.picture.enabled }}
@@ -922,6 +931,9 @@ data:
 {{- range $i, $c := $root.Values.releasability.keycloak.externalClients }}
         -e "s|__EXT_CLIENT_SECRET_{{ $i }}__|${OPENDDIL_EXT_CLIENT_SECRET_{{ $i }}}|g" \
 {{- end }}
+{{- end }}
+{{- range $i, $c := (include "openddil.tierBrokerChildren" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root) | fromJsonArray) }}
+        -e "s|__BROKER_CLIENT_SECRET_{{ $i }}__|${OPENDDIL_BROKER_CLIENT_SECRET_{{ $i }}}|g" \
 {{- end }}
         /tmp/realm.json > /import/realm-openddil.json
     # THE GUARD CAUGHT THE BUG ABOVE, which is the argument for it existing
@@ -1003,7 +1015,7 @@ spec:
           ) }}
       annotations:
         {{- /* the session mode, TTL, idle and max are baked into the realm import (SSO lifetimes); without them here a change to any never rolls Keycloak or re-imports the realm */}}
-        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) (include "openddil.keycloakTierClients" $root)) (ternary (list (toJson $root.Values.picture.serviceClients)) (list) $root.Values.picture.enabled) (ternary (list (include "openddil.keycloakExternalClients" $root)) (list) (and $root.Values.releasability.oidc.enabled (not (empty $root.Values.releasability.keycloak.externalClients)))) (ternary (list (include "openddil.realmUsersOverlay" $root)) (list) (ne (include "openddil.realmUsersOverlay" $root) "")))) | sha256sum | quote }}
+        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) (include "openddil.keycloakTierClients" $root)) (ternary (list (toJson $root.Values.picture.serviceClients)) (list) $root.Values.picture.enabled) (ternary (list (include "openddil.keycloakExternalClients" $root)) (list) (and $root.Values.releasability.oidc.enabled (not (empty $root.Values.releasability.keycloak.externalClients)))) (ternary (list (include "openddil.realmUsersOverlay" $root)) (list) (ne (include "openddil.realmUsersOverlay" $root) "")) (ternary (list (include "openddil.keycloakBrokerClients" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root))) (list) (ne (include "openddil.tierBrokerChildren" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root)) "[]")))) | sha256sum | quote }}
         checksum/theme: {{ include "openddil.keycloakThemeData" $root | sha256sum | quote }}
         {{- if include "openddil.anyIdentityReplica" $root }}
         # ADR-0045 next increment, item 6: the digest of the realm inputs this
@@ -1067,6 +1079,14 @@ spec:
                   name: {{ $c.existingSecret.name | quote }}
                   key: {{ $c.existingSecret.key | quote }}
             {{- end }}
+            {{- end }}
+            {{- range $i, $c := (include "openddil.tierBrokerChildren" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root) | fromJsonArray) }}
+            # Broker client secret for child tier {{ $c.id }}, read from the named Secret.
+            - name: OPENDDIL_BROKER_CLIENT_SECRET_{{ $i }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $c.name | quote }}
+                  key: {{ $c.key | quote }}
             {{- end }}
           volumeMounts:
             - { name: subst,         mountPath: /subst }

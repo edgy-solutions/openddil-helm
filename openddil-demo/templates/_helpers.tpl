@@ -1082,6 +1082,110 @@ true
 {{- end }}
 
 {{/*
+openddil.tierParentBroker -- the parent identity provider a tier declares
+(identity.parent), validated. Takes (dict "tier" <tierList entry> "root" $).
+Renders nothing when the tier declares no parent. Otherwise it renders the JSON
+object {"ancestor": <id>, "issuer": <public issuer>, "internal": <in-cluster
+issuer>} of the nearest ancestor that runs an issuer: the first tier up the
+parent chain with a replica Keycloak, or the root when the chain reaches it.
+The declared issuer must equal that ancestor's issuer exactly; a tier that is
+no ancestor, or a farther one, would let this tier trust a realm that does not
+hold its client. The render fails, naming the tier, on a parent without a
+replica, an empty or non-https issuer, a missing secret reference, an issuer
+that is no tier's, an issuer that is not the nearest ancestor's, and a parent
+chain that leaves the tier list or does not end.
+*/}}
+{{- define "openddil.tierParentBroker" -}}
+{{- $tier := .tier -}}
+{{- $root := .root -}}
+{{- $declared := (default dict $tier.identity).parent -}}
+{{- if $declared -}}
+{{- $es := default dict $declared.existingSecret -}}
+{{- $issuer := toString (default "" $declared.issuer) -}}
+{{- if ne (include "openddil.tierIdentityReplica" (dict "tier" $tier "root" $root)) "true" -}}{{- fail (printf "tier %s: identity.parent needs identity.replica: true, because the parent identity provider lives in this tier's own Keycloak" $tier.id) -}}{{- end -}}
+{{- if not $issuer -}}{{- fail (printf "tier %s: identity.parent.issuer is empty" $tier.id) -}}{{- end -}}
+{{- if not (hasPrefix "https://" $issuer) -}}{{- fail (printf "tier %s: identity.parent.issuer %q must start with https://" $tier.id $issuer) -}}{{- end -}}
+{{- if not $es.name -}}{{- fail (printf "tier %s: identity.parent.existingSecret.name is empty" $tier.id) -}}{{- end -}}
+{{- if not $es.key -}}{{- fail (printf "tier %s: identity.parent.existingSecret.key is empty" $tier.id) -}}{{- end -}}
+{{- $kc := $root.Values.releasability.keycloak -}}
+{{- $rootId := default "root" $root.Values.tierNode.rootId -}}
+{{- $tiers := include "openddil.tierList" $root | fromYamlArray -}}
+{{- $byId := dict -}}
+{{- range $t := $tiers -}}{{- $_ := set $byId $t.id $t -}}{{- end -}}
+{{- $st := dict "cur" (toString (default "" $tier.parent)) "done" "" "ancestor" "" "issuer" "" "internal" "" -}}
+{{- range $n := until (int (add1 (len $tiers))) -}}
+{{- if not $st.done -}}
+{{- if eq $st.cur $rootId -}}
+{{- $_ := set $st "done" "y" -}}
+{{- $_ := set $st "ancestor" $rootId -}}
+{{- $_ := set $st "issuer" (include "openddil.keycloakIssuer" $root) -}}
+{{- $_ := set $st "internal" (printf "http://%s-keycloak%s:8080%s/realms/%s" $root.Release.Name (include "openddil.svcDomain" $root) ($kc.basePath | trimSuffix "/") $kc.realm) -}}
+{{- else if hasKey $byId $st.cur -}}
+{{- $t := get $byId $st.cur -}}
+{{- if eq (include "openddil.tierIdentityReplica" (dict "tier" $t "root" $root)) "true" -}}
+{{- $_ := set $st "done" "y" -}}
+{{- $_ := set $st "ancestor" $t.id -}}
+{{- $_ := set $st "issuer" (printf "%s%s/realms/%s" ($t.publicOrigin | trimSuffix "/") ($kc.basePath | trimSuffix "/") $kc.realm) -}}
+{{- $_ := set $st "internal" (printf "http://%s-tier-keycloak-%s%s:8080%s/realms/%s" $root.Release.Name $t.id (include "openddil.svcDomain" $root) ($kc.basePath | trimSuffix "/") $kc.realm) -}}
+{{- else -}}
+{{- $_ := set $st "cur" (toString (default "" $t.parent)) -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "tier %s: identity.parent: the ancestor walk reached %q, which is neither a tier in the tier list nor the root (%q)" $tier.id $st.cur $rootId) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $st.done -}}{{- fail (printf "tier %s: identity.parent: the ancestor walk did not reach the root; the parent chain loops" $tier.id) -}}{{- end -}}
+{{- if ne $issuer $st.issuer -}}
+{{- $owners := dict (include "openddil.keycloakIssuer" $root) $rootId -}}
+{{- range $t := $tiers -}}
+{{- if eq (include "openddil.tierIdentityReplica" (dict "tier" $t "root" $root)) "true" -}}
+{{- $_ := set $owners (printf "%s%s/realms/%s" ($t.publicOrigin | trimSuffix "/") ($kc.basePath | trimSuffix "/") $kc.realm) $t.id -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $owners $issuer -}}
+{{- fail (printf "tier %s: identity.parent.issuer %q belongs to tier %s, which is not the nearest ancestor %s; a tier brokers only its nearest issuer" $tier.id $issuer (get $owners $issuer) $st.ancestor) -}}
+{{- end -}}
+{{- fail (printf "tier %s: identity.parent.issuer %q is no tier's issuer in this release (the nearest ancestor %s issues %q)" $tier.id $issuer $st.ancestor $st.issuer) -}}
+{{- end -}}
+{{- toJson (dict "ancestor" $st.ancestor "issuer" $st.issuer "internal" $st.internal) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.tierBrokerChildren -- the tiers that broker through ancestor
+`.ancestor`. Takes (dict "ancestor" <tier id or root id> "root" $). Renders a
+JSON list, in tier list order, of {"id", "publicOrigin", "name", "key"}: the
+child tier, its origin, and the Secret name and key that hold the credential
+shared between the child's identity provider and the ancestor's client for it.
+*/}}
+{{- define "openddil.tierBrokerChildren" -}}
+{{- $root := .root -}}
+{{- $ancestor := .ancestor -}}
+{{- $out := list -}}
+{{- range $t := (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- $p := include "openddil.tierParentBroker" (dict "tier" $t "root" $root) -}}
+{{- if $p -}}
+{{- if eq ($p | fromJson).ancestor $ancestor -}}
+{{- $es := $t.identity.parent.existingSecret -}}
+{{- $out = append $out (dict "id" $t.id "publicOrigin" $t.publicOrigin "name" $es.name "key" $es.key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{/*
+openddil.tierBrokerClientId -- the id of the client an ancestor's realm holds
+for child tier `.id`. Takes (dict "id" <child id> "root" $). One helper names
+it for the ancestor's client, the child's identity provider and the collision
+check.
+*/}}
+{{- define "openddil.tierBrokerClientId" -}}
+{{- printf "%s-broker-%s" .root.Values.releasability.oidc.clientId .id -}}
+{{- end }}
+
+{{/*
 openddil.anyIdentityReplica -- renders "true" when any tier in the tier list
 renders true for openddil.tierIdentityReplica, else nothing. Takes the chart
 root. Gates the realm-version stamps on the ROOT Keycloak and PEP, so a
@@ -2625,6 +2729,9 @@ already carries (the PEP clients, the tier clients, the picture service clients)
 {{- $taken := dict $root.Values.releasability.oidc.clientId true "openddil-pep" true -}}
 {{- range $tier := (include "openddil.tierList" $root | fromYamlArray) -}}
 {{- $_ := set $taken (include "openddil.tierClientId" (dict "id" $tier.id "root" $root)) true -}}
+{{- if (default dict $tier.identity).parent -}}
+{{- $_ := set $taken (include "openddil.tierBrokerClientId" (dict "id" $tier.id "root" $root)) true -}}
+{{- end -}}
 {{- end -}}
 {{- if $root.Values.picture.enabled -}}
 {{- range $p := $root.Values.picture.serviceClients -}}
@@ -2680,6 +2787,51 @@ it, and the client is confidential with exact redirect URIs.
       "fullScopeAllowed": false,
       "defaultClientScopes": ["openid", "profile", "email"]
     },
+{{- end }}
+{{- end }}
+
+{{/*
+openddil.keycloakBrokerClient — the realm client one ancestor holds for one
+child tier that brokers its sign-in through it. Takes (dict "child" <entry of
+openddil.tierBrokerChildren> "i" <its index there> "root" $). A confidential
+authorization-code client whose only redirect URI is the child Keycloak's
+broker endpoint for the `parent` alias, followed by a comma, in the shape of
+openddil.keycloakExternalClients. The secret is the placeholder
+__BROKER_CLIENT_SECRET_<i>__, filled at import from the Secret both sides
+reference, so the value is never rendered.
+*/}}
+{{- define "openddil.keycloakBrokerClient" -}}
+{{- $root := .root -}}
+{{- $c := .child }}
+    {
+      "clientId": {{ include "openddil.tierBrokerClientId" (dict "id" $c.id "root" $root) | quote }},
+      "name": {{ printf "Tier identity broker (%s)" $c.id | quote }},
+      "description": "The client a child tier's Keycloak brokers sign-in through, for tier {{ $c.id }}.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "__BROKER_CLIENT_SECRET_{{ .i }}__",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [ {{ printf "%s%s/realms/%s/broker/parent/endpoint" ($c.publicOrigin | trimSuffix "/") ($root.Values.releasability.keycloak.basePath | trimSuffix "/") $root.Values.releasability.keycloak.realm | quote }} ],
+      "webOrigins": [],
+      "fullScopeAllowed": false,
+      "defaultClientScopes": ["openid", "profile", "email"]
+    },
+{{- end }}
+
+{{/*
+openddil.keycloakBrokerClients — the broker clients of every child of ancestor
+`.ancestor`, concatenated: the fragment spliced into the ancestor's realm
+clients and hashed into its pod annotation. Takes (dict "ancestor" <id> "root" $).
+*/}}
+{{- define "openddil.keycloakBrokerClients" -}}
+{{- $root := .root -}}
+{{- range $i, $c := (include "openddil.tierBrokerChildren" (dict "ancestor" .ancestor "root" $root) | fromJsonArray) }}
+{{- include "openddil.keycloakBrokerClient" (dict "child" $c "i" $i "root" $root) }}
 {{- end }}
 {{- end }}
 

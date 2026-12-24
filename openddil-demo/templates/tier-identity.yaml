@@ -29,6 +29,89 @@
 {{- $tierClient := include "openddil.keycloakTierClient" (dict "tier" $tier "root" $root) }}
 {{- $known := include "openddil.knownTierIds" $root }}
 {{- $overlay := include "openddil.realmUsersOverlay" $root }}
+{{- /* The tier's identity brokering: the clients child tiers broker sign-in
+       through, and this tier's own identity provider to its parent. Empty
+       when the tier has neither, and then nothing below renders. */ -}}
+{{- $parent := include "openddil.tierParentBroker" (dict "tier" $tier "root" $root) }}
+{{- $brokerChildren := include "openddil.tierBrokerChildren" (dict "ancestor" $tier.id "root" $root) | fromJsonArray }}
+{{- $broker := dict }}
+{{- if $brokerChildren }}
+{{- $clients := list }}
+{{- range $i, $c := $brokerChildren }}
+{{- $clients = append $clients (include "openddil.keycloakBrokerClient" (dict "child" $c "i" $i "root" $root) | trim | trimSuffix "," | fromJson) }}
+{{- end }}
+{{- $_ := set $broker "children" $clients }}
+{{- end }}
+{{- if $parent }}
+{{- $p := $parent | fromJson }}
+{{- $kc := $root.Values.releasability.keycloak }}
+{{- $parentBlock := fromYaml (printf `
+identityProvider:
+  alias: parent
+  displayName: %s
+  providerId: oidc
+  enabled: true
+  trustEmail: false
+  storeToken: false
+  linkOnly: false
+  firstBrokerLoginFlowAlias: openddil-parent-link
+  config:
+    clientId: %s
+    clientSecret: __PARENT_CLIENT_SECRET__
+    authorizationUrl: %s
+    tokenUrl: %s
+    userInfoUrl: %s
+    jwksUrl: %s
+    issuer: %s
+    useJwksUrl: "true"
+    validateSignature: "true"
+    pkceEnabled: "true"
+    pkceMethod: S256
+    clientAuthMethod: client_secret_post
+    defaultScope: openid profile email
+    syncMode: IMPORT
+identityProviderMappers:
+  - name: upstream-sub
+    identityProviderAlias: parent
+    identityProviderMapper: oidc-user-attribute-idp-mapper
+    config:
+      syncMode: FORCE
+      claim: sub
+      user.attribute: upstream_sub
+authenticationFlows:
+  - alias: openddil-parent-link
+    description: Links a parent sign-in to the user this tier's realm already holds, and never creates one.
+    providerId: basic-flow
+    topLevel: true
+    builtIn: false
+    authenticationExecutions:
+      - authenticator: idp-detect-existing-broker-user
+        authenticatorFlow: false
+        requirement: REQUIRED
+        priority: 10
+        userSetupAllowed: false
+      - authenticator: idp-auto-link
+        authenticatorFlow: false
+        requirement: REQUIRED
+        priority: 20
+        userSetupAllowed: false
+tierClientProtocolMappers:
+  - name: upstream_sub
+    protocol: openid-connect
+    protocolMapper: oidc-usermodel-attribute-mapper
+    consentRequired: false
+    config:
+      user.attribute: upstream_sub
+      claim.name: upstream_sub
+      jsonType.label: String
+      id.token.claim: "true"
+      access.token.claim: "true"
+      userinfo.token.claim: "true"
+` (printf "Sign in at %s" $p.ancestor | quote) (include "openddil.tierBrokerClientId" (dict "id" $tier.id "root" $root) | quote) (printf "%s/protocol/openid-connect/auth" $p.issuer | quote) (printf "%s/protocol/openid-connect/token" $p.internal | quote) (printf "%s/protocol/openid-connect/userinfo" $p.internal | quote) (printf "%s/protocol/openid-connect/certs" $p.internal | quote) ($p.issuer | quote)) }}
+{{- $_ := set $broker "parent" $parentBlock }}
+{{- end }}
+{{- $brokerJson := "" }}
+{{- if $broker }}{{ $brokerJson = toPrettyJson $broker }}{{ end }}
 {{- $realmVersion := include "openddil.realmVersion" $root }}
 ---
 # Per-tier bootstrap admin password: GENERATED PER TIER AND NEVER COPIED FROM
@@ -63,6 +146,10 @@ data:
   {{- if $overlay }}
   realm-users-overlay.json: |
     {{- $overlay | nindent 4 }}
+  {{- end }}
+  {{- if $brokerJson }}
+  tier-broker.json: |
+    {{- $brokerJson | nindent 4 }}
   {{- end }}
   tier-realm-import.py: |
     {{- $root.Files.Get "files/tier-realm-import.py" | nindent 4 }}
@@ -102,7 +189,7 @@ spec:
             (dict "src" "demo/policy/realm-openddil.json" "dst" "bundle-realm/realm-openddil.json")
           ) }}
       annotations:
-        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) $tierClient $known $overlay ($root.Files.Get "files/tier-realm-import.py" | sha256sum) $realmVersion)) | sha256sum | quote }}
+        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) $tierClient $known $overlay ($root.Files.Get "files/tier-realm-import.py" | sha256sum) $realmVersion) (ternary (list $brokerJson) (list) (ne $brokerJson "")))) | sha256sum | quote }}
         # The inputs digest this pod's realm was imported from; read by
         # scripts/check-realm-drift.sh (ADR-0045 item 6).
         openddil.io/realm-version: {{ $realmVersion | quote }}
@@ -137,6 +224,26 @@ spec:
             # this realm was staged from.
             - name: OPENDDIL_REALM_VERSION
               value: {{ $realmVersion | quote }}
+            {{- if $brokerJson }}
+            # The tier's identity brokering, and the credentials it names. The
+            # values come from the named Secrets and are never rendered.
+            - name: OPENDDIL_TIER_BROKER
+              value: /subst/tier-broker.json
+            {{- range $i, $c := $brokerChildren }}
+            - name: OPENDDIL_BROKER_CLIENT_SECRET_{{ $i }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $c.name | quote }}
+                  key: {{ $c.key | quote }}
+            {{- end }}
+            {{- if $parent }}
+            - name: OPENDDIL_PARENT_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tier.identity.parent.existingSecret.name | quote }}
+                  key: {{ $tier.identity.parent.existingSecret.key | quote }}
+            {{- end }}
+            {{- end }}
           resources:
             {{- toYaml $root.Values.bundle.initResources | nindent 12 }}
           volumeMounts:

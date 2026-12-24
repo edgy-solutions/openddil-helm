@@ -28,6 +28,8 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_tier_parent_broker_render.sh"
+      - "scripts/tests/tier_parent_broker_extract.py"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -59,6 +61,8 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_tier_parent_broker_render.sh"
+      - "scripts/tests/tier_parent_broker_extract.py"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -232,6 +236,12 @@ jobs:
         env:
           REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
         run: bash scripts/tests/test_deployment_layer_users.sh
+
+      # A tier's parent identity broker (identity.parent): the render checks and the import step. The test
+      # compares against the chart of the base commit, which this checkout holds (fetch-depth 0); without
+      # it that comparison prints SKIP and is not counted as a pass.
+      - name: Tier parent broker render test
+        run: bash scripts/tests/test_tier_parent_broker_render.sh
 
       # The projectors' declared consumer groups: openddil.projectorGroupIds as the rendered
       # openddil.io/consumer-groups annotation on projector-hq and each per-edge projector. The render is
