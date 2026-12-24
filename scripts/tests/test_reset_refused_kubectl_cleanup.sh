@@ -20,8 +20,10 @@
 #      must not report the watcher's end.
 # Flip: HELPER=<a copy without the watcher> and B to F fail, each naming the
 # folder left behind; A still passes. With a watcher that does not set TERM
-# aside, F fails; with one that is not disowned, G and H fail; with one
-# outside the child's group, F fails and no group is signalled.
+# aside, F fails; with one that is not disowned, G fails, and H fails only
+# when that watcher is stopped with KILL, as the helper does (bash does not
+# report one stopped with TERM, so H passes then); with one outside the
+# child's group, F fails and no group is signalled.
 # Not covered: a KILL to the whole group, which ends the watcher too (the
 # helper's header says so).
 # ===========================================================================
