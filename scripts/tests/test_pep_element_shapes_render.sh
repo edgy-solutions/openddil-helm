@@ -12,7 +12,8 @@
 #   C. every PEP carries OPENDDIL_PEP_TIER, OPENDDIL_PEP_METRICS_PORT (with a
 #      named containerPort), and the four element-shape values, once each, at
 #      the defaults (false / 8 / 30 / 120).
-#   D. the values flow through when set.
+#   D. the values flow through when set (with Electric's shape DELETE and
+#      secure mode on, which upstream deletion needs).
 # ===========================================================================
 set -u
 
@@ -111,7 +112,11 @@ check "C hub PEP tier id is hub" "$(printf '%s\n' "$hub_line" | grep -c ' tier=h
 check "C tier PEPs carry their own tier id" \
   "$(printf '%s' "$edge_lines$region_lines" | grep -v '^$' | awk '{id=$1; sub(/^t-tier-pep-/,"",id); split($0,a,"tier="); split(a[2],b," "); print (id==b[1]) ? "ok" : "bad:" $1}' | sort -u)" "ok"
 
+# Upstream deletion is refused unless Electric's shape DELETE is on, and that
+# is refused unless secure mode is on, so case D turns both on.
 render "$TMP/set.yaml" \
+  --set electric.secure.enabled=true \
+  --set electric.allowShapeDeletion=true \
   --set releasability.elementShapes.deleteUpstream=true \
   --set releasability.elementShapes.viewerMax=5 \
   --set releasability.elementShapes.graceS=7 \
