@@ -23,7 +23,9 @@ does not know) is not seen.
 --learn adds what the shell script itself defines:
   - every function whose body runs `helm template` becomes a name that runs a render;
   - a line that calls `write_render FILE ...` is a filtered write;
-  - a `| drop_secrets` anywhere before the target in the same line makes the write filtered.
+  - a `| drop_secrets` before the target in the write's own pipeline makes the write filtered: the
+    text after the last `;`, `&&`, `||` or lone `&` before it, so a filtered write earlier on the
+    line does not count for a later one.
 It prints two more fields after RMS: the line numbers that set an EXIT trap (or `-`), and the line
 that sources lib/render-secrets.sh (or `-`). LINES and HEREDOC come last.
 """
@@ -63,6 +65,13 @@ assign = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_][A-Za-z0-
 remove = re.compile(r"(^|[;&|({]\s*|\s)rm\s")
 goneuse = re.compile(r"(^|[;&|({]\s*|\s)gone\s")
 filtered_before = re.compile(r"\|\s*drop_secrets\b")
+separator = re.compile(r";|&&|\|\||(?<![&>|])&(?![>&])")
+
+
+def own_pipeline(text):  # the text after the last command separator: the pipeline a write is in
+    return separator.split(text)[-1]
+
+
 writer = re.compile(r"(^|[;&|({]\s*|\s)write_render\s")
 exit_trap = re.compile(r"(^|[;&|({]\s*|\s)trap\s.*\bEXIT\b")
 sourced = re.compile(r"^\s*(\.|source)\s+.*lib/render-secrets\.sh")
@@ -109,7 +118,7 @@ while i < len(src):
             if tgt == "/dev/null":
                 continue
             writes += 1
-            if not piped and not (learn and filtered_before.search(line[:found.start()])):
+            if not piped and not (learn and filtered_before.search(own_pipeline(line[:found.start()]))):  # own pipe
                 raw.append(str(first))
 if learn:
     print(writes, ",".join(raw) or "-", gones, ",".join(rms) or "-", ",".join(traps) or "-", sourceline, i, 1 if heredoc else 0)

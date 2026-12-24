@@ -216,7 +216,21 @@ jobs:
             cat "$t/sweep-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qE "^    test_entity_assignment\.sh: [0-9]+: raw write at line $line;" "$t/sweep-red.log" \
             || { cat "$t/sweep-red.log"; echo "RED CHECK FAILED: failed, but without the line naming line $line"; exit 1; }
-          echo "red-check green: the raw write at test_entity_assignment.sh line $line is named"
+          # A second plant: a raw write after a filtered one on the same line must be named too, so the
+          # sweep judges each write by its own pipeline, not by an earlier filtered write on the line.
+          rm -rf "$t/sweep-plant2"; cp -r scripts/tests "$t/sweep-plant2"
+          f2="$t/sweep-plant2/test_entity_assignment.sh"
+          sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"; rc=/s// | drop_secrets > "$M\/fallback-only-render.yaml"; helm template t "$CHART" > "$M\/second-render.yaml"; rc=/' \
+            scripts/tests/test_entity_assignment.sh > "$f2"
+          cmp -s scripts/tests/test_entity_assignment.sh "$f2" \
+            && { echo "plant target not found (same line): the red-check would test nothing"; exit 1; }
+          line2=$(grep -n 'second-render\.yaml' "$f2" | head -1 | cut -d: -f1)
+          [ -n "$line2" ] || { echo "planted line not found (same line)"; exit 1; }
+          if SWEEP_DIR="$t/sweep-plant2" bash scripts/tests/test_render_tests_filter_secrets.sh > "$t/sweep-red2.log" 2>&1; then
+            cat "$t/sweep-red2.log"; echo "RED CHECK FAILED: the plant passed (same line)"; exit 1; fi
+          grep -qE "^    test_entity_assignment\.sh: [0-9]+: raw write at line $line2;" "$t/sweep-red2.log" \
+            || { cat "$t/sweep-red2.log"; echo "RED CHECK FAILED: failed, but without the line naming line $line2 (same line)"; exit 1; }
+          echo "red-check green: the raw write at test_entity_assignment.sh line $line is named, and line $line2's raw write after a filtered one"
 
       # Four plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
       # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and

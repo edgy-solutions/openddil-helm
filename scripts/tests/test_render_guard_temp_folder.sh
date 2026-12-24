@@ -770,10 +770,14 @@ z_named Z3 "a.tgz :: sub/s.yaml" "n.tar :: inner.yaml.gz"
 grep -q -F 'keep.yaml' "$WORK/Z3/out" && z_fail="$z_fail Z3(keep.yaml named)"
 z_case Z4 "docs_secret $SK | gzip | head -c 30 > \"\$RUN_TMP/cut.gz\""
 [ "$RC" = 1 ] && grep -q -F -x -- '  cut.gz (unreadable)' "$WORK/Z4/out" && [ "$(left Z4)" = 0 ] || z_fail="$z_fail Z4(exit $RC)"
+z_note=""
+z_skip() { # <cases> <why>: a note on the Z line, or, in CI (CI set), where git, the repository and
+           # helm are set up, a failure: a case that cannot run there is not a pass
+  if [ -n "${CI:-}" ]; then z_fail="$z_fail $1(not run in CI: $2)"; else z_note="$z_note ($1 not run: $2)"; fi
+}
 if [ -z "$z_repo" ] || ! git -C "$z_repo" cat-file -e HEAD:openddil-demo/templates 2>/dev/null; then
-  z_note=" (Z5 to Z7 not run: no repository with the chart's templates at HEAD)"
+  z_skip "Z5 to Z8" "no repository with the chart's templates at HEAD"
 else
-  z_note=""
   z_ntpl=$(git -C "$z_repo" archive --format=tar HEAD openddil-demo/templates | "$PY" -I -c 'import io, re, sys, tarfile
 t = tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()))
 pat = re.compile(r"kind:[ \t]*[\x22\x27]?" + sys.argv[1] + r"(List)?[\x22\x27]?([^A-Za-z0-9_]|$)", re.M)
@@ -807,7 +811,7 @@ gone \"\$RUN_TMP/pkg/openddil-demo-0.0.2.tgz\""
       && grep -q -F -x -- "drop_secrets: declared, not a render: pkg/openddil-demo-0.0.1.tgz: $z_ntpl file(s) in it name the kind and are committed files of this repository" "$WORK/Z8/out" \
       && grep -q -F -x -- "drop_secrets: declared, not a render: pkg/openddil-demo-0.0.2.tgz: $z_ntpl file(s) in it name the kind and are committed files of this repository" "$WORK/Z8/out" \
       && [ "$(left Z8)" = 0 ]; } || z_fail="$z_fail Z8(exit $RC: a packaged chart was not declared)"
-  else z_note=" (Z8 not run: no helm)"; fi
+  else z_skip Z8 "no helm"; fi
 fi
 # Z9 and Z10: which bytes are a committed file. A scratch repository outside the run's folder holds
 # c.yaml at its head; o.yaml only in an older commit, s.yaml only on another branch, st.yaml only
@@ -855,7 +859,7 @@ tar -czf \"\$RUN_TMP/old.tgz\" -C \"\$RUN_TMP/d\" o.yaml s.yaml; rm -r \"\$RUN_T
     && ! grep -q -F 'old.tgz :: o.yaml' "$WORK/Z16/out" \
     && grep -q -F -x -- 'declare_tree: no-such-ref is not a commit of this repository' "$WORK/Z16/seen/bad"; } \
     || z_fail="$z_fail Z16(the declared commit not taken or not printed, or a bad ref taken)"
-else z_note="$z_note (Z9, Z10 and Z16 not run: no git, or the scratch repository could not be made)"; fi
+else z_skip "Z9, Z10 and Z16" "no git, or the scratch repository could not be made"; fi
 # Z11 to Z14: the bookkeeping files are read like any other file, and a record that names the kind
 # is named, never printed. Z11 the declared record, Z12 the removal record, Z13 the drop count;
 # Z14 a declared record that is a folder, and so cannot be read.
