@@ -162,10 +162,12 @@ spec:
             - name: config
               mountPath: /etc/openddil/logistics-sim
             # Both bundle mounts are read-only unless
-            # logisticsSim.bundleMountsReadOnly is false. Nothing here is
-            # known to write them, though this image's source was not read
-            # for it, and a writable /proto on the import path could leave
-            # bytecode folders in the tree the bundle-loader replaces.
+            # logisticsSim.bundleMountsReadOnly is false. The simulator's
+            # source holds no call that writes a file: it reads files under
+            # /ontology and imports a generated module from /proto. Its
+            # image sets no user and leaves bytecode writing on, so a
+            # writable /proto on the import path could leave bytecode
+            # folders in the tree the bundle-loader replaces.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
