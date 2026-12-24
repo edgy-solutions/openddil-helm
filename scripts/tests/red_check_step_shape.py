@@ -27,6 +27,14 @@ lives there, and a folder of the step's own, removed when the step exits,
 cannot carry it. The runner's temp folder counts by its variable or by its
 `runner.temp` expression, here and in the chart checks alike.
 
+Every string value under a step's `with:` and `env:` is read as well, in the
+chart checks and in every other workflow file, with or without a run body. A
+/tmp name there fails, named by file, step and key: an action's input or a
+step's variable hands a path to code this test never sees. The runner's temp
+folder is allowed there, since an upload or download path under it is how a
+file crosses from one step to a later one. Job-level and workflow-level env:
+are not read.
+
 The check also runs on copies of the workflow with one fault planted in
 each, held in memory, and on a copy of the publish workflow. Each copy must
 fail with its own message, so a check that has stopped being able to fail
@@ -141,13 +149,34 @@ def fixed_name(run):
     return "/tmp" in run or runner_temp(run)
 
 
+def value_keys(step):
+    """Each `with.<key>` and `env.<key>` of one step whose value is a string
+    holding a /tmp name."""
+    keys = []
+    for block in ("with", "env"):
+        values = step.get(block)
+        if not isinstance(values, dict):
+            continue
+        for key, value in values.items():
+            if isinstance(value, str) and "/tmp" in value:
+                keys.append("%s.%s" % (block, key))
+    return keys
+
+
+def value_fails(doc, fname):
+    """A failure for each /tmp name in a step's with: or env: values, named by
+    file, step and key."""
+    return ["%s: %s: %s holds a fixed /tmp name" % (fname, step.get("name") or "(unnamed step)", key)
+            for step in steps_of(doc) for key in value_keys(step)]
+
+
 def check_other(doc, fname):
     """Return (failures, notes) for a workflow file other than the chart
     checks. A /tmp name fails, named by file and step. A step that names the
     runner's temp folder is noted, not failed: a file handed from one step to
     a later one lives there, and a folder of the step's own, removed when the
     step exits, cannot carry it."""
-    fails, notes = [], []
+    fails, notes = value_fails(doc, fname), []
     for step in steps_of(doc):
         run = step.get("run")
         if not isinstance(run, str):
@@ -164,7 +193,7 @@ def check(doc, exceptions=None):
     """Return (failures, exceptions) for a parsed workflow."""
     if exceptions is None:
         exceptions = EXCEPTIONS
-    fails, noted = [], []
+    fails, noted = value_fails(doc, FULL), []
     steps = steps_of(doc)
     by_name = {s.get("name"): s for s in steps}
     for name in STEPS:
@@ -306,6 +335,9 @@ def main():
          "%s: opens with its own folder but is not in STEPS" % unlisted),
         ("a listed step renamed", STEPS[2], lambda s: s.update(name=s["name"] + " (renamed)"),
          "%s: no such step with a run body" % STEPS[2]),
+        ("a fixed name in an env: value of a listed step", STEPS[1],
+         lambda s: s.setdefault("env", {}).update(PLANTED="/tmp/planted.log"),
+         "%s: %s: env.PLANTED holds a fixed /tmp name" % (FULL, STEPS[1])),
         ("the runner's temp folder by its expression in an unlisted step", unlisted,
          lambda s: s.update(run=s["run"] + '\necho x > "${{ runner.temp }}/planted.log"\n'),
          "%s: holds a fixed /tmp name" % unlisted),
@@ -348,6 +380,9 @@ def main():
         ("a fixed name in another workflow file", PACKAGE,
          lambda s: s.update(run=s["run"] + "\necho x > /tmp/planted.log\n"), 0,
          "%s: %s: holds a fixed /tmp name" % (PUBLISH, PACKAGE)),
+        ("a fixed name in a with: value in another workflow file", PACKAGE,
+         lambda s: s.setdefault("with", {}).update(path="/tmp/planted"), 0,
+         "%s: %s: with.path holds a fixed /tmp name" % (PUBLISH, PACKAGE)),
         ("the runner's temp folder by its expression in another workflow file", quiet,
          lambda s: s.update(run=s["run"] + '\necho x > "${{ runner.temp }}/planted.log"\n'), 1,
          "%s: %s: names the runner's temp folder" % (PUBLISH, quiet)),
