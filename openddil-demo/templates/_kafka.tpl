@@ -243,6 +243,11 @@ spec:
         - name: uplink-tls
           secret:
             secretName: {{ $upSecret }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+            {{- /* 288 is 0440: owner and group read only */}}
+            defaultMode: 288
     kafkaContainer:
       volumeMounts:
         - name: uplink-tls
