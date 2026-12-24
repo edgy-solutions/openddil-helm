@@ -6,8 +6,10 @@ call) and print canned output; each test steers them through env vars:
   FAKE_HELM_FIXTURE   render fixture helm prints for `template`
   FAKE_HELM_EXIT      non-zero makes helm fail
   FAKE_DOCKER_SPEC    JSON: {"pull_fail": [substr], "init": {image-substr: {exit, log}},
-                             "main": {image-substr: {exit, log}}}
-A main container with no entry stays running.
+                             "main": {image-substr: {exit, log}},
+                             "chmod": {image-substr: {exit, log}}}
+A main container with no entry stays running. A `chmod` run is the one that
+opens an emptyDir's top folder; with no entry it exits 0.
 """
 import json
 import os
@@ -20,6 +22,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "check-image-start.py"
 BASIC = HERE / "fixtures" / "image-start" / "render-basic.yaml"
+VOLUMES = HERE / "fixtures" / "image-start" / "render-volumes.yaml"
 PH = "start-check-placeholder"
 
 FAKE_HELM = r'''
@@ -85,7 +88,12 @@ elif cmd == "image":
     print(argv[-1].split(":")[0].split("@")[0] + "@sha256:fakefakefake")
 elif cmd == "run":
     img = label()
-    if "-d" in argv:
+    if "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "chmod" and not img:
+        s = pick("chmod", argv[-3])
+        if s.get("log"):
+            print(s["log"])
+        rc = s.get("exit", 0)
+    elif "-d" in argv:
         s = pick("main", img)
         json.dump({"exit": s.get("exit"), "log": s.get("log", "")},
                   open(os.path.join(state, argv[argv.index("--name") + 1]), "w"))
@@ -158,6 +166,33 @@ def main_run(env, ref):
     raise AssertionError("no detached run for %s" % ref)
 
 
+def is_chmod(argv):
+    return argv[0] == "run" and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "chmod"
+
+
+def init_runs(env):
+    """The init containers' own runs: not detached, and not a chmod run."""
+    return [c for c in docker_calls(env)
+            if c["argv"][0] == "run" and "-d" not in c["argv"] and not is_chmod(c["argv"])]
+
+
+def chmod_runs(env):
+    return [c["argv"] for c in docker_calls(env) if is_chmod(c["argv"])]
+
+
+def mounted(argv):
+    """{mount path: volume or host path} of one docker run."""
+    out = {}
+    for i, a in enumerate(argv):
+        if a == "-v":
+            src, dest = argv[i + 1].removesuffix(":ro").rsplit(":", 1)
+            out[dest] = src
+        elif a == "--mount":
+            f = dict(kv.split("=", 1) for kv in argv[i + 1].split(",") if "=" in kv)
+            out[f["dst"]] = f["src"]
+    return out
+
+
 def env_of(call):
     a = call["argv"]
     return {x.split("=", 1)[0]: x.split("=", 1)[1] for i, x in enumerate(a) if i and a[i - 1] == "-e"}
@@ -214,7 +249,7 @@ def test_configmap_items_and_subpath_files(env):
     m = main_run(env, FAUST)["mounts"]
     assert m["/etc/app"]["files"] == {"sub/conf.yaml": "key: value\n"}
     assert m["/etc/other.txt"]["file"] == "other-body"
-    init = next(c for c in docker_calls(env) if c["argv"][0] == "run" and "-d" not in c["argv"])
+    init = init_runs(env)[0]
     assert init["argv"][init["argv"].index("--user") + 1] == "1000"   # pod-level user
 
 
@@ -340,6 +375,116 @@ def test_cleanup_removes_containers_and_volumes(env):
     ran = [a[a.index("--name") + 1] for a in calls if a[0] == "run"]
     gone = [a[-1] for a in calls if a[:2] == ["rm", "-f"]]
     assert set(ran) <= set(gone)
+
+
+# --------------------------------------------------------------------------
+# An emptyDir's top folder: mode 0777, as the kubelet makes it
+# --------------------------------------------------------------------------
+
+PROJECTOR = "ghcr.io/edgy-solutions/openddil/projector:latest"
+FRONTEND = "ghcr.io/edgy-solutions/openddil/frontend:latest"
+
+
+def _volumes(env, **kw):
+    return run(env, FAKE_HELM_FIXTURE=str(VOLUMES), **kw)
+
+
+def test_an_emptydir_is_opened_as_root_from_its_first_image_before_that_container_runs(env):
+    p = _volumes(env)
+    assert p.returncode == 0, p.stdout + p.stderr
+    calls = [c["argv"] for c in docker_calls(env)]
+    loader = next(a for a in calls if a[0] == "run" and ("startcheck.image=%s" % BUNDLE) in a)
+    vol = mounted(loader)["/shared"]
+    opened = [a for a in chmod_runs(env) if mounted(a) == {"/v": vol}]
+    assert len(opened) == 1
+    a = opened[0]
+    assert a[-3:] == [BUNDLE, "0777", "/v"]
+    assert a[a.index("--user") + 1] == "0:0"
+    assert a[a.index("--network") + 1] == "none"
+    assert "--rm" in a and "-d" not in a
+    assert calls.index(["volume", "create", vol]) < calls.index(a) < calls.index(loader)
+    # the loader itself still runs as the render's user
+    assert loader[loader.index("--user") + 1] == "65534:65534"
+
+
+def test_an_emptydir_is_opened_once_however_many_containers_mount_it(env):
+    _volumes(env)
+    app, side = main_run(env, FAUST)["argv"], main_run(env, PROJECTOR)["argv"]
+    vol = mounted(side)["/shared"]
+    assert mounted(app)["/proto"] == vol
+    assert [a for a in chmod_runs(env) if mounted(a) == {"/v": vol}] == \
+        [a for a in chmod_runs(env) if a[-3] == BUNDLE]
+    assert len([a for a in chmod_runs(env) if a[-3] == BUNDLE]) == 1
+
+
+def test_an_emptydir_first_mounted_by_a_main_container_is_opened_from_that_image(env):
+    _volumes(env)
+    ui = main_run(env, FRONTEND)["argv"]
+    calls = [c["argv"] for c in docker_calls(env)]
+    opened = [a for a in chmod_runs(env) if mounted(a) == {"/v": mounted(ui)["/tmp"]}]
+    assert len(opened) == 1 and opened[0][-3] == FRONTEND
+    assert calls.index(opened[0]) < calls.index(ui)
+
+
+def test_a_pvc_volume_stays_as_docker_made_it(env):
+    _volumes(env)
+    data = mounted(main_run(env, FAUST)["argv"])["/data"]
+    assert ["volume", "create", data] in [c["argv"] for c in docker_calls(env)]
+    assert not [a for a in chmod_runs(env) if data in " ".join(a)]
+    assert len(chmod_runs(env)) == 2   # the two emptyDirs, nothing else
+
+
+def test_an_override_image_opens_the_emptydir(env):
+    ref = "ghcr.io/edgy-solutions/openddil/runtime-bundle@sha256:" + "ab" * 32
+    p = run(env, "--override", "runtime-bundle=" + ref, FAKE_HELM_FIXTURE=str(VOLUMES))
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert [a[-3] for a in chmod_runs(env)] == [ref, FRONTEND]
+
+
+def test_an_image_with_no_chmod_keeps_the_folder_and_says_so(env):
+    p = _volumes(env, spec={"chmod": {"runtime-bundle": {"exit": 127, "log": "exec: chmod: not found"}}})
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert verdicts(p.stdout)["Deployment/store/loader"][3] == "PASS exit0"
+    said = [l for l in p.stderr.splitlines() if "has no chmod" in l]
+    assert said == ["image-start: emptyDir shared of Deployment/store keeps docker's root-owned 0755 "
+                    "top folder: %s has no chmod" % BUNDLE]
+    assert len([c for c in init_runs(env) if ("startcheck.image=%s" % BUNDLE) in c["argv"]]) == 1
+
+
+def test_a_chmod_that_fails_another_way_is_a_config_fail_and_the_container_is_not_run(env):
+    p = _volumes(env, spec={"chmod": {"runtime-bundle": {"exit": 1, "log": "chmod: /v: Operation not permitted"}}})
+    assert p.returncode == 1
+    v = verdicts(p.stdout)
+    assert v["Deployment/store/loader"][3] == "FAIL config"
+    assert v["Deployment/store/app"][3] == "FAIL init-failed"
+    assert v["Deployment/store/side"][3] == "FAIL init-failed"
+    assert v["Deployment/solo/ui"][3].startswith("PASS")
+    assert "cannot make emptyDir shared writable by any user: exit=1" in p.stdout
+    assert "Operation not permitted" in p.stdout
+    assert not init_runs(env)
+    assert "has no chmod" not in p.stderr
+
+
+def test_a_failed_chmod_for_a_main_container_fails_that_unit_only(env):
+    p = _volumes(env, spec={"chmod": {"frontend": {"exit": 125, "log": "docker: Error response from daemon"}}})
+    assert p.returncode == 1
+    v = verdicts(p.stdout)
+    assert v["Deployment/solo/ui"][3] == "FAIL config"
+    assert v["Deployment/store/loader"][3] == "PASS exit0"
+    assert not any(a[0] == "run" and ("startcheck.image=%s" % FRONTEND) in a
+                   for a in (c["argv"] for c in docker_calls(env)))
+
+
+def test_the_chmod_containers_and_volumes_are_cleaned_up(env):
+    _volumes(env)
+    calls = [c["argv"] for c in docker_calls(env)]
+    gone = [a[-1] for a in calls if a[:2] == ["rm", "-f"]]
+    names = [a[a.index("--name") + 1] for a in chmod_runs(env)]
+    assert len(names) == 2 and len(set(names)) == 2 and set(names) <= set(gone)
+    ran = [a[a.index("--name") + 1] for a in calls if a[0] == "run"]
+    assert len(ran) == len(set(ran))
+    created = [a[2] for a in calls if a[:2] == ["volume", "create"]]
+    assert len(created) == 3 and set(created) == {a[-1] for a in calls if a[:3] == ["volume", "rm", "-f"]}
 
 
 # --------------------------------------------------------------------------

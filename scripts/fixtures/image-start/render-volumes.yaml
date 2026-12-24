@@ -1,0 +1,46 @@
+# Pods for the volume tests: an emptyDir a non-root init container writes, a
+# PVC, and an emptyDir whose first container is a main one.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: store}
+spec:
+  template:
+    spec:
+      volumes:
+        - name: shared
+          emptyDir: {}
+        - name: data
+          persistentVolumeClaim: {claimName: store-data}
+      initContainers:
+        - name: loader
+          image: ghcr.io/edgy-solutions/openddil/runtime-bundle:latest
+          command: [sh, -c, "cp -r /bundle/x /shared/x"]
+          securityContext: {runAsUser: 65534, runAsGroup: 65534}
+          volumeMounts:
+            - {name: shared, mountPath: /shared}
+      containers:
+        - name: app
+          image: ghcr.io/edgy-solutions/openddil/faust-edge:latest
+          volumeMounts:
+            - {name: shared, mountPath: /proto, subPath: x, readOnly: true}
+            - {name: data, mountPath: /data}
+        - name: side
+          image: ghcr.io/edgy-solutions/openddil/projector:latest
+          volumeMounts:
+            - {name: shared, mountPath: /shared}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: solo}
+spec:
+  template:
+    spec:
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      containers:
+        - name: ui
+          image: ghcr.io/edgy-solutions/openddil/frontend:latest
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
