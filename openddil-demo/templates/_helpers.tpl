@@ -1254,6 +1254,31 @@ Usage: {{ include "openddil.validateEdgeAttachment" . }}
 {{- end }}
 {{- end }}
 
+{{/*
+openddil.validateTierList -- render-time guard for `tierNode.tiers`.
+
+Every id in tierNode.tiers must be a tier that openddil.tierList derives:
+each edge and each region, or each entry of `tiers` when that is set. The
+root node is never a tier. An id outside that list used to be ignored
+without a word, so a mistyped id dropped that tier's kit and sent the
+tiers below it to hq. It fails the render instead, and names the id. It is
+checked whether or not tierNode.enabled is set, so a values file cannot
+carry an id that would only fail on the day the switch is turned on.
+
+Called unconditionally from hub.yaml.
+*/}}
+{{- define "openddil.validateTierList" -}}
+{{- $known := list -}}
+{{- range (include "openddil.tierList" . | fromYamlArray) -}}
+{{- $known = append $known (.id | toString) -}}
+{{- end -}}
+{{- range $id := (.Values.tierNode.tiers | default list) -}}
+{{- if not (has ($id | toString) $known) -}}
+{{- fail (printf "tierNode.tiers names %q, which is no tier: the tiers are %s (each edge and each region; the root node is never a tier)" ($id | toString) (join ", " $known)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 
 {{/*
 openddil.edgeBridgeTopics / openddil.tierUplinkTopics — the relay's topic

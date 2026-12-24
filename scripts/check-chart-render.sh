@@ -3319,9 +3319,9 @@ render --set tierNode.enabled=true | "$PY" -c "$g31_py" tiernode || fail=1
 render --set tierNode.enabled=true --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-linkcontrol || fail=1
 render --set tierNode.enabled=true --set 'tierNode.tiers={region-east}' | "$PY" -c "$g31_py" tiernode-one-region || fail=1
 render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g31_py" tiernode-cmreports || fail=1
-# The root node is no tier under any spelling: a tier list that names it, and
-# a root node with another id, must not send a region to a broker of that name.
-render --set tierNode.enabled=true --set 'tierNode.tiers={region-east,root}' | "$PY" -c "$g31_py" tiernode-list-names-root || fail=1
+# The root node is no tier under any spelling: a root node with another id
+# must not send a region to a broker of that name. (A tier list that names
+# the root fails the render; see the refusals at the end of this guard.)
 render --set tierNode.enabled=true --set tierNode.rootId=top | "$PY" -c "$g31_py" tiernode-root-renamed || fail=1
 # Two shapes no line above renders: a list of the edges alone, and the list of
 # every tier with link control (the link control render above has the empty
@@ -3357,11 +3357,11 @@ print("  ok   [%s]: %d relay destination(s), each %s" % (label, len(seen), want)
 render --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,edge-02,edge-03}' | "$PY" -c "$g31_dest_py" tiernode-edges-only-go-to-hq t-redpanda-hq || fail=1
 render --set tierNode.enabled=true --set "$g31_all" | "$PY" -c "$g31_py" tiernode-every-tier || fail=1
 render --set tierNode.enabled=true --set "$g31_all" --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-every-tier-linkcontrol || fail=1
-# A region whose parent is an id that is no tier, with that id in the tier
-# list: the parent has no broker, so the region bridges to hq. Before the fix
-# the list made the id "managed" and the region dialled a broker of that name.
+# A region whose parent is an id that is no tier: the parent has no broker,
+# so the region must dial one that renders. (With that id in the tier list,
+# the render fails; see the refusals at the end of this guard.)
 g31_orphan=(--set 'regions[0].id=region-east' --set 'regions[0].parent=nowhere' --set 'regions[1].id=region-west')
-render --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}' | "$PY" -c "$g31_py" tiernode-list-names-unknown-parent || fail=1
+render --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}' | "$PY" -c "$g31_py" tiernode-unknown-parent || fail=1
 # An empty tier list means every derived tier, so it renders exactly what the
 # list naming each of them renders. The ids are the default values' edges and
 # regions. An empty render cannot pass: the shapes above refuse one, and the
@@ -3398,42 +3398,26 @@ g31_same() {
 g31_same empty-list-equals-all-linkcontrol "with link control, the empty tier list renders the same bytes as the list naming every tier" \
   --set tierNode.enabled=true --set linkControl.enabled=true -- \
   --set tierNode.enabled=true --set linkControl.enabled=true --set "$g31_all"
-# TODAY'S BEHAVIOUR, PINNED WHILE THE QUESTION IS OPEN: an id in the tier
-# list that is no tier is ignored without a word. A typed-wrong id therefore
-# drops that tier's kit silently. Whether the render should fail instead is
-# not decided; if it is made to fail, these three lines and the two renders
-# above that name such an id change with it. Each line says it is a pin: an
-# "ok" here means "still what it did when pinned", not "this is right".
-g31_pin="PINNED, awaiting a ruling (today's behaviour, not a verdict):"
-g31_same unknown-id-ignored "$g31_pin a tier list with an id that is no tier renders the same bytes as the list without it" \
-  --set tierNode.enabled=true --set 'tierNode.tiers={region-east,edge-99}' -- \
-  --set tierNode.enabled=true --set 'tierNode.tiers={region-east}'
-g31_same unknown-parent-falls-back-to-hq "$g31_pin naming a region's unknown parent in the tier list renders the same bytes as leaving it out" \
-  --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}' -- \
-  --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}'
-# The sharpest case of the same question: a list holding ONLY an id that is
-# no tier. No tier is managed, so no tier's kit renders at all. What does
-# render is every object of the render with tier nodes off, plus the tier
-# database credential object, which is rendered once for the release and
-# not per tier. Pinned by object kind and name, never by content.
-g31_names_py='
-import sys, yaml
-out = set()
-for d in yaml.safe_load_all(sys.stdin):
-    if d: out.add("%s/%s" % (d.get("kind"), (d.get("metadata") or {}).get("name")))
-print("\n".join(sorted(out)))
-'
-g31_off=$(render | "$PY" -c "$g31_names_py")
-g31_only=$(render --set tierNode.enabled=true --set 'tierNode.tiers={edge-99}' | "$PY" -c "$g31_names_py")
-g31_gone=$(LC_ALL=C comm -23 <(printf '%s\n' "$g31_off") <(printf '%s\n' "$g31_only"))
-g31_more=$(LC_ALL=C comm -13 <(printf '%s\n' "$g31_off") <(printf '%s\n' "$g31_only"))
-if [ -z "$g31_off" ] || [ -z "$g31_only" ]; then
-  echo "  FAIL [only-an-unknown-id-renders-no-kit]: a render came back empty -- this check proved nothing"; fail=1
-elif [ -z "$g31_gone" ] && [ "$g31_more" = "Secret/t-tier-pg" ]; then
-  echo "  ok   [only-an-unknown-id-renders-no-kit]: $g31_pin a tier list holding only an id that is no tier renders the $(printf '%s\n' "$g31_off" | wc -l | tr -d ' ') objects of the render with tier nodes off, the tier database credential object, and no tier's kit"
-else
-  echo "  FAIL [only-an-unknown-id-renders-no-kit]: a tier list holding only an id that is no tier no longer renders what was pinned; missing against tier nodes off: [$(printf '%s' "$g31_gone" | tr '\n' ' ')], added: [$(printf '%s' "$g31_more" | tr '\n' ' ')] (pinned: nothing missing, the tier database credential object added)"; fail=1
-fi
+# An id in the tier list that is no tier fails the render and names the id,
+# with tier nodes on or off, the root's id and a region's unknown parent
+# included. It used to be ignored without a word, so a mistyped id dropped
+# that tier's kit and sent the tiers below it to hq. Only the error stream
+# is kept; the render is thrown away.
+g31_refuse() { # LABEL ID [helm args]
+  local label="$1" id="$2" err; shift 2
+  if err=$(helm template t "$CHART" "$@" 2>&1 >/dev/null); then
+    echo "  FAIL [$label]: the render went through with \"$id\" in the tier list"; fail=1
+  elif printf '%s' "$err" | grep -qF "tierNode.tiers names \"$id\", which is no tier"; then
+    echo "  ok   [$label]: the render fails and names \"$id\""
+  else
+    echo "  FAIL [$label]: the render failed, but not naming \"$id\": $(printf '%s' "$err" | head -c 200 | tr '\n' ' ')"; fail=1
+  fi
+}
+g31_refuse unknown-id-refused edge-99 --set tierNode.enabled=true --set 'tierNode.tiers={region-east,edge-99}'
+g31_refuse only-an-unknown-id-refused edge-99 --set tierNode.enabled=true --set 'tierNode.tiers={edge-99}'
+g31_refuse unknown-id-refused-tier-nodes-off edge-99 --set 'tierNode.tiers={edge-99}'
+g31_refuse root-in-list-refused root --set tierNode.enabled=true --set 'tierNode.tiers={region-east,root}'
+g31_refuse unknown-parent-in-list-refused nowhere --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}'
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"
