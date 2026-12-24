@@ -342,15 +342,18 @@ jobs:
 
       # One plant: the Kafka template stops reading the topic operator resources. The test must
       # exit non-zero AND print the E line it breaks. The sed pattern is in single quotes on purpose: it is
-      # the template's own text, braces and `$eo` included, and must reach sed as written.
+      # the template's own text, braces and `$eo` included, and must reach sed as written. The chart copy
+      # and the log live in a folder of the step's own, removed when the step exits.
       - name: Broker kind entity operator red-check
         run: |
-          rm -rf /tmp/bk-red && mkdir /tmp/bk-red && cp -r openddil-demo /tmp/bk-red/openddil-demo
-          sed -i 's/{{- with \$eo.topicOperator.resources }}/{{- with false }}/' /tmp/bk-red/openddil-demo/templates/_kafka.tpl
-          cmp -s openddil-demo/templates/_kafka.tpl /tmp/bk-red/openddil-demo/templates/_kafka.tpl && { echo "plant target not found: the red-check would test nothing"; exit 1; }
-          if CHART=/tmp/bk-red/openddil-demo bash scripts/tests/test_broker_kind_kafka.sh > /tmp/bk-red.log 2>&1; then
-            cat /tmp/bk-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL E every Kafka has the default topic operator resources" /tmp/bk-red.log || { cat /tmp/bk-red.log; echo "RED CHECK FAILED: failed, but without the E line"; exit 1; }
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/bk-red.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r openddil-demo "$t/openddil-demo"
+          sed -i 's/{{- with \$eo.topicOperator.resources }}/{{- with false }}/' "$t/openddil-demo/templates/_kafka.tpl"
+          cmp -s openddil-demo/templates/_kafka.tpl "$t/openddil-demo/templates/_kafka.tpl" && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          if CHART="$t/openddil-demo" bash scripts/tests/test_broker_kind_kafka.sh > "$t/bk-red.log" 2>&1; then
+            cat "$t/bk-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL E every Kafka has the default topic operator resources" "$t/bk-red.log" || { cat "$t/bk-red.log"; echo "RED CHECK FAILED: failed, but without the E line"; exit 1; }
           echo "red-check green: FAIL E every Kafka has the default topic operator resources"
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
