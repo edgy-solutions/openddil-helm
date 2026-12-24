@@ -12,8 +12,13 @@
 #                                cross-checked against a grep of the render.
 #   L3. usersYaml set, variant users -> hub and tier policy-loaders mount and
 #                                copy it (the script is RUN against a scratch
-#                                tree); topaz checksum/policy changes; every
-#                                other workload is unchanged from L1.
+#                                tree); with live reload on, the default, topaz
+#                                checksum/policy equals L1's (the layer is
+#                                synced, the pod does not roll) and the
+#                                policy-sync sidecar mounts the layer and syncs
+#                                the variant's file; every other workload is
+#                                unchanged from L1.
+#   L3off. as L3 with live reload off -> topaz checksum/policy changes.
 #   L4. usersYaml set, variant users-promoted -> the shipped variant is copied.
 #   L5. one byte of releasabilityYaml changed -> checksum/ontology-deployment
 #                                changes on every L2 workload.
@@ -147,7 +152,11 @@ elif mode == "L3":
         s = script(c)
         check("L3 %s policy-loader mounts the layer" % n, any(m["name"] == "ontology-deployment" and m["mountPath"] == "/ontology-deployment" for m in c["volumeMounts"]) and "ontology-deployment" in vols(d))
         check("L3 %s copies it for variant users" % n, "/ontology-deployment/${OPENDDIL_POLICY_VARIANT}.yaml" in s and "(deployment layer)" in s)
-        check("L3 %s checksum/policy differs from L1" % n, ann(d).get("checksum/policy") != ann(w1[n]).get("checksum/policy"))
+        x, y = ann(w1[n]).get("checksum/policy"), ann(d).get("checksum/policy")
+        check("L3 %s checksum/policy equals L1 (live reload: the layer is synced, the pod does not roll)" % n, bool(x) and x == y, "%s %s" % (x, y))
+        sc = [c for c in podspec(d)["spec"].get("containers", []) if c["name"] == "policy-sync"]
+        ss = "\n".join(sc[0].get("command", []) + sc[0].get("args", [])) if len(sc) == 1 else ""
+        check("L3 %s policy-sync mounts the layer and syncs the variant's file" % n, len(sc) == 1 and any(m["name"] == "ontology-deployment" and m["mountPath"] == "/ontology-deployment" for m in sc[0].get("volumeMounts", [])) and "/ontology-deployment/${OPENDDIL_POLICY_VARIANT}.yaml" in ss, len(sc))
     for n in w1:
         if n in topaz: continue
         check("L3 %s unchanged from L1" % n, json.dumps(w1[n], sort_keys=True) == json.dumps(w3[n], sort_keys=True))
@@ -160,6 +169,15 @@ elif mode == "L3":
         got = open(base + "/shared/policy/openddil/data.yaml").read() if r.returncode == 0 else r.stderr
         check("L3 running %s's policy-loader copies the deployment users.yaml" % n, got == "deployment-users\n", got)
         check("L3 %s says which one it used" % n, "entitlements: users (deployment layer)" in r.stdout, r.stdout)
+
+elif mode == "L3off":
+    l1, l3 = sys.argv[2], sys.argv[3]
+    w1, w3 = workloads(l1), workloads(l3)
+    topaz = [n for n in w3 if n == "t-topaz-hq" or n.startswith("t-tier-topaz-")]
+    check("L3off found hub and tier topaz (%s)" % ",".join(topaz), "t-topaz-hq" in topaz and any(n.startswith("t-tier-topaz-") for n in topaz))
+    for n in topaz:
+        x, y = ann(w1[n]).get("checksum/policy"), ann(w3[n]).get("checksum/policy") if n in w3 else None
+        check("L3off %s checksum/policy differs from L1 with live reload off" % n, bool(x) and bool(y) and x != y, "%s %s" % (x, y))
 
 elif mode == "L4":
     l4, root = sys.argv[2], sys.argv[3]
@@ -244,6 +262,10 @@ run L2 "$TMP/l2.yaml" "$GREPN" "$TMPW"
 render "$TMP/l3.yaml" --set releasability.policyVariant=users --set-file releasability.deploymentLayer.usersYaml="$TMP/users.yaml" || exit 1
 render "$TMP/l1u.yaml" --set releasability.policyVariant=users || exit 1
 run L3 "$TMP/l1u.yaml" "$TMP/l3.yaml" "$TMPW"
+
+render "$TMP/l3off.yaml" --set releasability.liveReload.enabled=false --set releasability.policyVariant=users --set-file releasability.deploymentLayer.usersYaml="$TMP/users.yaml" || exit 1
+render "$TMP/l1uoff.yaml" --set releasability.liveReload.enabled=false --set releasability.policyVariant=users || exit 1
+run L3off "$TMP/l1uoff.yaml" "$TMP/l3off.yaml"
 
 render "$TMP/l4.yaml" --set releasability.policyVariant=users-promoted --set-file releasability.deploymentLayer.usersYaml="$TMP/users.yaml" || exit 1
 run L4 "$TMP/l4.yaml" "$TMPW"
