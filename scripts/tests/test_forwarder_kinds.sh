@@ -14,9 +14,11 @@
 # read from its name line to the next top-level section, and each name line
 # must occur once. Within that window the template actions are read as a
 # tree, and every `if` whose condition names `.Values.egress.kinds` is one of:
-#   - a kinds block: it holds no other action (`if`, `else`, `range`,
-#     `with`) and ends on a line holding only `{{- end }}`. It is taken out
-#     whole, so an `or` of another key and kinds goes with it.
+#   - a kinds block: its condition is `.Values.egress.kinds` alone, it
+#     holds no other action (`if`, `else`, `range`, `with`) and it ends on a
+#     line holding only `{{- end }}`. It is taken out whole. A block whose
+#     condition joins the path with another key would take that key's
+#     effect out too, and no case sets another key, so it fails instead.
 #   - a wrapper: it holds other actions, has no `else`, and its condition is
 #     an `or` of `.Values` paths, one of them `.Values.egress.kinds`. It
 #     stays, with that path taken out of its condition, and the kinds blocks
@@ -41,7 +43,13 @@
 #   D. the assembler and forwarder enabled, egress.kinds unset: each of the
 #      three Deployments renders as the base's does, and so does every other
 #      document, so every block is gated on egress.kinds. One line each.
-# Renders are held in memory and never written to disk.
+# The intake is off in every case (egress.intake.enabled defaults to false),
+# so its kinds blocks are neither cut nor compared.
+# Renders are held in memory and never written to disk. One temporary folder
+# (mktemp -d) holds a copy of the chart, the cut templates/egress.yaml in that
+# copy, and the values files b.yaml and d.yaml. It is removed on exit, and on
+# INT (exit 130) or TERM (exit 143). A signal sent to this shell alone takes
+# effect when the running step ends, so the folder is never removed under it.
 # Exit 2 = SKIP (no helm / python+PyYAML).
 # ===========================================================================
 set -u
@@ -56,6 +64,8 @@ done
 [ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cat > "$TMP/b.yaml" <<'YEOF'
 releasability:
@@ -175,6 +185,10 @@ for dep, _, _, name_line, next_section, want_blocks, want_wrappers in WANT:
                 bad.append("%s: the kinds block at templates/egress.yaml:%d shares its line with other text, and this test cuts only whole lines" % (dep, at))
                 continue
             if not inner:
+                if n["cond"] != KINDS:
+                    bad.append("%s: the kinds block at templates/egress.yaml:%d has the condition `%s`, and this test cuts only a block whose condition is %s alone"
+                               % (dep, at, n["cond"], KINDS))
+                    continue
                 ebol, eeol = whole_line(n["end"].start())
                 if not plain_end.fullmatch(text[ebol:eeol]):
                     bad.append("%s: the kinds block at templates/egress.yaml:%d ends at :%d with `%s`, and this test cuts only a block ending on a line holding `{{- end }}`"
