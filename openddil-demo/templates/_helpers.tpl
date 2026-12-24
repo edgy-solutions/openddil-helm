@@ -3833,6 +3833,11 @@ strategy:
 {{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "labelPolicy.%s must be true or false, got the %s %v" $k (kindOf $v) (toJson $v)) -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if hasKey $lp "regionalAggregator" -}}
+{{- $v := get $lp "regionalAggregator" -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "labelPolicy.regionalAggregator must be true or false, got the %s %v" (kindOf $v) (toJson $v)) -}}{{- end -}}
+{{- if and $v (eq $index "") -}}{{- fail "labelPolicy.regionalAggregator needs the policy set: set labelPolicy.policySet.index" -}}{{- end -}}
+{{- end -}}
 {{- range $id, $o := ($lp.tiers | default dict) -}}
 {{- if not (has $id $ids) -}}{{- fail (printf "labelPolicy.tiers: %q is neither hq nor a tier id" $id) -}}{{- end -}}
 {{- if not (kindIs "map" $o) -}}{{- fail (printf "labelPolicy.tiers.%s must be a map of switches" $id) -}}{{- end -}}
@@ -3886,5 +3891,25 @@ strategy:
 {{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
 {{- if $p.policySet -}}
 {{- toYaml (list (dict "name" "label-policy" "mountPath" "/labels" "readOnly" true)) -}}
+{{- end -}}
+{{- end }}
+
+{{- /* The regional aggregator's share of the label policy set: one switch,
+       labelPolicy.regionalAggregator, for every region. Not a per-tier key. */ -}}
+{{- define "openddil.labelPolicyRegionalEnv" -}}
+{{- if ((.Values.labelPolicy | default dict).regionalAggregator) -}}
+{{- toYaml (list (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" (((.Values.labelPolicy | default dict).policySet | default dict).index | default "")))) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyRegionalMount" -}}
+{{- if ((.Values.labelPolicy | default dict).regionalAggregator) -}}
+{{- toYaml (list (dict "name" "label-policy" "mountPath" "/labels" "readOnly" true)) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyRegionalVolume" -}}
+{{- if ((.Values.labelPolicy | default dict).regionalAggregator) -}}
+{{- toYaml (list (dict "name" "label-policy" "configMap" (dict "name" (include "openddil.labelPolicyConfigMapName" .)))) -}}
 {{- end -}}
 {{- end }}
