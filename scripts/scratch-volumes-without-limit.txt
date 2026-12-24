@@ -1,9 +1,13 @@
-# Scratch volumes (emptyDir) the chart leaves without a size limit, by volume
-# name, each with its reason. Read by scripts/tests/test_scratch_volumes_bounded.sh:
-# a scratch volume with no sizeLimit whose name is not here fails that test, and
-# so does a line here that nothing uses.
+# Scratch volumes (emptyDir) the chart leaves without a size limit, each with
+# the templates that may use it and its reason. Read by
+# scripts/tests/test_scratch_volumes_bounded.sh: a scratch volume with no
+# sizeLimit fails that test unless its name is here AND the template it is
+# written in (for a render, the template it renders from) is one of that name's
+# templates. A line, or a template on a line, that nothing uses fails too.
 #
-# One line per name:   name | reason
+# One line per name:   name | template, template, ... | reason
+# Templates are paths under openddil-demo/templates/, such as hub.yaml or
+# tests/connectivity.yaml.
 #
 # A name belongs here only if what fills the volume is fixed before the
 # component starts. A volume a component writes its own data into gets a
@@ -12,7 +16,9 @@
 #
 # What this list does NOT prove: that nothing else writes there. Most
 # containers mount bundle-shared writable. The reason is a statement about
-# what the components do, not something the chart enforces.
+# what the components do, not something the chart enforces. Tying a name to
+# its templates means a new volume that reuses a listed name in another
+# template fails; one that reuses it inside a listed template still passes.
 
-bundle-shared | Copies from the bundle image, made by init containers before the component starts; the image sets the size, not the component's work.
-egress-trust | One CA bundle file, written once by an init container from the image's trust store and one ConfigMap.
+bundle-shared | _helpers.tpl, edge.yaml, exercise-control.yaml, exercise-stub-adapter.yaml, hook-failure-episodes-backfill.yaml, hub.yaml, logistics-sim.yaml, postgres-schema-init.yaml, regional.yaml, tier-node.yaml | Copies from the bundle image, made by init containers before the component starts; the image sets the size, not the component's work.
+egress-trust | egress.yaml | One CA bundle file, written once by an init container from the image's trust store and one ConfigMap.

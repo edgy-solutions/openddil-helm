@@ -198,18 +198,21 @@ persistence:
   # path it replaces. An escape hatch that silently drops a constraint is a
   # second failure mode hiding inside a workaround for the first.
   #
-  # SCOPE, stated rather than left implicit: every emptyDir a component
-  # writes its own data into is bounded -- these two, and the tier node's
-  # Postgres and Restate (tierNode.*.useEmptyDir, bounded by their
-  # storageSize) and the egress stand-in (egress.stubSink.dataSizeLimit).
-  # The chart's other unbounded emptyDirs are bundle-asset and config copies
-  # whose contents are fixed by the image, so their size is bounded by
-  # construction rather than by policy. They are named, each with its
-  # reason, in scripts/scratch-volumes-without-limit.txt, and
-  # scripts/tests/test_scratch_volumes_bounded.sh fails on an unbounded
-  # emptyDir that is not on that list. If a listed one ever becomes a
-  # destination for component-generated data, it needs a sizeLimit at that
-  # moment and comes off the list.
+  # SCOPE, stated rather than left implicit: the emptyDirs that hold a
+  # component's own data are bounded -- these two, the tier node's Postgres
+  # and Restate (tierNode.*.useEmptyDir, bounded by their storageSize) and
+  # the egress stand-in (egress.stubSink.dataSizeLimit). Each of those
+  # sizes must be a number with a unit, or the render stops. The chart's
+  # other emptyDirs have no limit. They hold bundle-asset and config copies
+  # that init containers make before the component starts. That is a
+  # statement about what the components do, not something the chart
+  # enforces: most of these volumes are mounted writable, so nothing stops
+  # a component writing more into one. Each is listed, with its reason and
+  # the templates that may use it, in scripts/scratch-volumes-without-limit.txt,
+  # and scripts/tests/test_scratch_volumes_bounded.sh fails on an emptyDir
+  # with no limit that is not listed for its template. If a listed one
+  # becomes a destination for a component's own data, it needs a sizeLimit
+  # then and comes off the list.
   redpandaUseEmptyDir: false
   restateUseEmptyDir: false
 
