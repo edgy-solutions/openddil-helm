@@ -47,21 +47,9 @@ name: Script tests
 # front of the stand-ins, as they do locally.
 #
 # Left out, each with its reason:
-# - Waiting for scripts/reset-scenario.sh to make no cluster call when it is sourced.
-#   With RESET_SCENARIO_SOURCE_ONLY=1 it skips the check of which cluster it is on but
-#   still runs its top-level discovery, which calls kubectl. Each of these reaches the
-#   kubectl stand-in at master (calls counted there):
-#     test_reset_aggregator_check.sh (10), test_reset_clear_declarations.sh (210),
-#     test_reset_electric_clear.sh (10), test_reset_exercise_record.sh (10),
-#     test_reset_first_rollup.sh (10), test_reset_heartbeat_topics.sh (20),
-#     test_reset_ownership.sh (10), test_reset_policytrim.sh (40),
-#     test_reset_quick.sh (10), test_reset_quick_fast.sh (10),
-#     test_reset_restate_backlog.sh (30), test_reset_restate_halt.sh (10),
-#     test_reset_restate_kill.sh (10), test_reset_writer_census.sh (10), and
-#     test_restart_exercise.sh (30, from its three knob cases, which source the script).
-#   test_reset_simulator_discovery.sh defines a kubectl function of its own first, calls
-#   no stand-in, and runs here. With that change merged in, each of the fifteen passes
-#   behind these stand-ins and calls none, and is wired with that change.
+# - The reset script's tests (every test_reset_*.sh) and test_restart_exercise.sh:
+#   reset-tests.yml runs them, each in a temp folder of its own, the simulator
+#   discovery test among them.
 # - Render tests that write the whole chart render, Secret documents included, to a
 #   file of their own (the line of the first such write):
 #     test_electric_max_shapes_render.sh:45, test_element_state_render.sh:45,
@@ -409,8 +397,6 @@ jobs:
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_require_cluster_allowlist.sh
       - name: test_require_cluster_incluster
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_require_cluster_incluster.sh
-      - name: test_reset_simulator_discovery
-        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_reset_simulator_discovery.sh
       - name: test_tier_feed_profiled
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_tier_feed_profiled.py
       - name: test_tier_feed_scope
