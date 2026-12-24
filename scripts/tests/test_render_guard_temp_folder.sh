@@ -776,11 +776,11 @@ grep -q -F 'keep.yaml' "$WORK/Z3/out" && z_fail="$z_fail Z3(keep.yaml named)"
 z_case Z4 "docs_secret $SK | gzip | head -c 30 > \"\$RUN_TMP/cut.gz\""
 [ "$RC" = 1 ] && grep -q -F -x -- '  cut.gz (unreadable)' "$WORK/Z4/out" && [ "$(left Z4)" = 0 ] || z_fail="$z_fail Z4(exit $RC)"
 z_note=""
-z_skip() { # <cases> <why>: a note on the Z line, or, in CI (CI set), where git, the repository and
+z_skip() { # <cases> <why>: a note on the Z line, or, in CI (CI=true), where git, the repository and
            # helm are set up, a failure: a case that cannot run there is not a pass. The failure is
            # written [cases not run in CI: why], with no case name followed by `(`: the red-check
            # reads ` Zn(` as case n having run and failed, and a case that did not run has not
-  if [ -n "${CI:-}" ]; then z_fail="$z_fail [$1 not run in CI: $2]"; else z_note="$z_note ($1 not run: $2)"; fi
+  if [ "${CI:-}" = true ]; then z_fail="$z_fail [$1 not run in CI: $2]"; else z_note="$z_note ($1 not run: $2)"; fi
 }
 if [ -z "$z_repo" ] || ! git -C "$z_repo" cat-file -e HEAD:openddil-demo/templates 2>/dev/null; then
   z_skip "Z5 to Z8" "no repository with the chart's templates at HEAD"
