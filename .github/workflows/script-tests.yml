@@ -1,30 +1,61 @@
 name: Script tests
 
 # Shell tests under scripts/tests that no other workflow runs. Each one here was run
-# against master with the same stand-ins this job installs, and passed.
+# against master behind the same stand-ins this job installs, passed, and called none.
 #
-# Left out, and why:
-# - tests that write a chart render to disk: they run here once they filter what
-#   they write;
-# - compose-kubectl-shim.sh: a sourced helper for the compose stack, not a test;
-# - test-completeness-sparse-producer.sh: it fails at master and at its own commit,
-#   and has a fix of its own to come.
+# Every program that could reach a cluster, a broker, a database or another host is a
+# stand-in first on PATH: it refuses, exits 97 and writes one line to the job's refusal
+# log. The transfer client (curl) goes through only to a loopback address. A refusal
+# does not fail the call's test by itself, because a script under test may hide the
+# error and read an empty answer, so the last step fails the job when the log holds a
+# line. A step before the tests shows that a stand-in refuses and logs, and that the
+# transfer client reaches loopback and nothing else. A test's own stubs go in front of
+# the stand-ins, as they do locally.
 #
-# Sourcing scripts/reset-scenario.sh with RESET_SCENARIO_SOURCE_ONLY=1 still runs its
-# top-level discovery, which calls kubectl. So the reset tests reach whatever
-# kubectl is first on PATH. The first step puts a refusing stand-in there, for kubectl
-# and for every other program that could reach a cluster or a database, so this job
-# can never reach one. A test's own stubs go in front of these, as they do locally.
+# Left out, each with its reason:
+# - Waiting for scripts/reset-scenario.sh to make no cluster call when it is sourced.
+#   With RESET_SCENARIO_SOURCE_ONLY=1 it skips the check of which cluster it is on but
+#   still runs its top-level discovery, which calls kubectl. Each of these reaches the
+#   kubectl stand-in at master (calls counted there):
+#     test_reset_aggregator_check.sh (10), test_reset_clear_declarations.sh (210),
+#     test_reset_electric_clear.sh (10), test_reset_exercise_record.sh (10),
+#     test_reset_first_rollup.sh (10), test_reset_heartbeat_topics.sh (20),
+#     test_reset_ownership.sh (10), test_reset_policytrim.sh (40),
+#     test_reset_quick.sh (10), test_reset_quick_fast.sh (10),
+#     test_reset_restate_backlog.sh (30), test_reset_restate_halt.sh (10),
+#     test_reset_restate_kill.sh (10), test_reset_writer_census.sh (10), and
+#     test_restart_exercise.sh (30, from its three knob cases, which source the script).
+#   test_reset_simulator_discovery.sh defines a kubectl function of its own first, calls
+#   no stand-in, and runs here.
+# - Render tests that write the whole chart render, Secret documents included, to a
+#   file of their own (the line of the first such write):
+#     test_electric_max_shapes_render.sh:45, test_element_state_render.sh:45,
+#     test_exercise_loop_render.sh:72, test_external_clients_render.sh:40,
+#     test_forwarder_extraenv.sh:28, test_forwarder_kinds.sh:59,
+#     test_ontology_deployment_layer.sh:50, test_pep_compaction_render.sh:33,
+#     test_pep_element_shapes_render.sh:46, test_picture_render.sh:30,
+#     test_region_fan_in_cap.sh:28, test_restate_journal_retention.sh:45,
+#     test_topic_init_partition_drift.sh:35.
+# - Render tests that pass the render through a filter of their own, which drops the
+#   Secret documents or keeps only what the test reads, before they write it (the
+#   write's line): test_bundle_content_checksums.sh:111, test_bundle_loader_pinning.sh:125,
+#   test_pep_handle_state_render.sh:58, test_relay_gate.sh:109. None of the four has
+#   been run behind these stand-ins yet.
+# - compose-kubectl-shim.sh: a helper the compose tests source, not a test.
+# - test-completeness-sparse-producer.sh: it fails at master, first at its case (a)
+#   effector_launch line, "SPARSE, producer alive".
 
 on:
   push:
     branches: [ "main", "master" ]
     paths:
       - "scripts/**"
+      - "openddil-demo/**"
       - ".github/workflows/script-tests.yml"
   pull_request:
     paths:
       - "scripts/**"
+      - "openddil-demo/**"
       - ".github/workflows/script-tests.yml"
   workflow_dispatch:
 
@@ -34,11 +65,12 @@ permissions:
 jobs:
   script-tests:
     runs-on: ubuntu-latest
+    # The tests here take seconds; a hung one stops the job, not the runner.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          # electric_secret_scripts.sh and test_reset_restate_halt.sh read older
-          # copies of scripts from history.
+          # electric_secret_scripts.sh reads an older copy of a script from history.
           fetch-depth: 0
 
       - uses: azure/setup-helm@v4
@@ -54,12 +86,76 @@ jobs:
       - name: Refusing stand-ins first on PATH
         run: |
           d="$RUNNER_TEMP/refuse-bin"
+          log="$RUNNER_TEMP/refused.log"
           mkdir -p "$d"
-          for p in kubectl rpk psql docker podman ssh socat nc gh; do
-            printf '#!/bin/sh\necho "refused: %s $*" >&2\nexit 97\n' "$p" > "$d/$p"
+          : > "$log"
+          # One log line per call: newlines in the arguments become spaces, and the line
+          # is written by printf, since the runner's sh reads backslash escapes in echo.
+          for p in kubectl rpk psql docker podman ssh scp sftp rsync socat nc ncat telnet wget gh; do
+            cat > "$d/$p" <<EOF
+          #!/bin/sh
+          line="\$(printf '%s' "refused: $p \$*" | tr '\n' ' ')"
+          printf '%s\n' "\$line" >> "$log"
+          printf '%s\n' "\$line" >&2
+          exit 97
+          EOF
             chmod +x "$d/$p"
           done
+          # The transfer client passes a call through only when every URL in it names a
+          # loopback host, and pins every connection it makes to 127.0.0.1, so a host it
+          # does not see as a URL still goes nowhere else. -q, first, skips any config file.
+          real="$(command -v curl)"
+          cat > "$d/curl" <<EOF
+          #!/bin/sh
+          refuse() {
+            line="\$(printf '%s' "refused: curl (\$1) \$ARGS" | tr '\n' ' ')"
+            printf '%s\n' "\$line" >> "$log"; printf '%s\n' "\$line" >&2; exit 97
+          }
+          ARGS="\$*"
+          for a in "\$@"; do
+            case "\$a" in
+              -K|-K?*|--config|--config=*|--next|-:|--connect-to*|--resolve*|-x|-x?*|--proxy|--proxy=*|--preproxy*|--socks*|--unix-socket*|--abstract-unix-socket*|--dns-servers*|--interface*|--doh-url*)
+                refuse "option \$a" ;;
+              *://*)
+                h="\${a#*://}"; h="\${h%%/*}"; h="\${h%%\\?*}"; h="\${h##*@}"
+                case "\$h" in
+                  127.0.0.1|127.0.0.1:*|localhost|localhost:*|"[::1]"|"[::1]":*) ;;
+                  *) refuse "host \$h" ;;
+                esac ;;
+            esac
+          done
+          exec "$real" -q --noproxy '*' --proto =http,https --proto-redir =http,https --connect-to ::127.0.0.1: "\$@"
+          EOF
+          chmod +x "$d/curl"
           echo "$d" >> "$GITHUB_PATH"
+
+      - name: The stand-ins refuse and log, and the transfer client reaches loopback only
+        run: |
+          log="$RUNNER_TEMP/refused.log"
+          fail() { echo "::error::$*"; exit 1; }
+          # Each refusal must add exactly one line to the log, and it must be the last one.
+          refused() { # <expected last line> <command...>
+            local want="$1" n0 n1 rc=0; shift
+            n0=$(wc -l < "$log")
+            "$@" > /dev/null 2>&1 || rc=$?
+            n1=$(wc -l < "$log")
+            [ "$rc" = 97 ] && [ "$n1" = $((n0 + 1)) ] && [ "$(tail -n 1 "$log")" = "$want" ] \
+              || fail "$1 was not refused and logged (exit $rc, $((n1 - n0)) new log line(s))"
+          }
+          refused 'refused: kubectl version' kubectl version
+          refused 'refused: curl (host 192.0.2.1) -s -m 5 http://192.0.2.1/' curl -s -m 5 http://192.0.2.1/
+          dir="$(mktemp -d)"; srv=
+          trap 'if [ -n "$srv" ]; then kill "$srv" 2>/dev/null; fi; rm -rf "$dir"' EXIT
+          echo served > "$dir/probe"
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          (cd "$dir" && exec python3 -m http.server --bind 127.0.0.1 "$port") > /dev/null 2>&1 &
+          srv=$!
+          for _ in $(seq 1 50); do curl -s -m 2 "http://127.0.0.1:$port/probe" > /dev/null 2>&1 && break; sleep 0.1; done
+          got="$(curl -s -m 5 "http://127.0.0.1:$port/probe" || true)"
+          pinned="$(curl -s -m 5 "probe.invalid:$port/probe" || true)"
+          [ "$got" = served ] || fail "the transfer client did not reach a loopback server"
+          [ "$pinned" = served ] || fail "a host given without a scheme was not pinned to loopback"
+          : > "$log"
 
       - name: electric_secret_scripts
         run: bash scripts/tests/electric_secret_scripts.sh
@@ -77,35 +173,17 @@ jobs:
         run: bash scripts/tests/test_require_cluster_allowlist.sh
       - name: test_require_cluster_incluster
         run: bash scripts/tests/test_require_cluster_incluster.sh
-      - name: test_restart_exercise
-        run: bash scripts/tests/test_restart_exercise.sh
-      - name: test_reset_aggregator_check
-        run: bash scripts/tests/test_reset_aggregator_check.sh
-      - name: test_reset_clear_declarations
-        run: bash scripts/tests/test_reset_clear_declarations.sh
-      - name: test_reset_electric_clear
-        run: bash scripts/tests/test_reset_electric_clear.sh
-      - name: test_reset_exercise_record
-        run: bash scripts/tests/test_reset_exercise_record.sh
-      - name: test_reset_first_rollup
-        run: bash scripts/tests/test_reset_first_rollup.sh
-      - name: test_reset_heartbeat_topics
-        run: bash scripts/tests/test_reset_heartbeat_topics.sh
-      - name: test_reset_ownership
-        run: bash scripts/tests/test_reset_ownership.sh
-      - name: test_reset_policytrim
-        run: bash scripts/tests/test_reset_policytrim.sh
-      - name: test_reset_quick
-        run: bash scripts/tests/test_reset_quick.sh
-      - name: test_reset_quick_fast
-        run: bash scripts/tests/test_reset_quick_fast.sh
-      - name: test_reset_restate_backlog
-        run: bash scripts/tests/test_reset_restate_backlog.sh
-      - name: test_reset_restate_halt
-        run: bash scripts/tests/test_reset_restate_halt.sh
-      - name: test_reset_restate_kill
-        run: bash scripts/tests/test_reset_restate_kill.sh
       - name: test_reset_simulator_discovery
         run: bash scripts/tests/test_reset_simulator_discovery.sh
-      - name: test_reset_writer_census
-        run: bash scripts/tests/test_reset_writer_census.sh
+
+      - name: No test called a stand-in
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/refused.log"
+          [ -e "$log" ] || { echo "::error::no refusal log: the stand-in step did not run"; exit 1; }
+          if [ -s "$log" ]; then
+            echo "::error::$(wc -l < "$log") call(s) reached a refusing stand-in:"
+            cat "$log"
+            exit 1
+          fi
+          echo "no call reached a stand-in"
