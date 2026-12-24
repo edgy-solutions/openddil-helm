@@ -62,9 +62,6 @@ name: Script tests
 #   test_reset_simulator_discovery.sh defines a kubectl function of its own first, calls
 #   no stand-in, and runs here. With that change merged in, each of the fifteen passes
 #   behind these stand-ins and calls none, and is wired with that change.
-# - test_tier_feed_scope.py: fails on its own and calls nothing. Its real-file case expects
-#   only three topics to name tiers in scripts/declared-idle-topics.yaml; the expectation
-#   predates element-band-events naming its tiers.
 # - Render tests that write the whole chart render, Secret documents included, to a
 #   file of their own (the line of the first such write):
 #     test_electric_max_shapes_render.sh:45, test_element_state_render.sh:45,
@@ -404,6 +401,8 @@ jobs:
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_reset_simulator_discovery.sh
       - name: test_tier_feed_profiled
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_tier_feed_profiled.py
+      - name: test_tier_feed_scope
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_tier_feed_scope.py
 
       - name: No test called a stand-in
         if: always()

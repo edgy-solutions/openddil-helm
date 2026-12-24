@@ -117,8 +117,12 @@ class Scope(unittest.TestCase):
         self.assertEqual(out["asset-element-telemetry"]["tiers"],
                          ["region"])
         self.assertTrue(out["asset-element-telemetry"]["idle_unless_profiled"])
+        # Held on the owning edge's broker and on no bridge list, so idle by
+        # design on a region and on hq.
+        self.assertEqual(out["element-band-events"]["status"], "declared")
+        self.assertEqual(out["element-band-events"]["tiers"], ["region", "hq"])
         scoped = {"effector-events", "munition-tracks",
-                  "asset-element-telemetry"}
+                  "asset-element-telemetry", "element-band-events"}
         for k, v in out.items():
             if k not in scoped:
                 self.assertNotIn("tiers", v, k)
