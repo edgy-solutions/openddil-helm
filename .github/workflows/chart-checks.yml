@@ -21,6 +21,7 @@ on:
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
+      - "scripts/tests/red_check_step_shape.py"
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
@@ -52,6 +53,7 @@ on:
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
+      - "scripts/tests/red_check_step_shape.py"
       - "scripts/tests/test_projector_groups_render.sh"
       - "scripts/tests/test_failure_episodes_wiring_render.sh"
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
@@ -506,6 +508,13 @@ jobs:
           grep -q "FAIL \[pass 5 pullable\]" "$t/pass5-red.log" \
             || { echo "RED CHECK FAILED: the check failed, but not in pass 5"; exit 1; }
           echo "red-check green: pass 5 rejected the pod spec with its pull secret removed"
+
+      # Each red-check above that writes scratch files opens with its own
+      # mktemp folder and the exit trap that removes it, and no step holds a
+      # fixed /tmp name except the declared exceptions. The test reads this
+      # file and plants a fault in copies of it, held in memory.
+      - name: Red-check step shape test
+        run: python3 scripts/tests/red_check_step_shape.py
 
       - name: Release retag test
         run: bash scripts/tests/test_release_retag.sh
