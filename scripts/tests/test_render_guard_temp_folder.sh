@@ -54,7 +54,7 @@
 #      set -e (U9: the failed removal does not stop the end function)
 #   U10 under set -e, a run that made no removal record still ends clean: the end function's read
 #      of the missing record does not stop it, the total line prints and the folder goes
-#   Z1 to Z8  the end check reads gzip and tar files: a gzipped Secret render (Z1), a Secret in the
+#   Z1 to Z17  the end check reads gzip and tar files: a gzipped Secret render (Z1), a Secret in the
 #      second of two gzip members (Z2), a Secret in a tar.gz and in a gzip file inside a tar (Z3)
 #      each fail the run by name; a gzip file cut short fails it as unreadable (Z4); a `git archive`
 #      of the chart's templates passes only with the repository known, and is printed as declared,
@@ -62,7 +62,17 @@
 #      template (Z6); in an archive that holds both, only the file that is not committed is named
 #      (Z7); and a chart packaged by helm into the run's folder, as guard 18 does, is declared, left
 #      in the folder or removed with gone (Z8: needs helm; a template changed and not committed
-#      fails it, since its bytes are then no blob of the repository)
+#      fails it, since its bytes are then no blob of the head commit's tree). In a scratch
+#      repository, bytes only in an older commit, on another branch, staged or loose are named,
+#      and only the file at its head is declared (Z9); of two files of one name in one tar, the
+#      Secret render is named and the committed one declared (Z10). A Secret in the declared record
+#      (Z11), the removal record (Z12) or the drop count (Z13) fails the run by name and is not
+#      printed; a declared record that cannot be read fails it (Z14). A Secret render in bzip2,
+#      xz, lzma, zlib, zip, zstd, 7z or lz4 fails it, named with the format, and one in a tar
+#      file without the ustar mark is named (Z15). A run that declares an older commit with
+#      declare_tree has that commit's files declared and the commit printed, and a ref that is no
+#      commit is refused (Z16); a tree record holding a line that is no commit id fails the run
+#      unprinted (Z17)
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -733,7 +743,7 @@ if [ "$RC" = 0 ] && [ "$(cat "$WORK/U10/seen/record" 2>/dev/null)" = missing ] \
   ok "U10 under set -e, a run with no removal record ends with 0, prints its total and removes its folder"
 else bad "U10 exit $RC, under set -e with no removal record: record $(cat "$WORK/U10/seen/record" 2>/dev/null || echo present), total line $(grep -c -F 'drop_secrets: ' "$WORK/U10/out"), left behind: $(left U10)"; fi
 
-# Z1 to Z7: gzip and tar files. Each Secret is built from $SK by docs_secret and packed in the case's run.
+# Z1 to Z17: gzip, tar and other files. Each Secret is built from $SK by docs_secret and packed in the case's run.
 z_repo=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
 z_q=$(printf '%q' "$z_repo")
 z_case() { # <case> <body>: a run of the guard's lines, then the body, with docs_secret defined
@@ -799,7 +809,102 @@ gone \"\$RUN_TMP/pkg/openddil-demo-0.0.2.tgz\""
       && [ "$(left Z8)" = 0 ]; } || z_fail="$z_fail Z8(exit $RC: a packaged chart was not declared)"
   else z_note=" (Z8 not run: no helm)"; fi
 fi
-if [ -z "$z_fail" ]; then ok "Z gzip and tar files are read: each Secret in one fails the run by name, a cut gzip fails as unreadable, and committed templates in a chart archive are declared, not passed silently$z_note"
+# Z9 and Z10: which bytes are a committed file. A scratch repository outside the run's folder holds
+# c.yaml at its head; o.yaml only in an older commit, s.yaml only on another branch, st.yaml only
+# staged and u.yaml only as a loose object. Each names the kind, and each differs by a last line.
+z_r="$WORK/zrepo"
+z_g() { git -C "$z_r" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+z_mk() { { docs_secret "$SK"; echo "# $2"; } > "$1/$2.yaml"; }  # <folder> <n>: the file n.yaml
+if command -v git > /dev/null 2>&1 && git init -q "$z_r" 2>/dev/null \
+  && z_mk "$z_r" c && z_mk "$z_r" o && z_g add c.yaml o.yaml && z_g commit -q -m one \
+  && z_g rm -q o.yaml && z_g commit -q -m two \
+  && z_g checkout -q -b other && z_mk "$z_r" s && z_g add s.yaml && z_g commit -q -m three && z_g checkout -q - \
+  && z_mk "$z_r" st && z_g add st.yaml && z_mk "$z_r" u && z_g hash-object -w u.yaml > /dev/null && rm "$z_r/u.yaml" \
+  && [ "$(z_g ls-tree --name-only HEAD)" = c.yaml ]; then
+  z_rq=$(printf '%q' "$z_r")
+  z_case Z9 "_SECRET_REPO=$z_rq
+SK=$SK
+$(declare -f z_mk)
+mkdir \"\$RUN_TMP/d\"; for n in c o s st u; do z_mk \"\$RUN_TMP/d\" \"\$n\"; done
+tar -czf \"\$RUN_TMP/refs.tgz\" -C \"\$RUN_TMP/d\" c.yaml o.yaml s.yaml st.yaml u.yaml; rm -r \"\$RUN_TMP/d\""
+  z_named Z9 "refs.tgz :: o.yaml" "refs.tgz :: s.yaml" "refs.tgz :: st.yaml" "refs.tgz :: u.yaml"
+  { grep -q -F -x -- "drop_secrets: declared, not a render: refs.tgz: 1 file(s) in it name the kind and are committed files of this repository" "$WORK/Z9/out" \
+    && ! grep -q -F 'refs.tgz :: c.yaml' "$WORK/Z9/out"; } || z_fail="$z_fail Z9(the head file named, or not declared)"
+  # Z10: two files of one name in one tar, a Secret render first and the committed c.yaml second
+  z_case Z10 "_SECRET_REPO=$z_rq
+SK=$SK
+$(declare -f z_mk)
+mkdir \"\$RUN_TMP/d1\" \"\$RUN_TMP/d2\"; docs_secret $SK > \"\$RUN_TMP/d1/c.yaml\"; z_mk \"\$RUN_TMP/d2\" c
+tar -cf \"\$RUN_TMP/same.tar\" -C \"\$RUN_TMP/d1\" c.yaml -C \"\$RUN_TMP/d2\" c.yaml; rm -r \"\$RUN_TMP/d1\" \"\$RUN_TMP/d2\""
+  z_named Z10 "same.tar :: c.yaml"
+  grep -q -F -x -- "drop_secrets: declared, not a render: same.tar: 1 file(s) in it name the kind and are committed files of this repository" "$WORK/Z10/out" \
+    || z_fail="$z_fail Z10(the committed one of the two not declared)"
+  # Z16: a run that declares the older commit: o.yaml is declared, s.yaml still named; a ref that is
+  # no commit is refused
+  z_case Z16 "_SECRET_REPO=$z_rq
+SK=$SK
+$(declare -f z_mk)
+declare_tree HEAD~1 || exit 8
+declare_tree no-such-ref 2> \"\$SEEN/bad\" && exit 7
+mkdir \"\$RUN_TMP/d\"; for n in o s; do z_mk \"\$RUN_TMP/d\" \"\$n\"; done
+tar -czf \"\$RUN_TMP/old.tgz\" -C \"\$RUN_TMP/d\" o.yaml s.yaml; rm -r \"\$RUN_TMP/d\""
+  z_named Z16 "old.tgz :: s.yaml"
+  z_one=$(z_g rev-parse HEAD~1)
+  { grep -q -F -x -- "drop_secrets: declared, not a render: old.tgz: 1 file(s) in it name the kind and are committed files of this repository" "$WORK/Z16/out" \
+    && grep -q -F -x -- "drop_secrets: declared commit, whose files are committed too: $z_one" "$WORK/Z16/out" \
+    && ! grep -q -F 'old.tgz :: o.yaml' "$WORK/Z16/out" \
+    && grep -q -F -x -- 'declare_tree: no-such-ref is not a commit of this repository' "$WORK/Z16/seen/bad"; } \
+    || z_fail="$z_fail Z16(the declared commit not taken or not printed, or a bad ref taken)"
+else z_note="$z_note (Z9, Z10 and Z16 not run: no git, or the scratch repository could not be made)"; fi
+# Z11 to Z14: the bookkeeping files are read like any other file, and a record that names the kind
+# is named, never printed. Z11 the declared record, Z12 the removal record, Z13 the drop count;
+# Z14 a declared record that is a folder, and so cannot be read.
+z_case Z11 "docs_secret $SK > \"\$RUN_TMP/.secret-declared\""
+z_named Z11 .secret-declared "(the declared record held a line not in its form: none of it is printed)"
+grep -q -F 'declared, not a render' "$WORK/Z11/out" && z_fail="$z_fail Z11(the record printed)"
+z_case Z12 "docs_secret $SK > \"\$RUN_TMP/.secret-left\""
+z_named Z12 .secret-left
+z_case Z13 "docs_secret $SK > \"\$RUN_TMP/.secret-drops\""
+z_named Z13 .secret-drops "(the drop count could not be read)"
+z_case Z14 "mkdir \"\$RUN_TMP/.secret-declared\""
+z_named Z14 "(the declared record could not be read)"
+# Z17: a tree record with a line that is no commit id fails the run, and none of it is printed
+z_case Z17 "printf 'not-a-commit\\n' > \"\$RUN_TMP/.secret-trees\""
+z_named Z17 "(the tree record held a line not in its form: none of it is printed)"
+grep -q -F 'not-a-commit' "$WORK/Z17/out" && z_fail="$z_fail Z17(the record printed)"
+# Z15: a Secret render in another compressed or archive format fails the run, named with the format;
+# a tar file without the ustar mark is read. zstd, 7z and lz4 are their first bytes, then the render.
+z_pack() { # <format> <in> <out>
+  "$PY" -I -c 'import bz2, io, lzma, sys, tarfile, zipfile, zlib
+fmt, src, dst = sys.argv[1:4]
+raw = open(src, "rb").read()
+if fmt == "bzip2": out = bz2.compress(raw)
+elif fmt == "xz": out = lzma.compress(raw)
+elif fmt == "lzma": out = lzma.compress(raw, format=lzma.FORMAT_ALONE)
+elif fmt == "zlib": out = zlib.compress(raw)
+elif fmt == "zip":
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z: z.writestr("s.yaml", raw)
+    out = b.getvalue()
+elif fmt == "v7tar":
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        i = tarfile.TarInfo("s.yaml"); i.size = len(raw); t.addfile(i, io.BytesIO(raw))
+    h = bytearray(b.getvalue()); h[257:265] = bytes(8); h[148:156] = b" " * 8
+    h[148:156] = b"%06o\0 " % sum(h[:512]); out = bytes(h)
+else: out = {"zstd": b"\x28\xb5\x2f\xfd", "7z": b"7z\xbc\xaf\x27\x1c", "lz4": b"\x04\x22\x4d\x18"}[fmt] + raw
+open(dst, "wb").write(out)' "$@"
+}
+z_case Z15 "$(declare -f z_pack)
+docs_secret $SK > \"\$RUN_TMP/s.yaml\"
+for f in bzip2 xz lzma zlib zip zstd 7z lz4 v7tar; do z_pack \"\$f\" \"\$RUN_TMP/s.yaml\" \"\$RUN_TMP/s.\$f\" || exit 9; done
+rm \"\$RUN_TMP/s.yaml\""
+z_named Z15 "s.bzip2 (refused: bzip2, a format the end check does not read)" "s.xz (refused: xz, a format the end check does not read)" \
+  "s.lzma (refused: lzma, a format the end check does not read)" "s.zlib (refused: zlib, a format the end check does not read)" \
+  "s.zip (refused: zip, a format the end check does not read)" "s.zstd (refused: zstd, a format the end check does not read)" \
+  "s.7z (refused: 7z, a format the end check does not read)" "s.lz4 (refused: lz4, a format the end check does not read)" \
+  "s.v7tar :: s.yaml"
+if [ -z "$z_fail" ]; then ok "Z gzip and tar files are read: each Secret in one fails the run by name, a cut gzip fails as unreadable, committed templates in a chart archive are declared, not passed silently, and only by their own bytes in the head commit; the bookkeeping files are read and never printed whole; other formats are refused by name$z_note"
 else bad "Z failed for:$z_fail"; fi
 
 # R: the chart's own Secrets. Rendered with every template that can emit a Secret turned on, held

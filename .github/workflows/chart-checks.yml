@@ -282,17 +282,21 @@ jobs:
             || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
           echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 and no case but Y1, U9 and U10 (end stops), and K seen as another case (end stops with a raw write); Y3 not run (quit ignored); the order line (markers swapped)"
 
-      # Thirteen plants on the Secret filter and its end check, each of which must exit non-zero AND print its
+      # Nineteen plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
       # (3) the end check that finds nothing: L; (4) the walk that misses SecretList: M; (5) gone that
       # removes without reading: O; (6) a filter that keeps every document: M; (7) the chunk decision that
       # always keeps, so only the filter's own final check stands: T; (8) the text test that looks for a
-      # misspelt key: S; (9) no count of dropped Secrets: N; (10) the end check's folder removal left
-      # bare, so under set -e its failure stops the end check: U9; (11) the end check's read of the
-      # removal record moved last in its group, so a missing record fails the read under set -e and
-      # pipefail and stops the end check: U10; (12) the end check that skips gzip files again: Z;
-      # (13) archive files excepted whether or not the repository holds them: Z. U9 is not run as
-      # root, so on a runner that runs as root the rm-stops plant passes and this step fails.
+      # misspelt key: S; (9) no count of dropped Secrets: N; (10) the end check's folder removal
+      # left bare, so under set -e its failure stops the end check: U9; (11) the end check's read of
+      # the removal record moved last in its group, so a missing record fails the read under set -e
+      # and pipefail and stops the end check: U10; and, each naming its case in the Z line:
+      # (12) the end check that skips gzip files again: Z1; (13) every file inside an archive excepted: Z3;
+      # (14) a file excepted when any object of the repository holds its bytes: Z9; (15) one id per name
+      # in an archive: Z10; (16) the declared record skipped by the end check: Z11; (17) the declared
+      # record printed whatever it holds: Z11; (18) the removal record printed though it names the kind:
+      # Z12; (19) other compressed formats read as plain bytes: Z15. U9 is not run as root, so on a runner
+      # that runs as root the rm-stops plant passes and this step fails.
       - name: Render guard Secret filter red-check
         run: |
           t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
@@ -308,19 +312,29 @@ jobs:
           sed '/# the text test$/s/kind/kxnd/' "$g" > "$t/guard-text-pattern.sh"
           sed '/# the drop count$/s/dropped/0/' "$g" > "$t/guard-no-count.sh"
           sed 's/^  rm -rf "\$1" || :  # the removal: /  rm -rf "$1"  # the removal: /' "$g" > "$t/guard-rm-stops.sh"
-          sed 's/^secret_left_run() { { cat "\$1\/.secret-left" 2>\/dev\/null; secret_left "\$1"; } | sort -u; }$/secret_left_run() { { secret_left "$1"; cat "$1\/.secret-left" 2>\/dev\/null; } | sort -u; }/' "$g" > "$t/guard-record-last.sh"
+          sed 's/^    { cat "\$1\/.secret-left" 2>\/dev\/null; \(.*\); } | sort -u$/    { \1; cat "$1\/.secret-left" 2>\/dev\/null; } | sort -u/' "$g" > "$t/guard-record-last.sh"
           sed 's/^        if raw\[:2\] == b"\\x1f\\x8b":$/        if False:/' "$g" > "$t/guard-gzip-skip.sh"
-          sed 's/^            if lab in ids and ids\[lab\] in have:$/            if lab in ids:/' "$g" > "$t/guard-except-all.sh"
-          for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N rm-stops:U9 record-last:U10 gzip-skip:Z except-all:Z; do
-            n=${p%%:*}; c=${p#*:}
+          sed 's/^            if lab != name and blob_id(b) in head_ids():  # inside an archive; each file by its own bytes$/            if lab != name:/' "$g" > "$t/guard-except-all.sh"
+          sed 's/and blob_id(b) in head_ids():/and subprocess.run(["git", "-C", repo, "cat-file", "-e", blob_id(b)], stderr=subprocess.DEVNULL).returncode == 0:/' "$g" > "$t/guard-any-blob.sh"
+          sed 's/and blob_id(b) in head_ids():/and blob_id(dict(hits)[lab]) in head_ids():/' "$g" > "$t/guard-same-name.sh"
+          sed 's/^    files=\$(find "\$p" -type f -print 2>\/dev\/null) \\$/    files=$(find "$p" -type f ! -path "$RUN_TMP\/.secret-declared" -print 2>\/dev\/null) \\/' "$g" > "$t/guard-record-skip.sh"
+          sed '/# the declared record in its form$/s/elif .*; then/elif false; then/' "$g" > "$t/guard-declared-printed.sh"
+          sed '/# the removal record named$/s/if .*; then/if false; then/' "$g" > "$t/guard-left-printed.sh"
+          sed 's/^        if fmt:  # refused by name$/        if False:/' "$g" > "$t/guard-refuse-skip.sh"
+          # name:line[:case]: the plant must fail the test with its line, and, given a case, name that case in it
+          for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N rm-stops:U9 record-last:U10 \
+              gzip-skip:Z:Z1 except-all:Z:Z3 any-blob:Z:Z9 same-name:Z:Z10 record-skip:Z:Z11 declared-printed:Z:Z11 left-printed:Z:Z12 refuse-skip:Z:Z15; do
+            n=${p%%:*}; c=${p#*:}; z=${c#*:}; c=${c%%:*}
             cmp -s "$g" "$t/guard-$n.sh" \
               && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
             if GUARD="$t/guard-$n.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$n.log" 2>&1; then
               cat "$t/guard-$n.log"; echo "RED CHECK FAILED: the plant passed ($n)"; exit 1; fi
             grep -qF -- "FAIL $c " "$t/guard-$n.log" \
               || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but without the $c line ($n)"; exit 1; }
+            [ "$z" = "$c" ] || grep -qF -- " $z(" "$t/guard-$n.log" \
+              || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but not in case $z ($n)"; exit 1; }
           done
-          echo "red-check green: thirteen plants, each failing its case (K K L M O M T S N U9 U10 Z Z)"
+          echo "red-check green: nineteen plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z15)"
 
       # Two plants on guard 19's URL count, each of which runs the whole guard on a copy kept in scripts/
       # (the guard finds the chart from its own folder), and each of which must exit non-zero AND print its

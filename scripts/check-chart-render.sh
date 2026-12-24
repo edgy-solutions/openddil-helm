@@ -60,15 +60,27 @@ set -uo pipefail
 #     holds a Secret or cannot be read, a folder cannot be listed, there is no Python or no yaml
 #     module, a refusal or a failed removal record was written, the drop count cannot be read, the
 #     run's folder is gone, or the folder cannot be removed. The three bookkeeping files are
-#     skipped at the top of the folder only. A guard that already failed keeps its own exit code.
+#     read like any other file: one that names the kind fails the run by name, and the removal
+#     record is then not printed. The declared record is printed only when every line of it is
+#     in its form, and fails the run when it is not. A guard that already failed keeps its own
+#     exit code.
 #   - A gzip file is unpacked and read, every gzip member of it. A tar file, packed or not, is read
 #     one file at a time, and one inside another the same way, and a hit is named as
-#     `archive :: file`. A gzip or tar file that cannot be unpacked fails the run as unreadable.
-#     One exception: a file inside an archive whose bytes are a blob this repository holds is a
-#     committed file (a chart's template source), not a render. It is not named, it does not fail
-#     the run, and the run prints each archive that held one, with the count, as declared. A
-#     packaged chart and a `git archive` of the chart are such archives. With no repository (no git,
-#     or a copy of these lines outside one) nothing is excepted, and such an archive fails the run.
+#     `archive :: file`. A tar file without the ustar mark is read when its header checksum is
+#     right. A gzip or tar file that cannot be unpacked fails the run as unreadable. A file in any
+#     other compressed or archive format that the end check knows by its first bytes (bzip2, xz,
+#     lzma, zstd, lz4, lzip, compress, zlib, zip, 7z, rar, ar, cpio, cab, xar) fails the run,
+#     named with its format; one in a format it does not know is read as plain bytes.
+#     One exception: a file inside an archive whose bytes are a blob of the head commit's tree is
+#     a committed file (a chart's template source), not a render. Each file is matched by its own
+#     bytes. It is not named, it does not fail the run, and the run prints each archive that held
+#     one, with the count, as declared. A packaged chart and a `git archive` of the chart are such
+#     archives. A run that packs an older commit names it with `declare_tree <ref>`; its files then
+#     count too, and the run prints the commit. The record of these commits is read and checked
+#     like the declared record. A blob only on another ref, in an older commit not declared, staged
+#     or loose is not excepted, so a chart packaged from a locally edited template that names the
+#     kind fails the run until the edit is committed. With no repository (no git, or a copy of
+#     these lines outside one) nothing is excepted, and such an archive fails the run.
 #   - scripts/tests/test_render_guard_temp_folder.sh fails when a render is written without the
 #     filter (redirect, tee, or a render held in a variable), when a removal does not go through
 #     `gone`, when the end check misses a Secret left in the folder, when the filter keeps a Secret
@@ -192,6 +204,38 @@ elif mode == "find":
     root = sys.argv[2].rstrip("/") + "/"
     repo = sys.argv[3] if len(sys.argv) > 3 else ""
     declared = sys.argv[4] if len(sys.argv) > 4 else ""
+    trees = sys.argv[5] if len(sys.argv) > 5 else ""
+    OTHER = ((b"\xfd7zXZ\x00", "xz"), (b"\x5d\x00\x00", "lzma"), (b"\x28\xb5\x2f\xfd", "zstd"),
+             (b"\x04\x22\x4d\x18", "lz4"), (b"LZIP", "lzip"), (b"\x1f\x9d", "compress"), (b"\x1f\xa0", "compress"),
+             (b"\x78\x01", "zlib"), (b"\x78\x9c", "zlib"), (b"\x78\xda", "zlib"), (b"PK\x03\x04", "zip"),
+             (b"PK\x05\x06", "zip"), (b"PK\x07\x08", "zip"), (b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!\x1a\x07", "rar"),
+             (b"!<arch>\n", "ar"), (b"070707", "cpio"), (b"070701", "cpio"), (b"070702", "cpio"),
+             (b"\xc7\x71", "cpio"), (b"\x71\xc7", "cpio"), (b"MSCF", "cab"), (b"xar!", "xar"))  # by first bytes
+
+    class Refused(Exception):
+        pass
+
+    def other_format(raw):
+        # the name of a compressed or archive format the end check does not read, or ""
+        if raw[:3] == b"BZh" and raw[3:4] in (b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9") \
+                and raw[4:10] in (b"\x31\x41\x59\x26\x53\x59", b"\x17\x72\x45\x38\x50\x90"):
+            return "bzip2"
+        for magic, fmt in OTHER:
+            if raw.startswith(magic):
+                return fmt
+        return ""
+
+    def tar_file(raw):
+        # a tar file: the ustar mark, or an older header whose checksum is right
+        if len(raw) < 512:
+            return False
+        if raw[257:262] == b"ustar":
+            return True
+        f = raw[148:156].replace(b"\0", b" ").strip()
+        if not f or f.strip(b"01234567"):
+            return False
+        h = raw[:148] + b" " * 8 + raw[156:512]
+        return int(f, 8) in (sum(h), sum(c - 256 if c > 127 else c for c in h))
 
     def leaves(raw, label, depth):
         # (label, bytes) per file to read: a gzip file unpacked, a tar file one file at a time
@@ -199,32 +243,49 @@ elif mode == "find":
             raise ValueError("archives nested too deep")
         if raw[:2] == b"\x1f\x8b":
             return leaves(gzip.decompress(raw), label, depth + 1)
-        if len(raw) >= 262 and raw[257:262] == b"ustar":
+        if tar_file(raw):
             out = []
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
                 for m in tf:
                     if m.isfile():
                         out.extend(leaves(tf.extractfile(m).read(), label + " :: " + m.name, depth + 1))
             return out
+        fmt = other_format(raw)
+        if fmt:  # refused by name
+            raise Refused(label, fmt)
         return [(label, raw)]
 
-    def committed(blobs):
-        # the blob ids, of those given, that the repository holds; none without one
-        if not repo or not blobs:
-            return set()
-        try:
-            r = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], input=("\n".join(blobs) + "\n").encode("ascii"),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
-        except Exception:
-            return set()
-        if r.returncode != 0:
-            return set()
+    head = []
+
+    def head_ids():
+        # the blob ids in the tree of the head commit, and of each commit a run declared with
+        # declare_tree, read once; none without a repository. Bytes found only on another ref, in an
+        # older commit not declared, staged or loose are not a committed file.
+        if head:
+            return head[0]
         have = set()
-        for ln in r.stdout.decode("ascii", "replace").splitlines():
-            f = ln.split()
-            if len(f) == 3 and f[1] == "blob":
-                have.add(f[0])
+        refs = ["HEAD"]
+        try:
+            with open(trees, encoding="ascii") as fh:
+                refs.extend(ln for ln in fh.read().split("\n") if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", ln))
+        except Exception:
+            pass  # no record, or one the end of the run fails on
+        for ref in refs if repo else []:
+            try:
+                r = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", ref],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+            except Exception:
+                continue
+            if r.returncode == 0:
+                for ent in r.stdout.split(b"\0"):
+                    f = ent.split(b"\t", 1)[0].split()
+                    if len(f) == 3 and f[1] == b"blob":
+                        have.add(f[2].decode("ascii", "replace"))
+        head.append(have)
         return have
+
+    def blob_id(b):
+        return hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest()
 
     for p in data.decode("utf-8", "replace").split("\n"):
         if not p:
@@ -238,15 +299,15 @@ elif mode == "find":
             continue
         try:
             hits = [(lab, b) for lab, b in leaves(raw, name, 0) if file_secret(b)]
+        except Refused as e:
+            print(e.args[0] + " (refused: " + e.args[1] + ", a format the end check does not read)")
+            continue
         except Exception:
             print(name + " (unreadable)")
             continue
-        inner = [(lab, b) for lab, b in hits if lab != name]  # files inside an archive
-        ids = {lab: hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest() for lab, b in inner}
-        have = committed(sorted(set(ids.values())))
         kept = 0
-        for lab, _ in hits:
-            if lab in ids and ids[lab] in have:
+        for lab, b in hits:
+            if lab != name and blob_id(b) in head_ids():  # inside an archive; each file by its own bytes
                 kept += 1  # a committed file, not a render
             else:
                 print(lab)
@@ -278,15 +339,32 @@ secret_left() { # $@ = files or folders in the run's folder -> one line, names o
   local p files
   for p in "$@"; do
     [ -e "$p" ] || continue
-    files=$(find "$p" -type f ! -path "$RUN_TMP/.secret-drops" ! -path "$RUN_TMP/.secret-left" ! -path "$RUN_TMP/.secret-declared" -print 2>/dev/null) \
+    files=$(find "$p" -type f -print 2>/dev/null) \
       || printf '%s (could not be listed)\n' "${p#"$RUN_TMP"/}"
     [ -n "$files" ] || continue
     if [ -z "$_SECRET_PY" ]; then echo "(no Python for the YAML reader: nothing was read)"; continue; fi
-    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" find "$RUN_TMP" "$_SECRET_REPO" "$RUN_TMP/.secret-declared" 2>/dev/null \
+    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" find "$RUN_TMP" "$_SECRET_REPO" "$RUN_TMP/.secret-declared" "$RUN_TMP/.secret-trees" 2>/dev/null \
       || echo "(the YAML reader failed: nothing was read)"
   done | sort -u
 }
-secret_left_run() { { cat "$1/.secret-left" 2>/dev/null; secret_left "$1"; } | sort -u; }
+secret_left_run() { # the end check's names and the removal record's lines, once each; a removal
+                    # record that names the kind, or cannot be read, is named and not printed
+  local found
+  found=$(secret_left "$1")
+  if printf '%s\n' "$found" | grep -q -E '^\.secret-left( |$)'; then  # the removal record named
+    printf '%s\n' "$found"
+  else
+    { cat "$1/.secret-left" 2>/dev/null; [ -z "$found" ] || printf '%s\n' "$found"; } | sort -u
+  fi
+}
+declare_tree() { # $1 = a commit of this repository that an archive in the run's folder is made from:
+                 # the end check takes the files of its tree as committed too, and prints the commit
+  local c
+  [ -n "$_SECRET_REPO" ] && c=$(git -C "$_SECRET_REPO" rev-parse -q --verify "$1^{commit}" 2>/dev/null) && [ -n "$c" ] \
+    || { echo "declare_tree: $1 is not a commit of this repository" >&2; return 1; }
+  { printf '%s\n' "$c" >> "$RUN_TMP/.secret-trees"; } 2>/dev/null \
+    || { echo "declare_tree: the tree record cannot be written" >&2; return 1; }
+}
 gone() { # $@ = files or folders in the run's folder: read for a Secret as the end check reads, then removed
   if ! secret_left "$@" >> "$RUN_TMP/.secret-left"; then
     echo "gone: the removal record cannot be written; nothing was removed" >&2
@@ -296,11 +374,23 @@ gone() { # $@ = files or folders in the run's folder: read for a Secret as the e
   rm -rf -- "$@"
 }
 run_tmp_end() { # $1 = the run's folder
-  local rc=$? left total declared
+  local rc=$? left total declared trees
   left=$(secret_left_run "$1")
   declared=""
   if [ -e "$1/.secret-declared" ]; then  # a test, not a bare read: the trap runs under set -e too
-    declared=$(sort -u "$1/.secret-declared" 2>/dev/null) || left="${left:+$left$'\n'}(the declared record could not be read)"
+    if ! declared=$(sort -u "$1/.secret-declared" 2>/dev/null); then
+      declared=""; left="${left:+$left$'\n'}(the declared record could not be read)"
+    elif printf '%s\n' "$declared" | grep -q -v -x -E '[A-Za-z0-9._/+-]+: [0-9]+ file\(s\) in it name the kind and are committed files of this repository'; then  # the declared record in its form
+      declared=""; left="${left:+$left$'\n'}(the declared record held a line not in its form: none of it is printed)"
+    fi
+  fi
+  trees=""
+  if [ -e "$1/.secret-trees" ]; then
+    if ! trees=$(sort -u "$1/.secret-trees" 2>/dev/null); then
+      trees=""; left="${left:+$left$'\n'}(the tree record could not be read)"
+    elif printf '%s\n' "$trees" | grep -q -v -x -E '[0-9a-f]{40}([0-9a-f]{24})?'; then  # the tree record in its form
+      trees=""; left="${left:+$left$'\n'}(the tree record held a line not in its form: none of it is printed)"
+    fi
   fi
   [ -d "$1" ] || left="${left:+$left$'\n'}(the run's folder is gone: nothing was read)"
   [ "$_GONE_FAILED" != 1 ] || left="${left:+$left$'\n'}(a removal record could not be written)"
@@ -314,6 +404,7 @@ run_tmp_end() { # $1 = the run's folder
   fi
   rm -rf "$1" || :  # the removal: under set -e a failure here would stop this function unsaid
   echo "drop_secrets: $total"
+  [ -z "$trees" ] || printf '%s\n' "$trees" | sed 's/^/drop_secrets: declared commit, whose files are committed too: /'
   [ -z "$declared" ] || printf '%s\n' "$declared" | sed 's/^/drop_secrets: declared, not a render: /'
   if [ -e "$1" ]; then
     echo "FAIL: this run's temp folder could not be removed" >&2

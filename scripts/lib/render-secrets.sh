@@ -22,9 +22,12 @@
 #   - A test removes a render before the end with `gone`, not `rm`, so the end check reads it first.
 #   - A chart copied into the folder goes through `copy_chart`. The end check reads a template that
 #     names the Secret kind as a Secret, so a plain copy of the chart fails the run.
-#   - The end check unpacks and reads gzip and tar files. A chart archive (a packaged chart, or a
-#     `git archive` of the chart) passes only because the templates in it are committed files of
-#     this repository, and the run prints each such archive as declared.
+#   - The end check unpacks and reads gzip and tar files, and fails a run on a file in another
+#     compressed or archive format it knows. A chart archive (a packaged chart, or a `git archive`
+#     of the chart) passes only because the templates in it are files of the head commit's tree,
+#     and the run prints each such archive as declared. A chart packaged from a template edited
+#     but not committed fails the run. A test that archives an older commit names it first with
+#     `declare_tree <ref>`, and the run prints that commit.
 #   - The sweep (scripts/tests/test_render_tests_filter_secrets.sh) reads a test's text. A render
 #     written by a copy, an archive tool or the chart tool's output-folder flag is not seen there:
 #     only this end check catches it, and only while the file is in the run's folder.

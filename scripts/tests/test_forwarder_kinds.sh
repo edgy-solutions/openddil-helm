@@ -34,10 +34,12 @@ FAIL=0
 
 # The base chart stays a gzip archive, which helm renders as it is. Its templates that name the
 # Secret kind are needed (they also hold Deployments that A and C compare). The end check reads
-# the archive's files, and declares those templates: they are committed files of this repository
-# (BASE_REF's), not renders.
+# the archive's files, and declares those templates: declare_tree names BASE_REF, whose files they
+# are, and the end check prints it. Without it, two of them are no file of the head commit and
+# fail the run.
 ( cd "$HERE/../.." && git archive --format=tar.gz "$BASE_REF" openddil-demo 2>/dev/null ) > "$TMP/base.tgz"
 tar -tzf "$TMP/base.tgz" openddil-demo/Chart.yaml >/dev/null 2>&1 || { echo "SKIP: no $BASE_REF to compare against"; exit 2; }
+declare_tree "$BASE_REF" || { echo "FAIL: $BASE_REF could not be declared to the end check"; exit 1; }
 BASE="$TMP/base.tgz"
 
 cat > "$TMP/b.yaml" <<'YEOF'
