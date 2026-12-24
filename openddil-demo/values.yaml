@@ -201,8 +201,11 @@ persistence:
   # SCOPE, stated rather than left implicit: the emptyDirs that hold a
   # component's own data are bounded -- these two, the tier node's Postgres
   # and Restate (tierNode.*.useEmptyDir, bounded by their storageSize) and
-  # the egress stand-in (egress.stubSink.dataSizeLimit). Each of those
-  # sizes must be a number with a unit, or the render stops. The chart's
+  # the egress stand-in (egress.stubSink.dataSizeLimit). When its emptyDir
+  # is rendered, each of those five sizes must be a number above zero with
+  # a unit, such as 8Gi or 1.5Gi, or the render stops. With the emptyDir
+  # off, a size goes only to its PVC request, and the chart does not check
+  # it there. The chart's
   # other emptyDirs have no limit. They hold bundle-asset and config copies
   # that init containers make before the component starts. That is a
   # statement about what the components do, not something the chart

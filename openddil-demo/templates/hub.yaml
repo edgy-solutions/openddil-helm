@@ -302,7 +302,7 @@ spec:
         # eviction of whichever pods happen to be using the most space.
         - name: data
           emptyDir:
-            sizeLimit: {{ .Values.persistence.restateSize }}
+            sizeLimit: {{ include "openddil.scratchSizeLimit" (dict "value" .Values.persistence.restateSize "key" "persistence.restateSize" "when" "persistence.restateUseEmptyDir is true" "what" "the hub Restate's scratch data volume") }}
         {{- end }}
   {{- if not .Values.persistence.restateUseEmptyDir }}
   volumeClaimTemplates:

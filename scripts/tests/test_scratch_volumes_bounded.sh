@@ -27,8 +27,10 @@
 #      name twice; every listed name is seen without a limit in at least one
 #      render, and every listed template uses that name without a limit in
 #      the sources (a line or a template nothing uses is stale and fails).
-#   E. Each scratch size refuses the render when it is emptied, when it is a
-#      word, and when it is a bare number, and the message names the value.
+#   E. Each scratch size refuses the render when it is emptied, a word, a
+#      bare number, zero, or a whole number with a leading zero, and the
+#      message names the value. Each renders 0.5Gi, a decimal below one, as
+#      the limit of the data volume on every workload it bounds.
 #
 # What this does not see: a new volume that reuses a listed name inside one of
 # that name's listed templates passes, as the list's own header says.
@@ -271,7 +273,7 @@ data_case tier-restate '^StatefulSet/t-tier-restate-' --set tierNode.enabled=tru
   --set tierNode.restate.useEmptyDir=true
 data_case stand-in '^Deployment/t-egress-stub-sink$' --set releasability.enabled=true --set egress.stubSink.enabled=true
 
-# --- E: a size that is not a size fails the render ------------------------------
+# --- E: a size that is not a size fails the render; one that is renders ------------------------------
 bad_case() { # LABEL WANT-TEXT ALSO-WANT-TEXT [helm args]; ALSO-WANT-TEXT may be ""
   local label="$1" want="$2" also="$3"; shift 3
   if helm template t "$CHART" "$@" >/dev/null 2>"$TMP/$label.err"; then
@@ -282,12 +284,23 @@ bad_case() { # LABEL WANT-TEXT ALSO-WANT-TEXT [helm args]; ALSO-WANT-TEXT may be
     fail "E $label: the render failed, but not naming $want${also:+ and saying $also}: $(head -c 200 "$TMP/$label.err" | tr '\n' ' ')"
   fi
 }
+good_case() { # LABEL KEY VALUE WORKLOAD-PATTERN [helm args]
+  local label="$1" key="$2" val="$3" pat="$4"; shift 4
+  local out n got
+  out="$(volumes "$label" "$@" --set "$key=$val")" || { fail "E $label: the render failed with $key=$val: $(head -c 300 "$TMP/$label.err" | tr '\n' ' ')"; return; }
+  n="$(printf '%s\n' "$out" | awk -v p="$pat" '$1=="WL" && $2 ~ p' | grep -c .)"
+  got="$(printf '%s\n' "$out" | awk -v p="$pat" -v v="$val" '$1=="VOL" && $2 ~ p && $3=="data" && $4==v' | grep -c .)"
+  if [ "$n" -ge 1 ] && [ "$got" = "$n" ]; then pass "E $label: $key=$val renders as the limit of the data volume on each of $n workload(s)"
+  else fail "E $label: want $key=$val as the limit of the data volume on each workload on $pat, and at least one workload; got $got of $n"; fi
+}
 UNIT="so it must be a number with a unit"
 for c in \
-  "tier-postgres|tierNode.postgres.storageSize|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.postgres.useEmptyDir=true" \
-  "tier-restate|tierNode.restate.storageSize|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.restate.useEmptyDir=true" \
-  "stand-in|egress.stubSink.dataSizeLimit|--set releasability.enabled=true --set egress.stubSink.enabled=true"; do
-  IFS='|' read -r what key args <<EOF
+  "tier-postgres|tierNode.postgres.storageSize|^StatefulSet/t-tier-pg-|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.postgres.useEmptyDir=true" \
+  "tier-restate|tierNode.restate.storageSize|^StatefulSet/t-tier-restate-|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.restate.useEmptyDir=true" \
+  "stand-in|egress.stubSink.dataSizeLimit|^Deployment/t-egress-stub-sink$|--set releasability.enabled=true --set egress.stubSink.enabled=true" \
+  "broker|persistence.redpandaSize|^StatefulSet/t-redpanda-|--set persistence.redpandaUseEmptyDir=true" \
+  "hub-restate|persistence.restateSize|^StatefulSet/t-restate-server$|--set persistence.restateUseEmptyDir=true"; do
+  IFS='|' read -r what key wl args <<EOF
 $c
 EOF
   # shellcheck disable=SC2086 # args is a list of words on purpose
@@ -296,6 +309,12 @@ EOF
   bad_case "word-$what" "$key is \"eight\": " "$UNIT" $args --set "$key=eight"
   # shellcheck disable=SC2086
   bad_case "number-$what" "$key is \"8\": " "$UNIT" $args --set "$key=8"
+  # shellcheck disable=SC2086
+  bad_case "zero-$what" "$key is \"0Gi\": " "so it must be more than zero" $args --set "$key=0Gi"
+  # shellcheck disable=SC2086
+  bad_case "leading-zero-$what" "$key is \"08Gi\": " "$UNIT" $args --set "$key=08Gi"
+  # shellcheck disable=SC2086
+  good_case "decimal-$what" "$key" 0.5Gi "$wl" $args
 done
 
 # --- L, second half: no stale line -------------------------------------------

@@ -318,7 +318,7 @@ spec:
       volumes:
         - name: data
           emptyDir:
-            sizeLimit: {{ $.Values.persistence.redpandaSize }}
+            sizeLimit: {{ include "openddil.scratchSizeLimit" (dict "value" $.Values.persistence.redpandaSize "key" "persistence.redpandaSize" "when" "persistence.redpandaUseEmptyDir is true" "what" "the broker's scratch data volume") }}
       {{- end }}
   {{- if not $.Values.persistence.redpandaUseEmptyDir }}
   volumeClaimTemplates:
@@ -631,7 +631,7 @@ spec:
       volumes:
         - name: data
           emptyDir:
-            sizeLimit: {{ .Values.persistence.redpandaSize }}
+            sizeLimit: {{ include "openddil.scratchSizeLimit" (dict "value" .Values.persistence.redpandaSize "key" "persistence.redpandaSize" "when" "persistence.redpandaUseEmptyDir is true" "what" "the broker's scratch data volume") }}
       {{- end }}
   {{- if not .Values.persistence.redpandaUseEmptyDir }}
   volumeClaimTemplates:
