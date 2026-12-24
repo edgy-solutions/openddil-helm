@@ -468,6 +468,25 @@ grep -q 'entity-check-canary\|kind: Sec''ret' <<<"$out" && fail "10: the Secret 
 [ -z "$(ls -A "$M/fail-tmp")" ] && pass "10: it leaves no file behind" \
   || fail "10: it left $(ls -A "$M/fail-tmp" | wc -l) file(s) behind"
 
+# ===========================================================================
+# case 11 -- a render that fails when the guard's filter cannot be loaded:
+# the checker gives 3, says the error text is not printed, prints none of
+# it, and leaves no file behind. The same stand-in chart tool as case 10;
+# RENDER_GUARD names a file that does not exist, so the loader refuses.
+# ===========================================================================
+mkdir "$M/noload-tmp"
+out="$(PATH="$M/fail-bin:$PATH" TMPDIR="$M/noload-tmp" RENDER_GUARD="$M/no-such-guard.sh" \
+  "$CHECK" "$CHART" 2>&1 >/dev/null)"; rc=$?
+[ "$rc" -eq 3 ] && pass "11: a failed render with no filter gives 3" || fail "11: rc=$rc, expected 3 -- output: $out"
+grep -q -F -x 'NOT RUN: helm template failed:' <<<"$out" \
+  && grep -q -F -x '(the error text is not printed: the Secret filter could not be loaded)' <<<"$out" \
+  && pass "11: it says the error text is not printed" || fail "11: no note that the error text is not printed -- output: $out"
+grep -q 'Error: line\|entity-check-canary\|kind: Sec''ret' <<<"$out" \
+  && fail "11: error text was printed with no filter -- output: $out" \
+  || pass "11: no error text is printed with no filter"
+[ -z "$(ls -A "$M/noload-tmp")" ] && pass "11: it leaves no file behind" \
+  || fail "11: it left $(ls -A "$M/noload-tmp" | wc -l) file(s) behind"
+
 echo
 if [ "$FAIL" -eq 0 ]; then
   echo "test_entity_assignment.sh: ALL PASS"
