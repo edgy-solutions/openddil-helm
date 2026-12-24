@@ -2,7 +2,8 @@
 # ===========================================================================
 # test_tier_relay_parent.sh -- every broker address a relay, bridge or proxy
 # dials is a rendered Service with that port, and a tier whose parent names
-# no tier is refused at render time.
+# no tier, names itself, or closes a loop of parents is refused at render
+# time.
 #
 # openddil.effectiveParent resolves the broker a tier publishes to. A
 # region's parent is the root's id (tierNode.rootId, default "root"), which
@@ -38,6 +39,19 @@
 #   T9. tier layout, an explicit top-level tiers list whose region-east
 #       entry has parent "nowhere": the render fails, and the message names
 #       region-east, the field "parent" and "nowhere".
+#   T10. tier layout, region-east's parent set to its own id: the render
+#       fails, naming region-east and the field. effectiveParent used to drop
+#       a self-parent and send the tier to hq without a word.
+#   T11. tier layout, edge-01's region set to its own id: the same, naming
+#       the field "region".
+#   T12. tier layout, region-east and region-west each the other's parent:
+#       the render fails and names both, in walk order.
+#   T13. tier layout, edge-01 under region-east, region-east under
+#       region-west, region-west under edge-01: the render fails and names
+#       all three, in walk order.
+#   T14. tier layout, region-west's parent set to edge-01 (no loop): the
+#       same check as T1. The edge's broker Service carries the port a
+#       child's bridge dials, so a region under an edge is not refused.
 #
 # Renders are piped into the reader and never written anywhere. The reader
 # prints Service names, broker host names and ports only. A failed render's
@@ -178,6 +192,43 @@ tiers:
   - {id: region-east, kind: region, parent: nowhere}
 EOF
 refused T9 "region-east's parent \"nowhere\" in tiers" 'tier "region-east": parent "nowhere" names no tier' "$TMP/t9-values.yaml"
+
+# T10, T11: a parent field naming the tier's own id is refused.
+cat > "$TMP/t10-values.yaml" <<'EOF'
+regions:
+  - id: region-east
+    parent: region-east
+  - id: region-west
+EOF
+refused T10 "region-east as its own parent" 'tier "region-east": parent "region-east" is its own id' "$TMP/t10-values.yaml"
+cat > "$TMP/t11-values.yaml" <<'EOF'
+edges:
+  - {id: edge-01, region: edge-01, udpPort: 62040}
+  - {id: edge-02, region: region-east, udpPort: 62041}
+  - {id: edge-03, region: region-west, udpPort: 62042}
+EOF
+refused T11 "edge-01 as its own region" 'tier "edge-01": region "edge-01" is its own id' "$TMP/t11-values.yaml"
+
+# T12, T13: a loop of parents is refused, naming each tier in it.
+cat > "$TMP/t12-values.yaml" <<'EOF'
+regions:
+  - id: region-east
+    parent: region-west
+  - id: region-west
+    parent: region-east
+EOF
+refused T12 "the loop region-east, region-west" 'tier "region-east": its parents form a loop: region-east -> region-west -> region-east' "$TMP/t12-values.yaml"
+cat > "$TMP/t13-values.yaml" <<'EOF'
+regions:
+  - id: region-east
+    parent: region-west
+  - id: region-west
+    parent: edge-01
+EOF
+refused T13 "the loop edge-01, region-east, region-west" 'tier "edge-01": its parents form a loop: edge-01 -> region-east -> region-west -> edge-01' "$TMP/t13-values.yaml"
+
+# T14: a region under an edge, with no loop, renders addresses that resolve.
+check T14 "" "${TIER[@]}" --set 'regions[0].id=region-east' --set 'regions[1].id=region-west' --set 'regions[1].parent=edge-01'
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "test_tier_relay_parent.sh: ALL PASS"; else echo "test_tier_relay_parent.sh: SOME FAILED"; fi

@@ -1311,6 +1311,16 @@ root. It fails the render instead, and names the tier, the field and the
 id. Like openddil.validateTierList it is checked whether or not
 tierNode.enabled is set.
 
+The same field naming the tier's own id fails too: effectiveParent drops
+a self-parent and sends the tier to hq without a word. So does a loop of
+two or more tiers, each naming the next as its parent: each bridge relays
+up to the next broker and the topics go round. The loop is walked from
+each tier for at most as many steps as there are entries, and the message
+names every tier in it in walk order. Only the field read above is held,
+so a region's `region: <own id>` beside its `parent` is not a self-parent.
+A region whose parent is an edge is not refused: the edge's broker Service
+carries the port a child's bridge dials.
+
 Called unconditionally from hub.yaml, after openddil.validateTierList.
 */}}
 {{- define "openddil.validateTierParents" -}}
@@ -1340,6 +1350,38 @@ Called unconditionally from hub.yaml, after openddil.validateTierList.
 {{- $v := .value | default "" | toString -}}
 {{- if and $v (ne $v "hq") (ne $v $rootId) (not (has $v $known)) -}}
 {{- fail (printf "tier %q: %s %q names no tier (the tiers are %s; \"hq\" and %q, the root's id, mean hq)" (.id | toString) .field $v (join ", " $known) $rootId) -}}
+{{- end -}}
+{{- end -}}
+{{- $up := dict -}}
+{{- range $entries -}}
+{{- $id := .id | toString -}}
+{{- $v := .value | default "" | toString -}}
+{{- if eq $v $id -}}
+{{- fail (printf "tier %q: %s %q is its own id; a tier cannot be its own parent" $id .field $v) -}}
+{{- end -}}
+{{- if and $v (ne $v "hq") (ne $v $rootId) -}}
+{{- $_ := set $up $id $v -}}
+{{- end -}}
+{{- end -}}
+{{- range $entries -}}
+{{- $start := .id | toString -}}
+{{- $path := list $start -}}
+{{- $cur := $start -}}
+{{- $walking := true -}}
+{{- range until (len $entries) -}}
+{{- if $walking -}}
+{{- $next := get $up $cur -}}
+{{- if not $next -}}
+{{- $walking = false -}}
+{{- else if eq $next $start -}}
+{{- fail (printf "tier %q: its parents form a loop: %s -> %s" $start (join " -> " $path) $start) -}}
+{{- else if has $next $path -}}
+{{- $walking = false -}}
+{{- else -}}
+{{- $path = append $path $next -}}
+{{- $cur = $next -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

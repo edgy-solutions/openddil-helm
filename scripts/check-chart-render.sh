@@ -3454,6 +3454,17 @@ g31_refuse_text unknown-edge-parent-refused 'tier "edge-01": parent "nowhere" na
   --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].parent=nowhere' --set 'edges[0].udpPort=62040'
 g31_refuse_text unknown-tiers-parent-refused 'tier "region-east": parent "nowhere" names no tier' \
   --set tierNode.enabled=true --set-json 'tiers=[{"id":"edge-01","kind":"edge","parent":"region-east"},{"id":"region-east","kind":"region","parent":"nowhere"}]'
+# A parent field naming the tier's own id fails, and so does a loop of
+# parents, naming each tier in it in walk order. A region's own id in its
+# `region` field beside a parent is not read, so it is not a self-parent.
+g31_refuse_text self-parent-refused 'tier "region-east": parent "region-east" is its own id' \
+  --set tierNode.enabled=true --set 'regions[0].id=region-east' --set 'regions[0].parent=region-east' --set 'regions[1].id=region-west'
+g31_refuse_text self-region-refused 'tier "edge-01": region "edge-01" is its own id' \
+  --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=edge-01' --set 'edges[0].udpPort=62040'
+g31_refuse_text two-tier-loop-refused 'tier "region-east": its parents form a loop: region-east -> region-west -> region-east' \
+  --set tierNode.enabled=true --set 'regions[0].id=region-east' --set 'regions[0].parent=region-west' --set 'regions[1].id=region-west' --set 'regions[1].parent=region-east'
+g31_refuse_text three-tier-loop-refused 'tier "edge-01": its parents form a loop: edge-01 -> region-east -> region-west -> edge-01' \
+  --set tierNode.enabled=true --set 'regions[0].id=region-east' --set 'regions[0].parent=region-west' --set 'regions[1].id=region-west' --set 'regions[1].parent=edge-01'
 # Already refused as ids that are no tier; held here so a change to the
 # comparison cannot let them through.
 g31_refuse empty-string-refused "" --set-json 'tierNode.tiers=[""]'
