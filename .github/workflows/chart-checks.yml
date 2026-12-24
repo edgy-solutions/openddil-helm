@@ -49,6 +49,7 @@ on:
       - "scripts/tests/test_restate_journal_retention.sh"
       - "scripts/tests/test_topic_init_partition_drift.sh"
       - "scripts/tests/test_element_state_render.sh"
+      - "scripts/tests/test_ontology_deployment_layer.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -101,6 +102,7 @@ on:
       - "scripts/tests/test_restate_journal_retention.sh"
       - "scripts/tests/test_topic_init_partition_drift.sh"
       - "scripts/tests/test_element_state_render.sh"
+      - "scripts/tests/test_ontology_deployment_layer.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -666,6 +668,12 @@ jobs:
         env:
           PROJECTOR_REPO: ${{ github.workspace }}/produces-repos/openddil-projector
         run: bash scripts/tests/test_element_state_render.sh
+
+      # The deployment layer reaches every workload that stages the ontology, the users layer reaches the policy loaders
+      # and syncs without a roll, and each checksum moves with its layer. Renders are written only through the Secret filter.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Ontology deployment layer render test
+        run: bash scripts/tests/test_ontology_deployment_layer.sh
 
       # One plant: the tier tree helper with every parent forced to root (the declared tree, not the uplink
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.
