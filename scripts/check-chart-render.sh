@@ -3418,6 +3418,33 @@ g31_refuse only-an-unknown-id-refused edge-99 --set tierNode.enabled=true --set 
 g31_refuse unknown-id-refused-tier-nodes-off edge-99 --set 'tierNode.tiers={edge-99}'
 g31_refuse root-in-list-refused root --set tierNode.enabled=true --set 'tierNode.tiers={region-east,root}'
 g31_refuse unknown-parent-in-list-refused nowhere --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}'
+# The list is held to its shape before its ids: a tierNode.tiers that is not
+# a list, an entry that is not text, and an id named twice each fail and
+# name what they found. A number is refused rather than compared as text: the
+# managed test compares the raw entry, so a number matching an edge id would
+# pass a text comparison and leave that tier unmanaged without a word.
+g31_refuse_text() { # LABEL TEXT [helm args]
+  local label="$1" text="$2" err; shift 2
+  if err=$(helm template t "$CHART" "$@" 2>&1 >/dev/null); then
+    echo "  FAIL [$label]: the render went through"; fail=1
+  elif printf '%s' "$err" | grep -qF "$text"; then
+    echo "  ok   [$label]: the render fails: $text"
+  else
+    echo "  FAIL [$label]: the render failed, but not with \"$text\": $(printf '%s' "$err" | head -c 200 | tr '\n' ' ')"; fail=1
+  fi
+}
+g31_refuse_text tiers-a-text-refused 'tierNode.tiers must be a list of tier ids, and it is a string: "edge-01"' \
+  --set-json 'tierNode.tiers="edge-01"'
+g31_refuse_text tiers-a-map-refused 'tierNode.tiers must be a list of tier ids, and it is a map: {"a":"edge-01"}' \
+  --set-json 'tierNode.tiers={"a":"edge-01"}'
+g31_refuse_text entry-a-number-refused 'tierNode.tiers[0] is 7, which is not text' \
+  --set tierNode.enabled=true --set-string 'edges[0].id=7' --set-json 'tierNode.tiers=[7]'
+g31_refuse_text repeated-id-refused 'tierNode.tiers names "edge-01" twice' \
+  --set tierNode.enabled=true --set-json 'tierNode.tiers=["edge-01","edge-01"]'
+# Already refused as ids that are no tier; held here so a change to the
+# comparison cannot let them through.
+g31_refuse empty-string-refused "" --set-json 'tierNode.tiers=[""]'
+g31_refuse different-case-refused Edge-01 --set-json 'tierNode.tiers=["Edge-01"]'
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"

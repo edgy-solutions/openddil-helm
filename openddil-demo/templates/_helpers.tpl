@@ -1265,6 +1265,12 @@ tiers below it to hq. It fails the render instead, and names the id. It is
 checked whether or not tierNode.enabled is set, so a values file cannot
 carry an id that would only fail on the day the switch is turned on.
 
+The list itself is held to its shape first: a tierNode.tiers that is not
+a list, an entry that is not text, and an id named twice each fail and
+name what they found. A number is refused rather than compared in text
+form, because the managed test compares the raw entry and would not match
+it, so the tier would be dropped without a word.
+
 Called unconditionally from hub.yaml.
 */}}
 {{- define "openddil.validateTierList" -}}
@@ -1272,9 +1278,21 @@ Called unconditionally from hub.yaml.
 {{- range (include "openddil.tierList" . | fromYamlArray) -}}
 {{- $known = append $known (.id | toString) -}}
 {{- end -}}
-{{- range $id := (.Values.tierNode.tiers | default list) -}}
-{{- if not (has ($id | toString) $known) -}}
-{{- fail (printf "tierNode.tiers names %q, which is no tier: the tiers are %s (each edge and each region; the root node is never a tier)" ($id | toString) (join ", " $known)) -}}
+{{- $tiers := .Values.tierNode.tiers -}}
+{{- if not (or (kindIs "invalid" $tiers) (kindIs "slice" $tiers)) -}}
+{{- fail (printf "tierNode.tiers must be a list of tier ids, and it is a %s: %s" (kindOf $tiers) (toJson $tiers)) -}}
+{{- end -}}
+{{- $seen := list -}}
+{{- range $i, $id := ($tiers | default list) -}}
+{{- if not (kindIs "string" $id) -}}
+{{- fail (printf "tierNode.tiers[%d] is %s, which is not text: write each id in quotes" $i (toJson $id)) -}}
+{{- end -}}
+{{- if has $id $seen -}}
+{{- fail (printf "tierNode.tiers names %q twice" $id) -}}
+{{- end -}}
+{{- $seen = append $seen $id -}}
+{{- if not (has $id $known) -}}
+{{- fail (printf "tierNode.tiers names %q, which is no tier: the tiers are %s (each edge and each region; the root node is never a tier)" $id (join ", " $known)) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
