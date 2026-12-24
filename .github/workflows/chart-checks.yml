@@ -18,6 +18,7 @@ on:
     paths:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
+      - "scripts/tests/test_render_guard_temp_folder.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
@@ -49,6 +50,7 @@ on:
     paths:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
+      - "scripts/tests/test_render_guard_temp_folder.sh"
       - "scripts/check-entity-assignment.sh"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
@@ -174,6 +176,140 @@ jobs:
         env:
           PRODUCES_REPOS_ROOT: ${{ github.workspace }}/produces-repos
         run: ./scripts/check-chart-render.sh
+
+      # The guard's temp folder: one folder for the whole run, removed however the run ends, and the Secret
+      # filter and end check that go with it. This runs the guard's own first lines with a stand-in body, not
+      # the guard, so it shows nothing about any guard's verdict. One case renders the chart once, piped, to
+      # check the filter against every Secret the chart can emit: it needs helm and PyYAML, set up above.
+      - name: Render guard temp folder test
+        run: bash scripts/tests/test_render_guard_temp_folder.sh
+
+      # Four plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
+      # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and
+      # print no "not run" line. (2) A second trap put back where one used to be: it would replace the
+      # run's, so the test must exit non-zero AND print the H line. (3) A bare assignment from a failing
+      # command at the top of the end function: under set -e it stops the end function there, so Y1 must
+      # fail, and no case but Y1, U9 and U10, the three that run the end function under set -e, may
+      # fail. The same plant with a raw render write added must fail K too, and that check must see K
+      # as a case other than those three, so it is shown to go red on a third failing case.
+      # (4) The test's launcher leaving the quit signal ignored: Y3 must report itself not run.
+      # (5) The guard's two marker lines swapped: the test must stop on its order line before it runs a
+      # case, since the lines it would take then run on to the end of the guard. Each red-check step keeps
+      # its plants and logs in a folder of its own and removes it on exit, so a run outside CI leaves none.
+      # The check of the first plant's log reads `grep A && grep B || { ...; exit 1; }` on purpose: the step
+      # goes red unless both lines are found, and the block after `||` always ends in exit 1.
+      - name: Render guard temp folder red-check
+        run: |
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          sed '/^trap .*RUN_TMP.* EXIT$/d' scripts/check-chart-render.sh > "$t/guard-no-trap.sh"
+          sed "/^g18_vals=\$(mktemp)\$/a trap 'rm -f \"\$g18_vals\"' EXIT" scripts/check-chart-render.sh > "$t/guard-two-traps.sh"
+          sed '/^run_tmp_end() {/,/^}/{/^  local rc=/a\
+            _plant=$(false)
+          }' scripts/check-chart-render.sh > "$t/guard-end-stops.sh"
+          sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' "$t/guard-end-stops.sh" > "$t/guard-end-stops-k.sh"
+          awk -v b="# --- the run's temp folder: begin ---" -v e="# --- the run's temp folder: end ---" \
+            '$0 == b { print e; next } $0 == e { print b; next } { print }' scripts/check-chart-render.sh > "$t/guard-swapped.sh"
+          cmp -s scripts/check-chart-render.sh "$t/guard-swapped.sh" \
+            && { echo "plant target not found (swapped): the red-check would test nothing"; exit 1; }
+          if GUARD="$t/guard-swapped.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-swapped.log" 2>&1; then
+            cat "$t/guard-swapped.log"; echo "RED CHECK FAILED: the plant passed (swapped)"; exit 1; fi
+          grep -qF -- "FAIL the guard's temp-folder markers are in the wrong order" "$t/guard-swapped.log" \
+            || { cat "$t/guard-swapped.log"; echo "RED CHECK FAILED: failed, but without the order line (swapped)"; exit 1; }
+          for p in no-trap two-traps end-stops end-stops-k; do
+            cmp -s scripts/check-chart-render.sh "$t/guard-$p.sh" \
+              && { echo "plant target not found ($p): the red-check would test nothing"; exit 1; }
+            if GUARD="$t/guard-$p.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$p.log" 2>&1; then
+              cat "$t/guard-$p.log"; echo "RED CHECK FAILED: the plant passed ($p)"; exit 1; fi
+          done
+          for c in "FAIL A exit " "FAIL H the guard holds 0 trap line(s)" "FAIL W exit " "FAIL X exit " "FAIL Y1 exit " "FAIL Y2 exit " "FAIL Y3 exit "; do
+            grep -qF -- "$c" "$t/guard-no-trap.log" \
+              || { cat "$t/guard-no-trap.log"; echo "RED CHECK FAILED: failed, but without the line: $c"; exit 1; }
+          done
+          if grep -F -- 'not run' "$t/guard-no-trap.log"; then
+            echo "RED CHECK FAILED: a case did not run, so its line proves nothing"; exit 1; fi
+          grep -qF -- "FAIL H the guard holds 2 trap line(s)" "$t/guard-two-traps.log" \
+            || { cat "$t/guard-two-traps.log"; echo "RED CHECK FAILED: failed, but without the H line"; exit 1; }
+          grep -qF -- "FAIL Y1 exit " "$t/guard-end-stops.log" \
+            || { cat "$t/guard-end-stops.log"; echo "RED CHECK FAILED: failed, but without the Y1 line (end-stops)"; exit 1; }
+          others() { grep -E '^  FAIL ' "$1" | grep -v -E '^  FAIL (Y1|U9|U10) ' || true; }
+          other=$(others "$t/guard-end-stops.log")
+          [ -z "$other" ] || { cat "$t/guard-end-stops.log"; echo "RED CHECK FAILED: the end-stops plant failed a case other than Y1, U9 and U10: $other"; exit 1; }
+          others "$t/guard-end-stops-k.log" | grep -q -- '^  FAIL K ' \
+            || { cat "$t/guard-end-stops-k.log"; echo "RED CHECK FAILED: with K failing too, the check of other cases did not see K"; exit 1; }
+          sed 's/signal\.SIGQUIT, signal\.SIG_DFL)/signal.SIGQUIT, signal.SIG_IGN)/' \
+            scripts/tests/test_render_guard_temp_folder.sh > "$t/test-quit-ignored.sh"
+          cmp -s scripts/tests/test_render_guard_temp_folder.sh "$t/test-quit-ignored.sh" \
+            && { echo "plant target not found (quit-ignored): the red-check would test nothing"; exit 1; }
+          if GUARD="$PWD/scripts/check-chart-render.sh" CHART="$PWD/openddil-demo" \
+               bash "$t/test-quit-ignored.sh" > "$t/test-quit-ignored.log" 2>&1; then
+            cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: the plant passed (quit-ignored)"; exit 1; fi
+          grep -qF -- "FAIL Y3 not run: the quit signal was still ignored" "$t/test-quit-ignored.log" \
+            || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
+          echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 and no case but Y1, U9 and U10 (end stops), and K seen as another case (end stops with a raw write); Y3 not run (quit ignored); the order line (markers swapped)"
+
+      # Ten plants on the Secret filter and its end check, each of which must exit non-zero AND print its
+      # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
+      # (3) the end check that finds nothing: L; (4) the walk that misses SecretList: M; (5) gone that
+      # removes without reading: O; (6) a filter that keeps every document: M; (7) the chunk decision that
+      # always keeps, so only the filter's own final check stands: T; (8) the text test that looks for a
+      # misspelt key: S; (9) no count of dropped Secrets: N; (10) the end check's folder removal left
+      # bare, so under set -e its failure stops the end check: U9. U9 is not run as root, so on a runner
+      # that runs as root the rm-stops plant passes and this step fails. (11) the end check's read of
+      # the removal record moved last in its group, so a missing record fails the read under set -e and
+      # pipefail and stops the end check: U10.
+      - name: Render guard Secret filter red-check
+        run: |
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          g=scripts/check-chart-render.sh
+          sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' "$g" > "$t/guard-raw-write.sh"
+          sed '0,/^gone "\$G15_VALUES"$/s//rm -f "$G15_VALUES"/' "$g" > "$t/guard-rm-not-gone.sh"
+          sed 's/^  left=\$(secret_left_run "\$1")$/  left=/' "$g" > "$t/guard-no-sweep.sh"
+          sed '/^WORDS = /s/, "Sec" + "retList"//' "$g" > "$t/guard-walk-misses-list.sh"
+          sed 's/^  if ! secret_left "\$@" >> "\$RUN_TMP\/.secret-left"; then$/  if ! :; then/' "$g" > "$t/guard-gone-unread.sh"
+          sed 's/^drop_secrets() { _drop_secrets_run; }$/drop_secrets() { cat; }/' "$g" > "$t/guard-keep-all.sh"
+          sed 's/drop = chunk_secret(.*# the chunk decision$/drop = False  # the chunk decision/' "$g" > "$t/guard-chunk-keep.sh"
+          sed '/# the text test$/s/kind/kxnd/' "$g" > "$t/guard-text-pattern.sh"
+          sed '/# the drop count$/s/dropped/0/' "$g" > "$t/guard-no-count.sh"
+          sed 's/^  rm -rf "\$1" || :  # the removal: /  rm -rf "$1"  # the removal: /' "$g" > "$t/guard-rm-stops.sh"
+          sed 's/^secret_left_run() { { cat "\$1\/.secret-left" 2>\/dev\/null; secret_left "\$1"; } | sort -u; }$/secret_left_run() { { secret_left "$1"; cat "$1\/.secret-left" 2>\/dev\/null; } | sort -u; }/' "$g" > "$t/guard-record-last.sh"
+          for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N rm-stops:U9 record-last:U10; do
+            n=${p%%:*}; c=${p#*:}
+            cmp -s "$g" "$t/guard-$n.sh" \
+              && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
+            if GUARD="$t/guard-$n.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$n.log" 2>&1; then
+              cat "$t/guard-$n.log"; echo "RED CHECK FAILED: the plant passed ($n)"; exit 1; fi
+            grep -qF -- "FAIL $c " "$t/guard-$n.log" \
+              || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but without the $c line ($n)"; exit 1; }
+          done
+          echo "red-check green: eleven plants, each failing its case (K K L M O M T S N U9 U10)"
+
+      # Two plants on guard 19's URL count, each of which runs the whole guard on a copy kept in scripts/
+      # (the guard finds the chart from its own folder), and each of which must exit non-zero AND print its
+      # line: (1) the count's first render made to fail: "the URL count could not be taken"; (2) a line
+      # holding a URL with an inline password added to the counted input: "are a URL with an inline password".
+      - name: Render guard URL count red-check
+        env:
+          PRODUCES_REPOS_ROOT: ${{ github.workspace }}/produces-repos
+        run: |
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          g=scripts/check-chart-render.sh
+          p=scripts/check-chart-render-plant.sh
+          trap 'rm -f "$p"; rm -rf "$t"' EXIT
+          sed '/^G19_URL_HITS=/s/render "\${g19_flags\[@\]}" \&\&/render -f \/nonexistent-values.yaml "${g19_flags[@]}" \&\&/' "$g" > "$t/guard-url-fails.sh"
+          sed '/^G19_URL_HITS=/s/ \&\& render --set tierNode.enabled=true/ \&\& echo "dsn: x:\/\/u:p@h\/db" \&\& render --set tierNode.enabled=true/' "$g" > "$t/guard-url-inline.sh"
+          for q in "url-fails:the URL count could not be taken" "url-inline:are a URL with an inline password"; do
+            n=${q%%:*}; m=${q#*:}
+            cmp -s "$g" "$t/guard-$n.sh" \
+              && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
+            cp "$t/guard-$n.sh" "$p"
+            if bash "$p" > "$t/guard-$n.log" 2>&1; then
+              cat "$t/guard-$n.log"; echo "RED CHECK FAILED: the plant passed ($n)"; exit 1; fi
+            grep -qF -- "$m" "$t/guard-$n.log" \
+              || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but without its line ($n)"; exit 1; }
+          done
+          echo "red-check green: both URL count plants fail with their line"
 
       # A check nobody has watched fail is a check nobody has tested. Three plants, each of which must exit
       # non-zero AND print the name it should: (1) the chart before 0.1.135 (the aggregator's changelog and

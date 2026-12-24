@@ -14,6 +14,262 @@
 # Exit 0 = clean. Exit 1 = a guard fired, naming what and why.
 set -uo pipefail
 
+# --- the run's temp folder: begin ---
+# Everything this run writes to disk goes into one folder of its own, and that folder is removed
+# when the script ends, however it ends: a pass, a failed guard, an `exit` inside a function, an
+# unset variable, a stop signal or an interrupt. Before this, each guard removed its own temp
+# files only when it reached its last line, so a run that stopped early left values files and
+# whole renders behind.
+#   - TMPDIR points the render tool and any child process at the folder.
+#   - The `mktemp` function puts this script's own calls there on a system whose `mktemp` does
+#     not read TMPDIR. Call it bare or with -d only: it supplies the path.
+#   - This is the ONLY trap in this file. A second `trap ... EXIT` anywhere below would replace
+#     it; scripts/tests/test_render_guard_temp_folder.sh fails when it finds one.
+# A kill that cannot be caught leaves the folder. Nothing in here can remove it then.
+#
+# No Secret object is written into the folder. Charts render Secrets, and a render on disk is a
+# copy of every value in them, so:
+#   - One program, _SECRET_DOC_PY, decides what a Secret is, for the filter and for the end check.
+#     It composes each YAML document into its node graph (so tags, anchors, aliases, duplicate keys,
+#     explicit keys, escapes, block scalars, flow style and indentation are read as the parser reads
+#     them) and calls a document a Secret when a mapping node ANYWHERE in it, at any depth, has the
+#     scalar key kind with the scalar value Secret or SecretList. A top-level list, an `items` list,
+#     a List kind and a Secret nested under another key are all caught.
+#   - The text is split into chunks at a line that starts, at column 0, with a document marker
+#     (`---` or `...`, alone or followed by a blank). Content on a `---` line, and the directive
+#     lines just before it, belong to the chunk it opens. Each chunk is composed on its own, and a
+#     chunk is a Secret when any document in it is. A chunk that does not compose cannot be walked,
+#     so it is searched as text instead, after its \x, \u and \U escapes are decoded: a kind key,
+#     then anchors, aliases, tags, block-scalar heads, quotes and blanks, then the Secret word.
+#   - `drop_secrets` writes every chunk that is not a Secret, byte for byte (a missing final
+#     newline is added), and counts the chunks it drops. Before it prints one byte it reads its
+#     whole output the way the end check reads a file; if that finds a Secret, it prints nothing.
+#     It also prints nothing, and fails, when the yaml module is missing, when any error occurs,
+#     when the count cannot be written and when there is no Python. Each refusal adds one line,
+#     `drop_secrets refused: <reason>`, to the run's record (never any input text), and fails the
+#     run when it ends. stdin is always read to its end first, so the producer is never cut off.
+#   - A render that is only piped, or held in a variable, is not filtered, so the guards that read
+#     one still see every object. (Guard 1 must: a lost separator can merge an object into a
+#     Secret, and a filter would drop both. Guard 19 counts its sentinels and its URLs with an
+#     inline password that way, Secrets included.)
+#   - `gone` removes a guard's own files and folders. It reads them first, as the end check does,
+#     and records the names. When the record cannot be written it removes nothing, says so, and
+#     the end check then reads those paths in place and fails the run.
+#   - When the run ends, before the folder is removed, every file in it is read by the same
+#     program. The run fails, exit 1, naming the file and never printing its text, when a file
+#     holds a Secret or cannot be read, a folder cannot be listed, there is no Python or no yaml
+#     module, a refusal or a failed removal record was written, the drop count cannot be read, the
+#     run's folder is gone, or the folder cannot be removed. The two bookkeeping files are skipped
+#     at the top of the folder only. A packaged chart (a gzip file) is not read. A guard that
+#     already failed keeps its own exit code.
+#   - scripts/tests/test_render_guard_temp_folder.sh fails when a render is written without the
+#     filter (redirect, tee, or a render held in a variable), when a removal does not go through
+#     `gone`, when the end check misses a Secret left in the folder, when the filter keeps a Secret
+#     in a form it names or in any form the chart renders, and when it changes another document.
+_SECRET_DOC_PY='
+import re, sys
+WORDS = ("Sec" + "ret", "Sec" + "retList")  # the kind words
+TEXT_PAT = re.compile(r"(?:^|[\s{,\[])[\x22\x27]?kind[\x22\x27]?\s*:(?:[\s\x22\x27|>+0-9-]|[&*!]\S*\s)*Sec" + "ret(?:List)?(?![A-Za-z0-9_])", re.S | re.M)  # the text test
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+data = sys.stdin.buffer.read()
+try:
+    import yaml
+except ImportError:
+    yaml = None
+LOADER = getattr(yaml, "CSafeLoader", None) or getattr(yaml, "SafeLoader", None)
+
+def refuse(why):
+    line = "drop_secrets refused: " + why + "\n"
+    try:
+        with open(sys.argv[3], "ab") as fh:
+            fh.write(line.encode("ascii"))
+    except Exception:
+        sys.stderr.write(line)
+    sys.exit(1)
+
+def split_lines(raw):
+    # (original bytes, text with NUL removed) per line; a break is CRLF, CR or LF
+    return [(b, b.replace(b"\0", b"").decode("utf-8", "replace")) for b in re.findall(rb"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", raw)]
+
+def unescape(t):
+    def one(m):
+        n = int(m.group(1) or m.group(2) or m.group(3), 16)
+        return chr(n) if n <= 0x10FFFF else ""
+    return re.sub(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))", one, t)
+
+def has_secret(root):
+    # walks nodes, not objects; a node reached twice (an alias) is looked at once
+    seen, stack = set(), [root]
+    while stack:
+        n = stack.pop()
+        if id(n) in seen:
+            continue
+        seen.add(id(n))
+        if isinstance(n, yaml.MappingNode):
+            for k, v in n.value:
+                if isinstance(k, yaml.ScalarNode) and k.value == "kind" and isinstance(v, yaml.ScalarNode) and v.value in WORDS:
+                    return True
+                stack.append(k)
+                stack.append(v)
+        elif isinstance(n, yaml.SequenceNode):
+            stack.extend(n.value)
+    return False
+
+def chunk_secret(t):
+    try:
+        roots = list(yaml.compose_all(t, Loader=LOADER))
+    except Exception:
+        return TEXT_PAT.search(unescape(t)) is not None
+    return any(has_secret(r) for r in roots if r is not None)
+
+def is_marker(c):
+    return c in ("---", "...") or c[:4] in ("--- ", "---\t", "... ", "...\t")
+
+def chunks(lines):
+    out, cur = [], []
+    for i, (_, t) in enumerate(lines):
+        c = t.rstrip("\r\n")
+        if is_marker(c):
+            moved = []
+            if c.startswith("---"):
+                while cur and lines[cur[-1]][1].startswith("%"):
+                    moved.insert(0, cur.pop())
+            out.append(cur)
+            cur = moved
+        cur.append(i)
+    out.append(cur)
+    return out
+
+def file_secret(raw):
+    lines = split_lines(raw)
+    try:
+        return any(has_secret(r) for r in yaml.compose_all("".join(t for _, t in lines), Loader=LOADER) if r is not None)
+    except Exception:
+        return any(chunk_secret("".join(lines[i][1] for i in ch)) for ch in chunks(lines))
+
+def filter_text(raw):
+    lines = split_lines(raw)
+    kept, dropped = [], 0
+    for ch in chunks(lines):
+        if not ch:
+            continue
+        drop = chunk_secret("".join(lines[i][1] for i in ch))  # the chunk decision
+        if drop:
+            dropped += 1
+            continue
+        b = b"".join(lines[i][0] for i in ch)
+        kept.append(b if b[-1:] in (b"\n", b"\r") else b + b"\n")
+    return b"".join(kept), dropped
+
+if mode == "drop":
+    try:
+        if yaml is None:
+            refuse("no yaml module")
+        out, dropped = filter_text(data)
+        if file_secret(out):
+            refuse("a Secret was still in the filtered text")
+        try:
+            with open(sys.argv[2], "ab") as fh:
+                fh.write(b"%d\n" % dropped)  # the drop count
+        except Exception:
+            refuse("the drop count could not be written")
+        sys.stdout.buffer.write(out)
+        sys.stdout.buffer.flush()
+    except Exception:
+        refuse("an error while filtering")
+elif mode == "find":
+    if yaml is None:
+        print("(the YAML reader has no yaml module: nothing was read)")
+        sys.exit(0)
+    root = sys.argv[2].rstrip("/") + "/"
+    for p in data.decode("utf-8", "replace").split("\n"):
+        if not p:
+            continue
+        name = p[len(root):] if p.startswith(root) else p
+        try:
+            with open(p, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            print(name + " (unreadable)")
+            continue
+        if raw[:2] == b"\x1f\x8b":
+            continue
+        try:
+            hit = file_secret(raw)
+        except Exception:
+            print(name + " (unreadable)")
+            continue
+        if hit:
+            print(name)
+else:
+    sys.stderr.write("unknown mode\n")
+    sys.exit(2)
+'
+_SECRET_PY=$(command -v python3 || command -v python || true)
+_GONE_FAILED=0
+_drop_secrets_run() {
+  if [ -z "$_SECRET_PY" ]; then
+    cat > /dev/null
+    { printf '%s\n' "drop_secrets refused: no Python" >> "$RUN_TMP/.secret-left"; } 2>/dev/null \
+      || echo "drop_secrets refused: no Python" >&2
+    return 1
+  fi
+  "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" drop "$RUN_TMP/.secret-drops" "$RUN_TMP/.secret-left"
+}
+drop_secrets() { _drop_secrets_run; }
+secret_left() { # $@ = files or folders in the run's folder -> one line, names only, per file that
+                # holds a Secret or cannot be read, and per folder that cannot be listed
+  local p files
+  for p in "$@"; do
+    [ -e "$p" ] || continue
+    files=$(find "$p" -type f ! -path "$RUN_TMP/.secret-drops" ! -path "$RUN_TMP/.secret-left" -print 2>/dev/null) \
+      || printf '%s (could not be listed)\n' "${p#"$RUN_TMP"/}"
+    [ -n "$files" ] || continue
+    if [ -z "$_SECRET_PY" ]; then echo "(no Python for the YAML reader: nothing was read)"; continue; fi
+    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" find "$RUN_TMP" 2>/dev/null || echo "(the YAML reader failed: nothing was read)"
+  done | sort -u
+}
+secret_left_run() { { cat "$1/.secret-left" 2>/dev/null; secret_left "$1"; } | sort -u; }
+gone() { # $@ = files or folders in the run's folder: read for a Secret as the end check reads, then removed
+  if ! secret_left "$@" >> "$RUN_TMP/.secret-left"; then
+    echo "gone: the removal record cannot be written; nothing was removed" >&2
+    _GONE_FAILED=1
+    return 1
+  fi
+  rm -rf -- "$@"
+}
+run_tmp_end() { # $1 = the run's folder
+  local rc=$? left total
+  left=$(secret_left_run "$1")
+  [ -d "$1" ] || left="${left:+$left$'\n'}(the run's folder is gone: nothing was read)"
+  [ "$_GONE_FAILED" != 1 ] || left="${left:+$left$'\n'}(a removal record could not be written)"
+  if [ ! -e "$1/.secret-drops" ]; then
+    total="0 Secret document(s) dropped from 0 written render(s)"
+  elif total=$(awk '!/^[0-9]+$/ { bad = 1 } { n += $1; w++ } END { if (bad) exit 1; printf "%d Secret document(s) dropped from %d written render(s)", n, w }' "$1/.secret-drops" 2>/dev/null); then
+    :
+  else
+    total="(the drop count could not be read)"
+    left="${left:+$left$'\n'}(the drop count could not be read)"
+  fi
+  rm -rf "$1" || :  # the removal: under set -e a failure here would stop this function unsaid
+  echo "drop_secrets: $total"
+  if [ -e "$1" ]; then
+    echo "FAIL: this run's temp folder could not be removed" >&2
+    [ "$rc" -ne 0 ] || rc=1
+  fi
+  if [ -n "$left" ]; then
+    echo "FAIL: this run's temp folder held a Secret object, a write the filter refused, or a file the end check could not read, in (names only):" >&2
+    printf '%s\n' "$left" | sed 's/^/  /' >&2
+    [ "$rc" -ne 0 ] || rc=1
+  fi
+  exit "$rc"
+}
+RUN_TMP="$(mktemp -d)" && [ -d "$RUN_TMP" ] || { echo "FAIL: cannot make this run's temp folder" >&2; exit 1; }
+trap 'run_tmp_end "$RUN_TMP"' EXIT
+export TMPDIR="$RUN_TMP"
+mktemp() { command mktemp "$@" "$RUN_TMP/tmp.XXXXXXXXXX"; }
+# --- the run's temp folder: end ---
+
 CHART="$(cd "$(dirname "$0")/.." && pwd)/openddil-demo"
 fail=0
 PY=$(command -v python3 || command -v python || echo py)
@@ -1565,28 +1821,28 @@ g14_reset_check full --set exerciseControl.resetJob.enabled=true --set exerciseC
 g14_reset_check halt --set exerciseControl.resetJob.enabled=true --set-string exerciseControl.resetJob.haltBeforePhase=2
 # 14e3/14e4: refusals at render time, naming the cause.
 G14N_OUT=$(mktemp)
-if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=full --set 'exerciseControl.resetJob.declareUnmeasured={a}' >"$G14N_OUT" 2>&1; then
+if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=full --set 'exerciseControl.resetJob.declareUnmeasured={a}' 2>&1 | drop_secrets >"$G14N_OUT"; then
   echo "  FAIL [14g]: mode=full with declareUnmeasured rendered"; fail=1
 elif grep -q 'declareUnmeasured is retired (chart 0.1.141)' "$G14N_OUT"; then
   echo "  ok   [14g]: declareUnmeasured is retired: mode=full refuses it with the retirement message"
 else
   echo "  FAIL [14g]: render failed but the message is not the retirement message"; fail=1
 fi
-if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set 'exerciseControl.resetJob.declareUnmeasured={a}' >"$G14N_OUT" 2>&1; then
+if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set 'exerciseControl.resetJob.declareUnmeasured={a}' 2>&1 | drop_secrets >"$G14N_OUT"; then
   echo "  FAIL [14e3]: mode=quick with declareUnmeasured rendered"; fail=1
 elif grep -q 'declareUnmeasured is retired (chart 0.1.141)' "$G14N_OUT"; then
   echo "  ok   [14e3]: mode=quick with declareUnmeasured is refused with the retirement message"
 else
   echo "  FAIL [14e3]: render failed but the message does not name the cause"; fail=1
 fi
-if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=bogus >"$G14N_OUT" 2>&1; then
+if helm template t "$CHART" --namespace ns9 --set releasability.enabled=true --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api --set exerciseControl.adapter.operations.pause.method=POST --set exerciseControl.adapter.operations.pause.path=/pause --set exerciseControl.resetJob.enabled=true --set exerciseControl.resetJob.mode=bogus 2>&1 | drop_secrets >"$G14N_OUT"; then
   echo "  FAIL [14e4]: an unknown resetJob.mode rendered"; fail=1
 elif grep -q 'resetJob.mode' "$G14N_OUT"; then
   echo "  ok   [14e4]: an unknown resetJob.mode is refused, naming resetJob.mode"
 else
   echo "  FAIL [14e4]: render failed but the message does not name resetJob.mode"; fail=1
 fi
-rm -f "$G14N_OUT"
+gone "$G14N_OUT"
 
 # 14h: exercise sequences (exerciseControl.sequences, sequenceEgress).
 G14_BASE=(--set releasability.enabled=true --set exerciseControl.enabled=true
@@ -1784,7 +2040,7 @@ if not fail:
     print("  ok   : %d monitors match their relay lists (all carry link-heartbeat); %d topic-init Jobs create it; expected ids = edges + tier regions" % (checked, len(jobs)))
 sys.exit(1 if fail else 0)
 ' || fail=1
-rm -f "$G15_VALUES"
+gone "$G15_VALUES"
 
 # --- guard 16: SSO lifetimes follow the PEP session lifetime ----------------
 # THE DEFECT MODELLED: the realm import's SSO idle/max lifetimes drifting from
@@ -1815,8 +2071,8 @@ g16_render() {
     --set releasability.publicOrigin=http://lab.invalid \
     --set releasability.oidc.sessionTtlSeconds="$1"
 }
-g16_render 1234 > "$G16_A"
-g16_render 1235 > "$G16_B"
+g16_render 1234 | drop_secrets > "$G16_A"
+g16_render 1235 | drop_secrets > "$G16_B"
 "$PY" - "$G16_A" "$G16_B" <<'G16PY' || fail=1
 import sys, yaml
 def load(p):
@@ -1878,7 +2134,7 @@ if not errs:
     print("  ok   : realm idle+max follow the TTL; %d PEP env values match; Keycloak checksum and PEP env differ across TTLs; doctored copy detected" % n)
 sys.exit(1 if errs else 0)
 G16PY
-rm -f "$G16_VALUES" "$G16_A" "$G16_B"
+gone "$G16_VALUES" "$G16_A" "$G16_B"
 
 # --- guard 17: protobuf-wire topics decode as their proto -------------------
 # THE DEFECT MODELLED: a projector mapping that decodes a protobuf topic as
@@ -1899,7 +2155,7 @@ tierNode:
 edges:
   - {id: edge-01, region: region-east, udpPort: 62040, publicOrigin: "http://edge-01.invalid"}
 G17
-render -f "$G17_VALUES" > "$G17_R"
+render -f "$G17_VALUES" | drop_secrets > "$G17_R"
 "$PY" - "$G17_R" <<'G17PY' || fail=1
 import copy, sys, yaml
 WIRE = {
@@ -1951,7 +2207,7 @@ if not errs:
     print("  ok   : %d projector configs; %s; doctored copy detected" % (len(cfgs), ", ".join("%s x%d" % kv for kv in sorted(seen.items()))))
 sys.exit(1 if errs else 0)
 G17PY
-rm -f "$G17_VALUES" "$G17_R"
+gone "$G17_VALUES" "$G17_R"
 
 # --- guard 18: a chart-version bump alone does not roll exercise control ----
 # THE DEFECT MODELLED: the control Deployment's checksum/reset-job taken over
@@ -1973,9 +2229,9 @@ g18_render() {  # $1 = packaged chart; the rest are helm args
   local pkg="$1"; shift
   helm template t "$pkg" --namespace ns9 --set releasability.enabled=true     --set exerciseControl.enabled=true     --set exerciseControl.adapter.endpoint=https://example.invalid/api     --set exerciseControl.adapter.operations.pause.method=POST     --set exerciseControl.adapter.operations.pause.path=/pause     --set exerciseControl.resetJob.enabled=true "$@" 2>/dev/null
 }
-g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" > "$G18_A"
-g18_render "$G18_DIR/openddil-demo-0.0.2.tgz" > "$G18_B"
-g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" --set exerciseControl.resetJob.activeDeadlineSeconds=4321 > "$G18_C"
+g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" | drop_secrets > "$G18_A"
+g18_render "$G18_DIR/openddil-demo-0.0.2.tgz" | drop_secrets > "$G18_B"
+g18_render "$G18_DIR/openddil-demo-0.0.1.tgz" --set exerciseControl.resetJob.activeDeadlineSeconds=4321 | drop_secrets > "$G18_C"
 "$PY" - "$G18_A" "$G18_B" "$G18_C" <<'G18PY' || fail=1
 import sys, yaml
 def ann(p):
@@ -1999,7 +2255,7 @@ if not errs:
     print("  ok   : checksum/reset-job equal across chart 0.0.1 and 0.0.2, and different when the Job's deadline changes")
 sys.exit(1 if errs else 0)
 G18PY
-rm -f "$G18_DIR/openddil-demo-0.0.1.tgz" "$G18_DIR/openddil-demo-0.0.2.tgz" "$G18_A" "$G18_B" "$G18_C"
+gone "$G18_DIR/openddil-demo-0.0.1.tgz" "$G18_DIR/openddil-demo-0.0.2.tgz" "$G18_A" "$G18_B" "$G18_C"
 rmdir "$G18_DIR"
 
 # --- guard 19: store passwords reach containers only by secretKeyRef --------
@@ -2019,12 +2275,19 @@ G19_S2="guard19-sentinel-tier"
 G19_S3="guard19-sentinel-kc"
 G19_DIR="$(mktemp -d)"
 g19_flags=(--set releasability.enabled=true --set releasability.keycloak.enabled=true --set "postgresHq.auth.password=$G19_S1" --set "tierNode.postgres.auth.password=$G19_S2" --set "releasability.keycloak.adminPassword=$G19_S3")
-render "${g19_flags[@]}" > "$G19_DIR/default.yaml"
-render --set tierNode.enabled=true "${g19_flags[@]}" > "$G19_DIR/tier.yaml"
-render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg > "$G19_DIR/existing.yaml"
-"$PY" - "$G19_S1" "$G19_S2" "$G19_S3" "$G19_DIR/default.yaml" "$G19_DIR/tier.yaml" "$G19_DIR/existing.yaml" <<'G19PY' || fail=1
+render "${g19_flags[@]}" | drop_secrets > "$G19_DIR/default.yaml"
+render --set tierNode.enabled=true "${g19_flags[@]}" | drop_secrets > "$G19_DIR/tier.yaml"
+# The files above and below hold no Secret objects (drop_secrets), so whether a chart Secret
+# still carries a sentinel is counted here, from the same render in a pipe, and passed in. A count
+# whose render or counter failed reads `failed`, never 0 (grep -c exits 1 on a count of 0).
+G19_EXT_HITS=$(set -o pipefail; render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | { grep -c -F -e "$G19_S1" -e "$G19_S2" -e "$G19_S3" || [ $? -eq 1 ]; }) || G19_EXT_HITS=failed
+render --set tierNode.enabled=true "${g19_flags[@]}" --set postgresHq.auth.existingSecret=ext-hq-pg --set tierNode.postgres.auth.existingSecret=ext-tier-pg --set releasability.keycloak.adminExistingSecret=ext-kc-pg | drop_secrets > "$G19_DIR/existing.yaml"
+# The URL scan reads the whole render, Secrets included, as it did when the files still held
+# them, so a Secret carrying a URL with an inline password fails as before. Counted from a pipe.
+G19_URL_HITS=$(set -o pipefail; { render "${g19_flags[@]}" && render --set tierNode.enabled=true "${g19_flags[@]}"; } | { grep -c -E '://[^/:@ ]+:[^@ $]+@' || [ $? -eq 1 ]; }) || G19_URL_HITS=failed
+"$PY" - "$G19_S1" "$G19_S2" "$G19_S3" "$G19_DIR/default.yaml" "$G19_DIR/tier.yaml" "$G19_DIR/existing.yaml" "$G19_EXT_HITS" "$G19_URL_HITS" <<'G19PY' || fail=1
 import sys, re, json, yaml
-s1, s2, s3, f_def, f_tier, f_ext = sys.argv[1:7]
+s1, s2, s3, f_def, f_tier, f_ext, ext_hits, url_hits = sys.argv[1:9]
 sentinels = (s1, s2, s3)
 url_pw = re.compile(r"://[^/:@ ]+:[^@ $]+@")
 errs = []
@@ -2104,12 +2367,21 @@ for label, p in (("default", f_def), ("tierNode", f_tier)):
     print("  %-8s credential-named literal env entries examined=%d, allowlist size=%d" % (label, nr, len(G19_ALLOW)))
     stats[label] = (len(consumers), refs, checked)
     print("  %-8s consumers=%d secretKeyRefs=%d non-Secret objects checked=%d" % (label, len(consumers), refs, checked))
+def strict_count(v, what):
+    # a count is all digits; anything else means a render or the counter failed, which is not a zero
+    if re.fullmatch(r"[0-9]+", v):
+        return int(v)
+    errs.append("the %s count could not be taken: a render or the count failed" % what)
+    return 0
+url_n = strict_count(url_hits, "URL")
+if url_n > 0:
+    errs.append("%s rendered line(s), Secrets included, are a URL with an inline password" % url_hits)
 ext_names = {"ext-hq-pg", "ext-tier-pg", "ext-kc-pg"}
+ext_n = strict_count(ext_hits, "sentinel")
 text = open(f_ext, encoding="utf-8").read()
-for s in sentinels:
-    if s in text:
-        errs.append("existingSecret: a sentinel password is rendered somewhere (a chart Secret still carries it)")
-        break
+# The file holds no Secret objects; ext_hits counts the sentinel lines of the whole render.
+if ext_n > 0 or any(s in text for s in sentinels):
+    errs.append("existingSecret: a sentinel password is rendered somewhere (a chart Secret still carries it)")
 refs = 0
 for d in docs_of(f_ext):
     for name, obj, cont, sec, plain in pw_refs(d):
@@ -2126,7 +2398,7 @@ for e in errs:
     print("  FAIL: " + e)
 sys.exit(1 if errs else 0)
 G19PY
-rm -rf "$G19_DIR"
+gone "$G19_DIR"
 
 # --- guard 20: redpanda --memory leaves headroom below the container limit ---
 # THE DEFECT MODELLED: a broker started with no --memory sizes Seastar to the
@@ -2139,9 +2411,9 @@ rm -rf "$G19_DIR"
 echo
 echo "guard 20: redpanda --memory leaves headroom below the container limit"
 G20_DIR="$(mktemp -d)"
-render > "$G20_DIR/default.yaml"
-render --set tierNode.enabled=true > "$G20_DIR/tier.yaml"
-render --set redpandaHq.resources.limits.memory=1536Mi --set redpandaEdge.resources.limits.memory=2Gi > "$G20_DIR/forms.yaml"
+render | drop_secrets > "$G20_DIR/default.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G20_DIR/tier.yaml"
+render --set redpandaHq.resources.limits.memory=1536Mi --set redpandaEdge.resources.limits.memory=2Gi | drop_secrets > "$G20_DIR/forms.yaml"
 cat > "$G20_DIR/check.py" <<'G20PY'
 import sys, yaml
 def mi(v):
@@ -2198,14 +2470,14 @@ else
   echo "  FAIL: the checker passed a broker with --memory removed -- guard 20 cannot fail"; fail=1
 fi
 # CONTROL: zero headroom must be refused at render time, naming the value.
-if helm template t "$CHART" --set redpandaEdge.memoryHeadroomMi=0 >"$G20_DIR/ctl.out" 2>&1; then
+if helm template t "$CHART" --set redpandaEdge.memoryHeadroomMi=0 2>&1 | drop_secrets >"$G20_DIR/ctl.out"; then
   echo "  FAIL: control render with memoryHeadroomMi=0 succeeded -- the chart does not enforce a headroom floor"; fail=1
 elif grep -q memoryHeadroomMi "$G20_DIR/ctl.out"; then
   echo "  ok   : control: memoryHeadroomMi=0 is refused, naming memoryHeadroomMi"
 else
   echo "  FAIL: control render failed but the error does not name memoryHeadroomMi"; fail=1
 fi
-rm -rf "$G20_DIR"
+gone "$G20_DIR"
 
 # --- guard 21: the images-pullable hook probes exactly the images the render runs
 # THE DEFECT MODELLED: a template gains (or changes) an image and
@@ -2232,17 +2504,17 @@ rm -rf "$G20_DIR"
 # endpoint) and resetJob.enabled are also on (reset runner).
 echo "guard 21: images-pullable hook probes exactly the rendered image set"
 G21_DIR="$(mktemp -d)"
-render > "$G21_DIR/v1.yaml"
-render --set tierNode.enabled=true > "$G21_DIR/v2.yaml"
-render --set releasability.enabled=true > "$G21_DIR/v3.yaml"
-render --set restate.ephemeralOnUpgrade=true > "$G21_DIR/v4.yaml"
+render | drop_secrets > "$G21_DIR/v1.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G21_DIR/v2.yaml"
+render --set releasability.enabled=true | drop_secrets > "$G21_DIR/v3.yaml"
+render --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G21_DIR/v4.yaml"
 render --set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true \
   --set releasability.enabled=true --set releasability.keycloak.enabled=true \
   --set egress.tak.enabled=true --set egress.tak.tls.enabled=true \
   --set egress.tak.tls.secretName=guard21-secret --set-json 'egress.tak.tls.allowedClientCNs=["guard21-cn"]' \
   --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true \
   --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api \
-  --set exerciseControl.resetJob.enabled=true > "$G21_DIR/v5.yaml"
+  --set exerciseControl.resetJob.enabled=true | drop_secrets > "$G21_DIR/v5.yaml"
 cat > "$G21_DIR/check.py" <<'G21PY'
 import sys, yaml
 PODS = ("Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")
@@ -2357,7 +2629,7 @@ if "$PY" "$G21_DIR/order.py" selftest "$G21_DIR/v5.yaml"; then
 else
   echo "  FAIL: the ordering check passed a hook at weight -200 -- guard 22 cannot fail"; fail=1
 fi
-rm -rf "$G21_DIR"
+gone "$G21_DIR"
 
 # --- guard 23: the Restate wipe is the LAST pre-* hook -------------------------
 # THE DEFECT MODELLED: the wipe scales every Restate StatefulSet to zero and
@@ -2372,9 +2644,9 @@ rm -rf "$G21_DIR"
 echo
 echo "guard 23: the Restate wipe is the last pre-install/pre-upgrade/pre-rollback hook"
 G23_DIR="$(mktemp -d)"
-render --set restate.ephemeralOnUpgrade=true > "$G23_DIR/w1.yaml"
-render --set tierNode.enabled=true --set restate.ephemeralOnUpgrade=true > "$G23_DIR/w2.yaml"
-render --set releasability.enabled=true --set restate.ephemeralOnUpgrade=true > "$G23_DIR/w3.yaml"
+render --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G23_DIR/w1.yaml"
+render --set tierNode.enabled=true --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G23_DIR/w2.yaml"
+render --set releasability.enabled=true --set restate.ephemeralOnUpgrade=true | drop_secrets > "$G23_DIR/w3.yaml"
 cat > "$G23_DIR/last.py" <<'G23PY'
 import sys, yaml
 PHASES = ("pre-install", "pre-upgrade", "pre-rollback")
@@ -2427,14 +2699,14 @@ if "$PY" "$G23_DIR/last.py" selftest "$G23_DIR/w1.yaml"; then
 else
   echo "  FAIL: the check passed postgres-schema-init at weight 60 -- guard 23 cannot fail"; fail=1
 fi
-rm -rf "$G23_DIR"
+gone "$G23_DIR"
 
 
 echo "guard 24: sensor-ingest containers get a bounded spool directory"
 G24_DIR="$(mktemp -d)"
-render > "$G24_DIR/d.yaml"
-render --set tierNode.enabled=true > "$G24_DIR/t.yaml"
-render --set sensorIngest.spool.enabled=false > "$G24_DIR/off.yaml"
+render | drop_secrets > "$G24_DIR/d.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G24_DIR/t.yaml"
+render --set sensorIngest.spool.enabled=false | drop_secrets > "$G24_DIR/off.yaml"
 cat > "$G24_DIR/spool.py" <<'G24PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)sensor-ingest[:@]")
@@ -2484,12 +2756,12 @@ for e in errs: print("  FAIL: " + e)
 sys.exit(1 if errs else 0)
 G24PY
 "$PY" "$G24_DIR/spool.py" "$G24_DIR/d.yaml" "$G24_DIR/t.yaml" "$G24_DIR/off.yaml" || fail=1
-rm -rf "$G24_DIR"
+gone "$G24_DIR"
 echo "guard 25: cm-service and logistics-fusion containers carry the stall liveness probe"
 G25_DIR="$(mktemp -d)"
-render > "$G25_DIR/d.yaml"
-render --set tierNode.enabled=true > "$G25_DIR/t.yaml"
-render --set cmService.stallProbe.enabled=false --set logisticsFusion.stallProbe.enabled=false --set tierNode.enabled=true > "$G25_DIR/off.yaml"
+render | drop_secrets > "$G25_DIR/d.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G25_DIR/t.yaml"
+render --set cmService.stallProbe.enabled=false --set logisticsFusion.stallProbe.enabled=false --set tierNode.enabled=true | drop_secrets > "$G25_DIR/off.yaml"
 cat > "$G25_DIR/live.py" <<'G25PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)(cm-service|logistics-fusion-service)[:@]")
@@ -2532,12 +2804,12 @@ for e in errs: print("  FAIL: " + e)
 sys.exit(1 if errs else 0)
 G25PY
 "$PY" "$G25_DIR/live.py" "$G25_DIR/d.yaml" "$G25_DIR/t.yaml" "$G25_DIR/off.yaml" || fail=1
-rm -rf "$G25_DIR"
+gone "$G25_DIR"
 echo "guard 26: every Connect relay and the DIS mapper carry the relay-stall liveness probe, reading their own metrics port"
 G26_DIR="$(mktemp -d)"
-render > "$G26_DIR/d.yaml"
-render --set tierNode.enabled=true > "$G26_DIR/t.yaml"
-render --set relayStallProbe.enabled=false --set tierNode.enabled=true > "$G26_DIR/off.yaml"
+render | drop_secrets > "$G26_DIR/d.yaml"
+render --set tierNode.enabled=true | drop_secrets > "$G26_DIR/t.yaml"
+render --set relayStallProbe.enabled=false --set tierNode.enabled=true | drop_secrets > "$G26_DIR/off.yaml"
 cat > "$G26_DIR/stall.py" <<'G26PY'
 import sys, re, yaml
 IMG = re.compile(r"(^|/)redpandadata/connect[:@]")
@@ -2606,7 +2878,7 @@ for e in errs: print("  FAIL: " + e)
 sys.exit(1 if errs else 0)
 G26PY
 "$PY" "$G26_DIR/stall.py" "$G26_DIR/d.yaml" "$G26_DIR/t.yaml" "$G26_DIR/off.yaml" || fail=1
-rm -rf "$G26_DIR"
+gone "$G26_DIR"
 echo
 echo "guard 27: relay-stall-probe.sh judges correctly on single- and multi-series Connect metrics"
 G27_DIR="$(mktemp -d)"
@@ -2642,7 +2914,7 @@ else
   # g27_run <name> <fixtureA|-> <fixtureB> <want-exit> <want-substring>
   g27_run() {
     local name="$1" fa="$2" fb="$3" wantrc="$4" wantsub="$5" out rc
-    rm -f "$G27_DIR/state"
+    gone "$G27_DIR/state"
     if [ "$fa" != "-" ]; then
       FAKE_METRICS="$G27_DIR/$fa" PATH="$G27_DIR/bin:$PATH" STATE_FILE="$G27_DIR/state" DEST_HOST= \
         METRICS_URL=http://x/metrics sh "$PROBE" >/dev/null 2>&1
@@ -2664,7 +2936,7 @@ else
   g27_run "unreadable"            -   empty   0 "not judging"
 fi
 [ "$g27_fail" -eq 0 ] || fail=1
-rm -rf "$G27_DIR"
+gone "$G27_DIR"
 echo
 # --- guard 28: every OpenDDIL image follows global.imageRegistry --------------
 # THE DEFECT MODELLED: an OpenDDIL-built image that renders its repository
@@ -2696,13 +2968,13 @@ G28_ARGS=(--set linkControl.enabled=true --set restate.ephemeralOnUpgrade=true
   --set tierNode.enabled=true --set tierNode.topaz.enabled=true --set cmReports.enabled=true
   --set exerciseControl.enabled=true --set exerciseControl.adapter.endpoint=https://example.invalid/api
   --set exerciseControl.resetJob.enabled=true)
-render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid > "$G28_DIR/reg.yaml"
+render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid | drop_secrets > "$G28_DIR/reg.yaml"
 render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid \
   --set exerciseControl.resetJob.image.repository=example.invalid/x/reset-runner \
   --set exerciseControl.resetJob.image.tag=latest \
-  --set exerciseControl.resetJob.image.digest= > "$G28_DIR/compat.yaml"
+  --set exerciseControl.resetJob.image.digest= | drop_secrets > "$G28_DIR/compat.yaml"
 render "${G28_ARGS[@]}" --set global.imageRegistry=registry.invalid \
-  --set exerciseControl.resetJob.image.repository=example.invalid/x/reset-runner > "$G28_DIR/mirror.yaml"
+  --set exerciseControl.resetJob.image.repository=example.invalid/x/reset-runner | drop_secrets > "$G28_DIR/mirror.yaml"
 G28_DIGEST="$("$PY" -c 'import sys, yaml
 i = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["exerciseControl"]["resetJob"]["image"]
 print(i.get("digest") or "")' "$CHART/values.yaml" 2>/dev/null)"
@@ -2764,7 +3036,7 @@ else
     compat "$G28_DIR/compat.yaml" example.invalid/x/reset-runner:latest \
     mirror "$G28_DIR/mirror.yaml" "example.invalid/x/reset-runner@$G28_DIGEST" || fail=1
 fi
-rm -rf "$G28_DIR"
+gone "$G28_DIR"
 
 # --- guard 29: each region's fan-in topic is created by its broker's -------
 # topic-init Job. faust-regional declares <region>-fan-in only at pod start
@@ -2829,7 +3101,7 @@ if fail:
     sys.exit(1)
 print(f"  ok   : {len(decl)} region fan-in topic(s), each in its own broker Job and no other")
 ' || fail=1
-rm -f "$G29_VALUES"
+gone "$G29_VALUES"
 # 15: redpandaConnect.entityKinds (ADR-0049). The defaults reach every edge
 # Connect container as the env pair; a kind in both sets, or a non-0-255
 # token, fails the render naming the key.
@@ -3093,7 +3365,6 @@ if mode != "none" and n < 2:
 print("  ok   [18]: " + mode + " holds in " + str(n) + " deployment.json(s)")' "$1"
 }
 g18_vals=$(mktemp)
-trap 'rm -f "$g18_vals"' EXIT
 # (a) unset: no deployment.json carries terrain.
 helm template t "$CHART" --set tierNode.enabled=true 2>/dev/null | g18_check none || { echo "  FAIL [18]: unset terrain appears in a deployment.json"; fail=1; }
 # (b) the example, network true: every deployment.json carries exactly it.
@@ -3144,7 +3415,7 @@ g18_bad "imageryMaxZoom: 23" "frontend.terrain.imageryMaxZoom must be an integer
 # (f) cortex and terrain together: both keys, valid JSON, everywhere.
 printf 'frontend:\n  cortex:\n    baseUrl: https://cortex.example.test\n  terrain:\n    basemap: imagery\n' > "$g18_vals"
 helm template t "$CHART" --set tierNode.enabled=true -f "$g18_vals" 2>/dev/null | g18_check both || { echo "  FAIL [18]: cortex + terrain together"; fail=1; }
-rm -f "$g18_vals"
+gone "$g18_vals"
 
 echo "[19] electric persistence"
 # Every Electric Deployment (hub + each tier) against its claim. Mode: pvc[:class] | empty | off.
@@ -3269,7 +3540,7 @@ g20_bad "image without elevationUrl" "frontend.terrain.elevationUrl must be set"
 g20_bad "elevationUrl without a 16-hex hash" "frontend.terrain.elevationUrl must be set" "$(g20_body '    elevationUrl: "/deployment-overlay/terrain/nothex/{z}/{x}/{y}.png"' "" ", tag: t")"
 g20_bad "waterUrl with a different hash" "frontend.terrain.waterUrl must carry the same bundle hash" "$(g20_body "    elevationUrl: \"$g20_ok\"" '    waterUrl: "/deployment-overlay/terrain/fedcba9876543210/water.json"' ", tag: t")"
 g20_bad "no tag and no digest" "frontend.terrain.image.tag or frontend.terrain.image.digest" "$(g20_body "    elevationUrl: \"$g20_ok\"" "" "")"
-rm -f "$g20_vals"
+gone "$g20_vals"
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"
