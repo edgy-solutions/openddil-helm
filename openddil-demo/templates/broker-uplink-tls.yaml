@@ -12,6 +12,10 @@
      client, one per uplink relay:
          <release>-uplink-client-tls-<tierId>
 
+   With broker.kind kafka the server certificates' private keys are PKCS #8,
+   the only encoding the Kafka listener accepts; client certificates and the
+   redpanda render keep cert-manager's default.
+
    Duration is chosen by tier class: the broker's own class for a server
    certificate, the relay's own class for a client certificate.
 */ -}}
@@ -44,6 +48,10 @@ spec:
   secretName: {{ $root.Release.Name }}-broker-uplink-tls-{{ .parentHost }}
   duration: {{ $dur }}
   renewBefore: {{ $cm.renewBefore }}
+  {{- if eq (include "openddil.brokerKind" $root) "kafka" }}
+  privateKey:
+    encoding: PKCS8
+  {{- end }}
   dnsNames:
     {{- range $sans }}
     - {{ . }}

@@ -6,17 +6,14 @@ by this chart.
 
 {{- /*
 openddil.brokerKind -- the validated broker.kind ("redpanda" when unset).
-Any value other than redpanda or kafka fails the render. So does kafka with
-brokerSecurity.uplinkTls.enabled: the Kafka broker renders no TLS listener,
-so the switch would change nothing on it and the uplinks would stay plain.
+Any value other than redpanda or kafka fails the render. The kafka kind
+serves the uplink listeners with mutual TLS when brokerSecurity.uplinkTls
+.enabled, as the redpanda kind does (see openddil.kafkaBroker).
 */ -}}
 {{- define "openddil.brokerKind" -}}
 {{- $kind := ((.Values.broker | default dict).kind | default "redpanda") -}}
 {{- if not (has $kind (list "redpanda" "kafka")) -}}
 {{- fail (printf "broker.kind must be \"redpanda\" or \"kafka\", got %q" (toString $kind)) -}}
-{{- end -}}
-{{- if and (eq $kind "kafka") ((.Values.brokerSecurity | default dict).uplinkTls | default dict).enabled -}}
-{{- fail "broker.kind \"kafka\" does not serve uplink TLS: brokerSecurity.uplinkTls.enabled is true, and the Kafka broker would render with no TLS listener. Set brokerSecurity.uplinkTls.enabled to false, or broker.kind to \"redpanda\"." -}}
 {{- end -}}
 {{- $kind -}}
 {{- end }}
@@ -89,12 +86,21 @@ is followed by a document separator.
 
 Takes (dict "root" $ "id" <broker id> "serviceName" <Service name> "port"
 <plain listener port> "links" <uplink list: the child links whose parent is
-this broker>).
+this broker> "upTls" <the parsed result of openddil.brokerUplinkTls for this
+broker; absent means off>).
 
 The plain listener is the one clients use. Each child link gets its own
 listener, advertised as the uplink relay's address, as the Redpanda broker's
 extra listeners are. Strimzi listener names are lowercase alphanumerics, so
 "uplink_0" becomes "uplink0".
+
+Uplink TLS (upTls.enabled): the uplink listeners require a client certificate
+signed by the CA in the server Secret's ca.crt. With link control on, each
+per-link listener gains TLS. With it off, one "uplinktls" listener is added on
+upTls.port, advertised as the broker's own Service, and the Service gains the
+port. The Secret is mounted on the node pool (not the Kafka: a node pool's
+template replaces the Kafka's and is not merged). The plain listener stays
+plain. Off, nothing below renders.
 */ -}}
 {{- define "openddil.kafkaBroker" -}}
 {{- $root := .root -}}
@@ -106,6 +112,10 @@ extra listeners are. Strimzi listener names are lowercase alphanumerics, so
 {{- $cluster := printf "%s-kafka-%s" $root.Release.Name $id -}}
 {{- $links := .links -}}
 {{- $port := .port | int -}}
+{{- $up := .upTls | default dict -}}
+{{- $tls := $up.enabled | default false -}}
+{{- $upSecret := printf "%s-broker-uplink-tls-%s" $root.Release.Name $id -}}
+{{- $upPort := $up.port | default 0 | int -}}
 {{- $cfg := dict "auto.create.topics.enable" false "default.replication.factor" 1 "min.insync.replicas" 1 "offsets.topic.replication.factor" 1 "transaction.state.log.replication.factor" 1 "transaction.state.log.min.isr" 1 -}}
 {{- $cfg = mergeOverwrite $cfg ($k.config | default dict) -}}
 apiVersion: {{ $k.strimziApiVersion }}
@@ -132,12 +142,49 @@ spec:
       - name: {{ .listenerName | replace "_" "" }}
         port: {{ .port | int }}
         type: internal
-        tls: false
+        tls: {{ if $tls }}true{{ else }}false{{ end }}
+        {{- if $tls }}
+        authentication:
+          type: custom
+          sasl: false
+          listenerConfig:
+            ssl.client.auth: required
+            ssl.truststore.location: /mnt/uplink-tls/ca.crt
+            ssl.truststore.type: PEM
+        {{- end }}
         configuration:
+          {{- if $tls }}
+          brokerCertChainAndKey:
+            secretName: {{ $upSecret }}
+            certificate: tls.crt
+            key: tls.key
+          {{- end }}
           brokers:
             - broker: 0
               advertisedHost: {{ $root.Release.Name }}-toxiproxy{{ include "openddil.svcDomain" $root }}
               advertisedPort: {{ .port | int }}
+      {{- end }}
+      {{- if and $tls (not (include "openddil.linkControlEnabled" $root)) }}
+      - name: uplinktls
+        port: {{ $upPort }}
+        type: internal
+        tls: true
+        authentication:
+          type: custom
+          sasl: false
+          listenerConfig:
+            ssl.client.auth: required
+            ssl.truststore.location: /mnt/uplink-tls/ca.crt
+            ssl.truststore.type: PEM
+        configuration:
+          brokerCertChainAndKey:
+            secretName: {{ $upSecret }}
+            certificate: tls.crt
+            key: tls.key
+          brokers:
+            - broker: 0
+              advertisedHost: {{ .serviceName }}{{ include "openddil.svcDomain" $root }}
+              advertisedPort: {{ $upPort }}
       {{- end }}
     config:
       {{- toYaml $cfg | nindent 6 }}
@@ -189,6 +236,19 @@ spec:
     {{- toYaml $sizing.resources | nindent 4 }}
   jvmOptions:
     {{- toYaml $sizing.jvmOptions | nindent 4 }}
+  {{- if $tls }}
+  template:
+    pod:
+      volumes:
+        - name: uplink-tls
+          secret:
+            secretName: {{ $upSecret }}
+    kafkaContainer:
+      volumeMounts:
+        - name: uplink-tls
+          mountPath: /mnt/uplink-tls
+          readOnly: true
+  {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -208,6 +268,11 @@ spec:
     - name: {{ .listenerName | replace "_" "-" }}
       port: {{ .port | int }}
       targetPort: {{ .port | int }}
+    {{- end }}
+    {{- if and $tls (not (include "openddil.linkControlEnabled" $root)) }}
+    - name: uplink-tls
+      port: {{ $upPort }}
+      targetPort: {{ $upPort }}
     {{- end }}
 ---
 {{- range $spec := (include "openddil.topicSpecs" (dict "brokerId" $id "root" $root "edge" $edgeBroker) | fromJsonArray) }}

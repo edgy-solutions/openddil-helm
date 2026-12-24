@@ -159,7 +159,7 @@ spec:
 {{- $extraKafkaAddr = printf "%s%s" $extraKafkaAddr $upTls.kafkaAddr -}}
 {{- $extraAdvertiseAddr = printf "%s%s" $extraAdvertiseAddr $upTls.advertiseAddr }}
 {{- if eq $brokerKind "kafka" }}
-{{ include "openddil.kafkaBroker" (dict "root" $ "id" $edge.id "edge" (eq $edge.kind "edge") "serviceName" $name "port" $.Values.redpandaEdge.internalPort "links" $childLinks) }}
+{{ include "openddil.kafkaBroker" (dict "root" $ "id" $edge.id "edge" (eq $edge.kind "edge") "serviceName" $name "port" $.Values.redpandaEdge.internalPort "links" $childLinks "upTls" $upTls) }}
 {{- else }}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -533,7 +533,7 @@ spec:
 {{- $hqExtraKafkaAddr = printf "%s%s" $hqExtraKafkaAddr $hqUpTls.kafkaAddr -}}
 {{- $hqExtraAdvertiseAddr = printf "%s%s" $hqExtraAdvertiseAddr $hqUpTls.advertiseAddr }}
 {{- if eq $brokerKind "kafka" }}
-{{ include "openddil.kafkaBroker" (dict "root" $ "id" "hq" "serviceName" (printf "%s-redpanda-hq" .Release.Name) "port" .Values.redpandaHq.kafkaPort "links" $hqChildLinks) }}
+{{ include "openddil.kafkaBroker" (dict "root" $ "id" "hq" "serviceName" (printf "%s-redpanda-hq" .Release.Name) "port" .Values.redpandaHq.kafkaPort "links" $hqChildLinks "upTls" $hqUpTls) }}
 {{- else }}
 apiVersion: apps/v1
 kind: StatefulSet

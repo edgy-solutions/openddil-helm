@@ -27,9 +27,19 @@
 #      "-p 0") and an entity operator or topic operator that is cleared or
 #      is not a mapping (a string, a list, a number, a boolean), each with its
 #      message; the redpanda render of the same topic spec still succeeds.
-#   H. kafka with brokerSecurity.uplinkTls.enabled fails the render, naming
-#      both settings: the Kafka broker has no TLS listener, so the switch
-#      would otherwise do nothing. Kafka with the switch false still renders.
+#   J. kafka with brokerSecurity.uplinkTls.enabled, link control off: each
+#      parent broker has one uplinktls listener (TLS, its server Secret,
+#      custom non-SASL authentication requiring a client certificate, a PEM
+#      truststore), advertised as its own Service; its Service has the port;
+#      its node pool mounts the Secret. A broker with no child has none of
+#      these. Run for tier-managed regions and for flat tiers (hq a parent).
+#   K. the same with link control on: every per-link listener has the TLS and
+#      the authentication, keeps its relay advertisement, and no uplinktls
+#      listener renders; the TLS link listeners are all the link listeners.
+#   L. with cert-manager on: PKCS #8 on every kafka server Certificate and on
+#      no redpanda one; the client Certificates are the same on both kinds.
+#   M. the Secret names under the release's two uplink TLS prefixes are the
+#      same set on both kinds, in both link modes.
 #   I. where the chart has an edgeTopicBudget: on every broker, the
 #      KafkaTopics carrying retention.bytes are the topic-init specs that carry
 #      it, with the same retention.bytes and segment.bytes, and each edge has
@@ -351,18 +361,170 @@ else
   echo "FAIL G redpanda render of a topic spec with no partition count fails"; FAIL=1
 fi
 
-# ---- H. kafka refuses uplink TLS -----------------------------------------
-TLSMSG='broker.kind "kafka" does not serve uplink TLS: brokerSecurity.uplinkTls.enabled is true'
-OUT="$(helm template t "$CHART" --set broker.kind=kafka --set brokerSecurity.uplinkTls.enabled=true 2>&1 >/dev/null)"; RC=$?
-if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -qF -- "$TLSMSG"; then
-  echo "PASS H kafka with uplink TLS on fails with the message"
-else
-  echo "FAIL H kafka with uplink TLS on: rc=$RC $(printf '%s' "$OUT" | grep -v WARN | tail -2 | tr '\n' ' ')"; FAIL=1
-fi
-if helm template t "$CHART" --set broker.kind=kafka --set brokerSecurity.uplinkTls.enabled=false >/dev/null 2>&1; then
-  echo "PASS H kafka with uplink TLS off renders"
-else
-  echo "FAIL H kafka with uplink TLS off does not render"; FAIL=1
+# ---- J to M. kafka serves uplink TLS ------------------------------------
+# Renders stay in variables. A render that fails (as cc5c1cb's, which refuses
+# kafka with uplink TLS) is a FAIL line for each case that needs it.
+CM=(--set brokerSecurity.uplinkTls.enabled=true --set brokerSecurity.uplinkTls.certManager.enabled=true --set brokerSecurity.uplinkTls.certManager.issuerRef.name=ca-issuer)
+TLSOK=1
+trender() {  # variable, label, helm args...
+  local var="$1" label="$2"; shift 2
+  local out
+  if out="$(helm template t "$CHART" "$@" 2>/dev/null)"; then
+    printf -v "$var" '%s' "$out"
+  else
+    echo "FAIL J-M render ($label) refused: $(helm template t "$CHART" "$@" 2>&1 >/dev/null | grep -v WARN | tail -1)"
+    FAIL=1; TLSOK=0
+  fi
+}
+FLAT=(--set releasability.enabled=true)
+trender R_KT "kafka, link control off" "${BASE[@]}" "${CM[@]}" --set broker.kind=kafka
+trender R_KT_L "kafka, link control on" "${BASE[@]}" "${CM[@]}" --set broker.kind=kafka --set linkControl.enabled=true
+trender R_KT_F "kafka, flat tiers, link control off" "${FLAT[@]}" "${CM[@]}" --set broker.kind=kafka
+trender R_KT_FL "kafka, flat tiers, link control on" "${FLAT[@]}" "${CM[@]}" --set broker.kind=kafka --set linkControl.enabled=true
+trender R_RT "redpanda, link control off" "${BASE[@]}" "${CM[@]}"
+trender R_RT_L "redpanda, link control on" "${BASE[@]}" "${CM[@]}" --set linkControl.enabled=true
+if [ "$TLSOK" = 1 ]; then
+python3 -I - <(printf '%s' "$R_KT") <(printf '%s' "$R_KT_L") <(printf '%s' "$R_KT_F") <(printf '%s' "$R_KT_FL") <(printf '%s' "$R_RT") <(printf '%s' "$R_RT_L") <<'PYEOF' || FAIL=1
+import re, sys, yaml
+
+def load(path):
+    return [d for d in yaml.safe_load_all(open(path, encoding="utf-8")) if d]
+
+kt, kt_l, kt_f, kt_fl, rt, rt_l = (load(p) for p in sys.argv[1:7])
+bad = []
+
+def ok(label, cond, detail=""):
+    if cond:
+        print("PASS %s" % label)
+    else:
+        print("FAIL %s %s" % (label, detail))
+        bad.append(label)
+
+def kinds(docs, kind):
+    return [d for d in docs if d.get("kind") == kind]
+
+def name(d):
+    return d["metadata"]["name"]
+
+AUTH = {"type": "custom", "sasl": False, "listenerConfig": {
+    "ssl.client.auth": "required", "ssl.truststore.location": "/mnt/uplink-tls/ca.crt", "ssl.truststore.type": "PEM"}}
+SRV = re.compile(r"^t-broker-uplink-tls-(.+)$")
+
+def server_certs(docs):
+    return {SRV.match(name(d)).group(1): d for d in kinds(docs, "Certificate") if SRV.match(name(d))}
+
+def tls_listener_ok(l, secret):
+    return (l.get("tls") is True and l.get("type") == "internal" and l.get("authentication") == AUTH
+            and l["configuration"].get("brokerCertChainAndKey") == {"secretName": secret, "certificate": "tls.crt", "key": "tls.key"})
+
+def pool_mounts(p, secret):
+    t = p["spec"].get("template", {})
+    return (t.get("pod", {}).get("volumes") == [{"name": "uplink-tls", "secret": {"secretName": secret}}]
+            and t.get("kafkaContainer", {}).get("volumeMounts") == [{"name": "uplink-tls", "mountPath": "/mnt/uplink-tls", "readOnly": True}])
+
+def split(docs, label):
+    """The parent brokers (a server Certificate names each; hq among them when a child's parent
+    is hq) that have a Kafka, and the declared exceptions: parents with no broker rendered."""
+    kafkas = {name(k)[len("t-kafka-"):]: k for k in kinds(docs, "Kafka")}
+    parents = set(server_certs(docs))
+    have = sorted(parents & set(kafkas))
+    print("INFO %s: parent brokers with a Kafka: %s; parents with no broker (declared exception, %d): %s; brokers with no child: %s"
+          % (label, have, len(parents - set(kafkas)), sorted(parents - set(kafkas)), sorted(set(kafkas) - parents)))
+    return kafkas, have, sorted(set(kafkas) - parents)
+
+# ---- J. link control off: one uplinktls listener per parent broker ------
+for label, docs in (("tiers", kt), ("flat", kt_f)):
+    kafkas, parents, leaves = split(docs, "J " + label)
+    pools = {name(p): p for p in kinds(docs, "KafkaNodePool")}
+    svcs = {name(s): s for s in kinds(docs, "Service")}
+    ok("J %s: at least one parent broker found" % label, len(parents) > 0, str(parents))
+    ok("J %s: at least one broker with no child" % label, len(leaves) > 0, str(leaves))
+    for b in parents:
+        k = kafkas[b]
+        ups = [l for l in k["spec"]["kafka"]["listeners"] if l["name"] == "uplinktls"]
+        port = 19094 if b == "hq" else 9094
+        secret = "t-broker-uplink-tls-%s" % b
+        sname = "redpanda-hq" if b == "hq" else "t-redpanda-%s" % b
+        good = len(ups) == 1 and ups[0]["port"] == port and tls_listener_ok(ups[0], secret)
+        ok("J %s %s: one uplinktls listener on %d, tls, secret, custom non-SASL auth, client auth required, PEM truststore" % (label, b, port), good, str(ups))
+        if good:
+            br = ups[0]["configuration"].get("brokers")
+            ok("J %s %s: advertised as its own Service on the port" % (label, b),
+               br == [{"broker": 0, "advertisedHost": sname, "advertisedPort": port}] or
+               (len(br) == 1 and br[0]["broker"] == 0 and sname in br[0]["advertisedHost"] and br[0]["advertisedPort"] == port), str(br))
+        plain = [l for l in k["spec"]["kafka"]["listeners"] if l["name"] == "plain"]
+        ok("J %s %s: the plain listener stays plain" % (label, b), len(plain) == 1 and plain[0]["tls"] is False and "authentication" not in plain[0])
+        svc = [s for s in svcs.values() if s["spec"]["selector"].get("strimzi.io/cluster") == "t-kafka-%s" % b]
+        ok("J %s %s: the Service has port uplink-tls" % (label, b),
+           len([s for s in svc if {"name": "uplink-tls", "port": port, "targetPort": port} in s["spec"]["ports"]]) == 1, str([s["spec"]["ports"] for s in svc]))
+        ok("J %s %s: the pool mounts the secret at /mnt/uplink-tls, read-only" % (label, b), pool_mounts(pools["t-kafka-%s-pool" % b], secret))
+    for b in leaves:
+        k = kafkas[b]
+        ok("J %s %s: no child, so no uplinktls listener, no uplink-tls Service port, no pool template" % (label, b),
+           [l["name"] for l in k["spec"]["kafka"]["listeners"]] == ["plain"]
+           and not any(p["name"] == "uplink-tls" for s in svcs.values()
+                       if s["spec"]["selector"].get("strimzi.io/cluster") == "t-kafka-%s" % b for p in s["spec"]["ports"])
+           and "template" not in pools["t-kafka-%s-pool" % b]["spec"])
+ok("J hq is a parent in the flat render", "hq" in split(kt_f, "J flat hq")[1])
+
+# ---- K. link control on: every per-link listener gains TLS ---------------
+for label, docs in (("tiers", kt_l), ("flat", kt_fl)):
+    kafkas, parents, leaves = split(docs, "K " + label)
+    pools = {name(p): p for p in kinds(docs, "KafkaNodePool")}
+    links, tlsd = 0, 0
+    for b, k in sorted(kafkas.items()):
+        ls = [l for l in k["spec"]["kafka"]["listeners"] if l["name"] != "plain"]
+        links += len(ls)
+        secret = "t-broker-uplink-tls-%s" % b
+        good = [l for l in ls if tls_listener_ok(l, secret)]
+        tlsd += len(good)
+        ok("K %s %s: every link listener has tls, the secret, custom non-SASL auth, client auth required, PEM truststore (%d)" % (label, b, len(ls)),
+           len(good) == len(ls), str([l["name"] for l in ls if l not in good]))
+        ok("K %s %s: no uplinktls listener" % (label, b), not [l for l in ls if l["name"] == "uplinktls"])
+        for l in ls:
+            br = l["configuration"]["brokers"]
+            ok("K %s %s %s: keeps its relay advertisement on its own port" % (label, b, l["name"]),
+               len(br) == 1 and br[0]["advertisedHost"].startswith("t-toxiproxy") and br[0]["advertisedPort"] == l["port"])
+        pl = [l for l in k["spec"]["kafka"]["listeners"] if l["name"] == "plain"]
+        ok("K %s %s: the plain listener stays plain" % (label, b), len(pl) == 1 and pl[0]["tls"] is False and "authentication" not in pl[0])
+        if ls:
+            ok("K %s %s: the pool mounts the secret" % (label, b), pool_mounts(pools["t-kafka-%s-pool" % b], secret))
+        else:
+            ok("K %s %s: no link listener, no pool template" % (label, b), "template" not in pools["t-kafka-%s-pool" % b]["spec"])
+    ok("K %s: link listeners found (%d) and every one is TLS (%d)" % (label, links, tlsd), links > 0 and links == tlsd)
+
+# ---- L. PKCS #8 on the server Certificates, kafka only -------------------
+for label, kd, rd in (("link off", kt, rt), ("link on", kt_l, rt_l)):
+    ks, rs = server_certs(kd), server_certs(rd)
+    ok("L %s: server Certificates found (%d)" % (label, len(ks)), len(ks) > 0 and sorted(ks) == sorted(rs))
+    ok("L %s: every kafka server Certificate has privateKey.encoding PKCS8" % label,
+       all(d["spec"].get("privateKey") == {"encoding": "PKCS8"} for d in ks.values()))
+    ok("L %s: no redpanda server Certificate has a privateKey" % label, all("privateKey" not in d["spec"] for d in rs.values()))
+    ok("L %s: the redpanda server Certificates are the kafka ones less privateKey" % label,
+       all({k: v for k, v in ks[h]["spec"].items() if k != "privateKey"} == rs[h]["spec"] for h in ks))
+    cli = lambda docs: sorted((d for d in kinds(docs, "Certificate") if name(d).startswith("t-uplink-client-tls-")), key=name)
+    ok("L %s: client Certificates (%d) are the same documents on both kinds" % (label, len(cli(kd))), len(cli(kd)) > 0 and cli(kd) == cli(rd))
+
+# ---- M. the same Secret names, kafka and redpanda ------------------------
+def secrets(docs):
+    found = set()
+    def walk(v):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k == "secretName" and isinstance(x, str) and x.startswith(("t-broker-uplink-tls-", "t-uplink-client-tls-")):
+                    found.add(x)
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(docs)
+    return found
+for label, kd, rd in (("link off", kt, rt), ("link on", kt_l, rt_l)):
+    a, b = secrets(kd), secrets(rd)
+    ok("M %s: %d Secret names, the same set on both kinds" % (label, len(a)), len(a) > 0 and a == b, "kafka-only=%s redpanda-only=%s" % (sorted(a - b), sorted(b - a)))
+
+sys.exit(1 if bad else 0)
+PYEOF
 fi
 
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "FAILED"

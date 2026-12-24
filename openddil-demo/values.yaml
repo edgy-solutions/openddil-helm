@@ -285,6 +285,9 @@ redpandaHq:
 # against an operator.
 broker:
   kind: redpanda
+  # kind kafka serves the uplink listeners with mutual TLS when
+  # brokerSecurity.uplinkTls.enabled, from the same server Secrets; with
+  # cert-manager off their tls.key must be unencrypted PKCS #8.
   kafka:
     version: "4.4.0"
     strimziApiVersion: kafka.strimzi.io/v1
@@ -386,6 +389,12 @@ postgresHq:
 # carries TLS. With it off, the broker gets one extra `uplink_tls` listener on
 # edgePort (edge and region brokers) or hqPort (the hq broker), advertised as
 # the broker's own Service, and the relays dial that port.
+#
+# The kafka broker kind (broker.kind) serves the same uplink listeners with
+# mutual TLS: the same server Secrets, mounted on the broker pod. With
+# cert-manager off, each server Secret's tls.key must be an unencrypted
+# PKCS #8 key for kafka (cert-manager's own default is PKCS #1; with it on, the
+# chart asks for PKCS #8 on the server Certificates of that kind).
 #
 # WHAT THE CHART DOES NOT DO.
 #   CA: each Secret must hold ca.crt as well as tls.crt and tls.key, because
