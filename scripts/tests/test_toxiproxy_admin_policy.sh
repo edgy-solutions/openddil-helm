@@ -11,6 +11,9 @@
 #   D  a sequence step calling the admin port directly fails the render
 #   E  a wait-only step and a step on another host and port render
 #   F  no `from: []`, and no admin-port rule without `from`
+#   G  link control on, releasability off: the policy renders with no rule on
+#      the admin port (no PEP to admit) and the other ports open; the Toxiproxy
+#      Deployment renders
 # Renders are piped straight into the checks; none is written to disk.
 # ===========================================================================
 set -u
@@ -28,6 +31,8 @@ cleanup() { rm -f "$VALS" "$VALS.d" "$VALS.e" "$VALS.b"; }
 trap cleanup EXIT
 
 # Checker: reads the render on stdin, prints PASS/FAIL lines for MODE.
+# It returns non-zero on a FAIL. Each call sets FAIL itself: a check at the end
+# of a pipe runs in a subshell, where an assignment to FAIL would be lost.
 check() {
   "$PY" -c '
 import sys, yaml
@@ -71,8 +76,17 @@ elif mode == "F":
         if "from" in r and not r["from"]: ok = False
         if any(x["port"] == 8475 for x in r["ports"]) and "from" not in r: ok = False
     res(ok, "F no empty from, no admin-port rule without from")
+elif mode == "G":
+    res(len(pols) == 1, "G policy renders once (%d)" % len(pols))
+    res(len(deps) == 1, "G Toxiproxy Deployment renders")
+    rules = pols[0]["spec"]["ingress"] if pols else []
+    admin = [r for r in rules if any(x["port"] == 8475 for x in r.get("ports") or [])]
+    res(not admin, "G no rule on the admin port (%d)" % len(admin))
+    res(all("from" not in r or r["from"] for r in rules), "G no rule with a null or empty from")
+    ports = sorted(pt["port"] for pt in svcs[0]["spec"]["ports"] if pt["port"] != 8475) if svcs else []
+    res(len(rules) == 1 and "from" not in rules[0] and sorted(x["port"] for x in rules[0]["ports"]) == ports and len(ports) > 0, "G one rule, the Service ports other than 8475 (%s), no from" % ports)
 sys.exit(bad)
-' "$1" || FAIL=1
+' "$1"
 }
 
 # Sequence values files hold only non-secret settings.
@@ -92,16 +106,16 @@ SEQ_OK='    mixed:
 '
 
 # A, F
-helm template t "$CHART" "${LINK[@]}" 2>/dev/null | check A
-helm template t "$CHART" "${LINK[@]}" 2>/dev/null | check F
+helm template t "$CHART" "${LINK[@]}" 2>/dev/null | check A || FAIL=1
+helm template t "$CHART" "${LINK[@]}" 2>/dev/null | check F || FAIL=1
 
 # B
 write_seq "$VALS.b" "$(printf '    cut:\n      label: Cut\n      steps:\n        - {method: POST, url: "http://t-toxiproxy:8475/proxies/x", body: {}}\n')
 "
-helm template t "$CHART" "${LINK[@]}" --set toxiproxy.adminPepOnly=false -f "$VALS.b" 2>/dev/null | check B
+helm template t "$CHART" "${LINK[@]}" --set toxiproxy.adminPepOnly=false -f "$VALS.b" 2>/dev/null | check B || FAIL=1
 
 # C
-helm template t "$CHART" --set toxiproxy.adminPepOnly=true 2>/dev/null | check C
+helm template t "$CHART" --set toxiproxy.adminPepOnly=true 2>/dev/null | check C || FAIL=1
 
 # D
 write_seq "$VALS.d" "$SEQ_ADMIN"
@@ -115,7 +129,10 @@ fi
 
 # E
 write_seq "$VALS.e" "$SEQ_OK"
-helm template t "$CHART" "${LINK[@]}" -f "$VALS.e" 2>/dev/null | check E
+helm template t "$CHART" "${LINK[@]}" -f "$VALS.e" 2>/dev/null | check E || FAIL=1
+
+# G: the same values with releasability off (a later --set wins).
+helm template t "$CHART" "${LINK[@]}" --set releasability.enabled=false 2>/dev/null | check G || FAIL=1
 
 [ "$FAIL" = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit "$FAIL"
