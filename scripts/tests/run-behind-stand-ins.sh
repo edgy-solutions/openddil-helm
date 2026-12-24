@@ -13,9 +13,11 @@
 #   env -i or command -p. Each of those reaches the real program past the stand-ins: with
 #   PATH unset or out of the environment, a program is looked for on a default path;
 # - for a Python test, no line outside its comments names PATH as a whole word on a line
-#   that also holds environ, putenv or unsetenv, or passes an env= argument. Each of those
-#   changes the environment a program is looked for in, so it may be looked for on a
-#   default path.
+#   that also holds environ, putenv or unsetenv, or a fixture's setenv or delenv; clears
+#   environ or gives it a new mapping (environ.clear(), environ = ..., or environ on a
+#   line that also holds clear=True, as patch.dict takes it); or passes an env= argument.
+#   Each of those changes the environment a program is looked for in, so it may be looked
+#   for on a default path.
 #
 # The test runs with GITHUB_PATH, GITHUB_ENV, GITHUB_OUTPUT, GITHUB_STATE and
 # GITHUB_STEP_SUMMARY unset. A stand-in it reaches writes its line to the log and to
@@ -45,7 +47,13 @@
 #   a variable (unset "$name");
 # - a stand-in overwritten while the test runs;
 # - for a Python test, a PATH or an environment built in a variable and passed later, or
-#   set through a module other than os.
+#   set through a module other than os (beyond a fixture's setenv and delenv);
+# - for a Python test, an environment passed positionally, as os.execve, os.execle and
+#   os.spawnve take it;
+# - for a Python test, environ under another name (from os import environ as e, or
+#   e = os.environ), whose clear or new mapping is then not read;
+# - for a Python test, a mapping or a call's arguments over several lines, such as
+#   setenv( on one line and "PATH" on the next.
 # A process the test leaves running with descriptor 198 open keeps this script waiting
 # until the job's time limit.
 set -u
@@ -86,9 +94,12 @@ m="$(printf '%s\n' "$code" | grep -n -m 1 -E '(^|[^-A-Za-z0-9_])(env([[:space:]]
 
 case "$t" in
   *.py)
-    m="$(printf '%s\n' "$code" | grep -n -m 1 -E "((^|[^A-Za-z0-9_])$p.*(environ|putenv|unsetenv)|(environ|putenv|unsetenv).*[^A-Za-z0-9_]$p)")" \
+    m="$(printf '%s\n' "$code" | grep -n -m 1 -E "((^|[^A-Za-z0-9_])$p.*(environ|putenv|unsetenv|setenv|delenv)|(environ|putenv|unsetenv|setenv|delenv).*[^A-Za-z0-9_]$p)")" \
       && no "$t:${m%%:*} changes the environment a program is looked for in, so it may be looked for on a default path: ${m#*:}"
     m="$(printf '%s\n' "$code" | grep -n -m 1 -E '(^|[^A-Za-z0-9_])env[[:space:]]*=[^=]')" \
+      && no "$t:${m%%:*} changes the environment a program is looked for in, so it may be looked for on a default path: ${m#*:}"
+    # environ cleared, given a new mapping, or patched with clear=True: PATH goes with it.
+    m="$(printf '%s\n' "$code" | grep -n -m 1 -E '(^|[^A-Za-z0-9_])environ([[:space:]]*\.[[:space:]]*clear[[:space:]]*\(|[[:space:]]*=([^=]|$)|[^A-Za-z0-9_].*[^A-Za-z0-9_]clear[[:space:]]*=[[:space:]]*True)')" \
       && no "$t:${m%%:*} changes the environment a program is looked for in, so it may be looked for on a default path: ${m#*:}"
     ;;
 esac

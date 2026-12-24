@@ -366,16 +366,28 @@ jobs:
           plantpy pyenvkw 'import subprocess; subprocess.run(["getent", "--version"], env={})'
           plantpy pynear 'import os; print(os.environ.get("PATH_SAVED"))'
           plantpy pynearpre 'import os; print(os.environ.get("PYTHONPATH"))'
+          plantpy pyclear 'import os; os.environ.clear()'
+          plantpy pyassign 'import os; os.environ = {}'
+          plantpy pyassigndict 'import os; os.environ = dict(HOME="/tmp")'
+          plantpy pypatchclear 'import os; from unittest import mock; mock.patch.dict(os.environ, {}, clear=True).start()'
+          plantpy pysetenv 'def test_path(monkeypatch): monkeypatch.setenv("PATH", "/usr/bin")'
+          plantpy pydelenv 'def test_path(monkeypatch): monkeypatch.delenv("PATH")'
+          plantpy pyenveq 'import os; print(os.environ == {})'
+          plantpy pyenvkey 'import os; os.environ["HOME"] = "/tmp"'
+          plantpy pysetenvhome 'def test_home(monkeypatch): monkeypatch.setenv("HOME", "/tmp")'
           behind 0 "" pyclean
           behind 3 "" pyfails
           behind 1 "1 call(s) reached a refusing stand-in" pycall
           behind 1 "the refusal log and the step's own record differ" pysubproc
           behind 2 "names a stand-in's program by a full path" pyfull
-          for p in pyenviron pypop pyputenv pyenvkw; do
+          for p in pyenviron pypop pyputenv pyenvkw pyclear pyassign pyassigndict pypatchclear pysetenv pydelenv; do
             behind 2 "changes the environment a program is looked for in" "$p"
           done
           behind 0 "" pynear
           behind 0 "" pynearpre
+          for p in pyenveq pyenvkey pysetenvhome; do
+            behind 0 "" "$p"
+          done
           rm -r "$pl"
           : > "$log"
 
