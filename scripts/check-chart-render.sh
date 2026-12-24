@@ -251,7 +251,7 @@ run_tmp_end() { # $1 = the run's folder
     total="(the drop count could not be read)"
     left="${left:+$left$'\n'}(the drop count could not be read)"
   fi
-  rm -rf "$1"
+  rm -rf "$1" || :  # the removal: under set -e a failure here would stop this function unsaid
   echo "drop_secrets: $total"
   if [ -e "$1" ]; then
     echo "FAIL: this run's temp folder could not be removed" >&2

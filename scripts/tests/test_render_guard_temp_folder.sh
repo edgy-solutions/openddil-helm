@@ -48,9 +48,10 @@
 #      there after it, the end check runs once, the run keeps the substitution's code
 #   Y3 a quit signal sent to the shell that runs the body does not end the run: that shell ignores
 #      it, so the body goes on to its end and the end check runs once there
-#   U1 to U8  the end check and the filter fail closed: no Python, no yaml module, a folder that
+#   U1 to U9  the end check and the filter fail closed: no Python, no yaml module, a folder that
 #      cannot be listed or removed, an unwritable removal record, a gone run folder, a Secret named
-#      like a bookkeeping file, an unreadable drop count
+#      like a bookkeeping file, an unreadable drop count, and a folder that cannot be removed under
+#      set -e (U9: the failed removal does not stop the end function)
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -631,7 +632,7 @@ TRUN
   else bad "T exit $RC, filter status $(cat "$WORK/T/seen/st" 2>/dev/null), bytes written $(cat "$WORK/T/seen/size" 2>/dev/null), left behind: $(left T)"; fi
 fi
 
-# U1 to U8: the end check and the filter fail closed. Each case must end with exit 1 and name why.
+# U1 to U9: the end check and the filter fail closed. Each case must end with exit 1 and name why.
 u_check() { # <case> <grep -F text that the run must print> [<more>...]
   local c="$1" t; shift
   [ "$RC" = 1 ] || return 1
@@ -734,6 +735,19 @@ mkdir "$RUN_TMP/ro"; echo x > "$RUN_TMP/ro/f"; chmod 500 "$RUN_TMP/ro"'
   chmod -R u+rwx "$WORK/U8/scratch" 2>/dev/null
   if u_check U8 "FAIL: this run's temp folder could not be removed"; then ok "U8 a folder that cannot be removed fails the run, saying so"
   else bad "U8 exit $RC, no 'could not be removed' line"; fi
+fi
+# U9: as U8, under set -e. The failed removal must not stop the end function: the total line and
+# the removal failure still print, and the run fails with 1.
+if [ "$(id -u)" = 0 ]; then ok "U9 not run: root removes a folder with no write permission"
+else
+  make_case U9 "$SAY"'
+set -e
+mkdir "$RUN_TMP/ro"; echo x > "$RUN_TMP/ro/f"; chmod 500 "$RUN_TMP/ro"'
+  run_case U9
+  chmod -R u+rwx "$WORK/U9/scratch" 2>/dev/null
+  if u_check U9 "FAIL: this run's temp folder could not be removed" "drop_secrets: 0 Secret document(s) dropped from 0 written render(s)"
+  then ok "U9 under set -e, a folder that cannot be removed still fails the run, saying so, after the total line"
+  else bad "U9 exit $RC, under set -e: no 'could not be removed' line or no total line"; fi
 fi
 
 # R: the chart's own Secrets. Rendered with every template that can emit a Secret turned on, held

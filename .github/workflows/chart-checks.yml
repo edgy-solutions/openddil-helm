@@ -227,12 +227,14 @@ jobs:
             || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
           echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 (end stops); Y3 not run (quit ignored)"
 
-      # Nine plants on the Secret filter and its end check, each of which must exit non-zero AND print its
+      # Ten plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
       # (3) the end check that finds nothing: L; (4) the walk that misses SecretList: M; (5) gone that
       # removes without reading: O; (6) a filter that keeps every document: M; (7) the chunk decision that
       # always keeps, so only the filter's own final check stands: T; (8) the text test that looks for a
-      # misspelt key: S; (9) no count of dropped Secrets: N.
+      # misspelt key: S; (9) no count of dropped Secrets: N; (10) the end check's folder removal left
+      # bare, so under set -e its failure stops the end check: U9. U9 is not run as root, so on a runner
+      # that runs as root the rm-stops plant passes and this step fails.
       - name: Render guard Secret filter red-check
         run: |
           t="${RUNNER_TEMP:-/tmp}"
@@ -246,7 +248,8 @@ jobs:
           sed 's/drop = chunk_secret(.*# the chunk decision$/drop = False  # the chunk decision/' "$g" > "$t/guard-chunk-keep.sh"
           sed '/# the text test$/s/kind/kxnd/' "$g" > "$t/guard-text-pattern.sh"
           sed '/# the drop count$/s/dropped/0/' "$g" > "$t/guard-no-count.sh"
-          for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N; do
+          sed 's/^  rm -rf "\$1" || :  # the removal: /  rm -rf "$1"  # the removal: /' "$g" > "$t/guard-rm-stops.sh"
+          for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N rm-stops:U9; do
             n=${p%%:*}; c=${p#*:}
             cmp -s "$g" "$t/guard-$n.sh" \
               && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
@@ -255,7 +258,7 @@ jobs:
             grep -qF -- "FAIL $c " "$t/guard-$n.log" \
               || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but without the $c line ($n)"; exit 1; }
           done
-          echo "red-check green: nine plants, each failing its case (K K L M O M T S N)"
+          echo "red-check green: ten plants, each failing its case (K K L M O M T S N U9)"
 
       # Two plants on guard 19's URL count, each of which runs the whole guard on a copy kept in scripts/
       # (the guard finds the chart from its own folder), and each of which must exit non-zero AND print its
