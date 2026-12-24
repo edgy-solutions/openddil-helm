@@ -319,6 +319,12 @@ jobs:
           plant declg 'declare -g +x PATH; env getent --version > /dev/null'
           plant dquoted 'unset "PATH"; /bin/sh -c "getent --version" > /dev/null'
           plant squoted "unset 'PATH'; /bin/sh -c 'getent --version' > /dev/null"
+          plant unsetvq 'unset -v "PATH"; /bin/sh -c "getent --version" > /dev/null'
+          plant exportnq 'export -n "PATH"; env getent --version > /dev/null'
+          plant declxq "declare +x 'PATH'; env getent --version > /dev/null"
+          # PATH with a quote right after it, the command string going on in the next quote.
+          plant ccsq "/bin/bash -c 'unset PATH'\"; /bin/sh -c 'getent --version'\" > /dev/null"
+          plant ccdq '/bin/bash -c "export -n PATH""; env getent --version" > /dev/null'
           # Names that only start with PATH are left alone.
           plant nearname 'PATH_SAVED=x; unset PATH_SAVED; env -u PATH_SAVED -u KUBECONFIG true'
           behind 0 "" stub
@@ -336,7 +342,8 @@ jobs:
           behind 2 "takes PATH out" unsetpath
           behind 2 "takes PATH out" envu
           behind 2 "takes PATH out" exportn
-          for p in declx typesetx envunset envuattached unsetdd declg dquoted squoted; do
+          for p in declx typesetx envunset envuattached unsetdd declg dquoted squoted \
+            unsetvq exportnq declxq ccsq ccdq; do
             behind 2 "takes PATH out" "$p"
           done
           behind 0 "" nearname

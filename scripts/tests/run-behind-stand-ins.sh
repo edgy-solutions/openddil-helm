@@ -61,9 +61,10 @@ while IFS= read -r m; do
   [[ "$v" =~ $re ]] \
     || no "$t:$n sets PATH to $v: a test only puts a folder of its own in front of the PATH it was given"
 done < <(printf '%s\n' "$code" | grep -n -o -E '(^|[^A-Za-z0-9_])PATH=("[^"]*"|[^[:space:];)]*)')
-# PATH as a whole word, bare or in quotes; options, --, and other names before it.
+# PATH as a whole word, bare or in quotes, or closing a quoted string (sh -c 'unset PATH');
+# options, --, and other names before it.
 q='["'\'']?'
-p="(PATH|\"PATH\"|'PATH')([[:space:];)&|]|\$)"
+p="(PATH|\"PATH\"|'PATH')([[:space:];)&|\"']|\$)"
 o='([[:space:]]+([-+][A-Za-z]+|--))*'
 v="([[:space:]]+([-+][A-Za-z]+|--|${q}[A-Za-z_][A-Za-z0-9_]*${q}))*[[:space:]]+$p"
 m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_])(unset$v|export$o[[:space:]]+-[A-Za-z]*n[A-Za-z]*$v|(declare|typeset)$o[[:space:]]+\+[A-Za-z]*x[A-Za-z]*$v|env([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[A-Za-z]*u[[:space:]]*|--unset[=[:space:]])$p)")" \
