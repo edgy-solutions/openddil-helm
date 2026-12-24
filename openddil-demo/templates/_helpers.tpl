@@ -186,6 +186,17 @@ subPath-mounts /shared/<dst> at the target absolute path.
     - -c
     - |
       set -e
+      {{- if not (kindIs "bool" .root.Values.bundle.logSources) }}
+      {{- fail (printf "bundle.logSources must be true or false, got %#v" .root.Values.bundle.logSources) }}
+      {{- end }}
+      {{- if .root.Values.bundle.logSources }}
+      # Sources of this bundle (bundle.logSources).
+      if [ -s /bundle/SOURCES ]; then
+        while IFS= read -r line || [ -n "$line" ]; do echo "bundle-loader: source $line"; done < /bundle/SOURCES
+      else
+        echo "bundle-loader: this bundle names no sources"
+      fi
+      {{- end }}
       {{- range .paths }}
       # {{ .src }} -> /shared/{{ .dst }}{{ if .overlay }} (OVERLAY){{ end }}
       mkdir -p "$(dirname /shared/{{ .dst }})"

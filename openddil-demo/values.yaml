@@ -43,6 +43,13 @@ bundle:
                           # emitted by scripts/mirror-to-artifactory.ps1.
                           # See README "Digest pinning" section.
     pullPolicy: ""        # Empty -> falls back to global.imagePullPolicy
+  # When true, each bundle-loader prints the bundle's source commits first, one
+  # "bundle-loader: source <repo> <commit>" line per repo, read from
+  # /bundle/SOURCES. A bundle without that file prints that it names none.
+  # Turning it on changes every bundle-loader's command, so every pod that
+  # loads the bundle rolls once. scripts/check-bundle-loaded.sh reads the
+  # lines and compares them with bundle-sources.lock. Must be a boolean.
+  logSources: false
   # Resources for the bundle-loader initContainer that every consumer pod
   # runs. It only does `cp -r` of config subtrees out of the bundle image
   # into an emptyDir, so it is cheap and short-lived. Explicit so it does

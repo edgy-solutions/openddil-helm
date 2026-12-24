@@ -21,13 +21,25 @@ else
 fi
 
 # Sanity: confirm we're in the parent directory
-for repo in openddil-contracts openddil-stack openddil-tactical-agents openddil-demo; do
+for repo in openddil-helm openddil-contracts openddil-stack openddil-tactical-agents openddil-demo; do
   if [[ ! -d "${repo}" ]]; then
     echo "ERROR: ./${repo} not found. Run this script from the parent directory" >&2
-    echo "       containing all four openddil-* repos (cwd: $(pwd))" >&2
+    echo "       containing all five openddil-* repos (cwd: $(pwd))" >&2
     exit 1
   fi
 done
+
+# The Dockerfile copies ./bundle-sources.txt into the bundle as /bundle/SOURCES.
+# A file left from another run would be baked in silently, so refuse it.
+if [[ -e ./bundle-sources.txt ]]; then
+  echo "ERROR: ./bundle-sources.txt already exists. Remove it and run again:" >&2
+  echo "       rm ./bundle-sources.txt" >&2
+  exit 1
+fi
+trap 'rm -f -- ./bundle-sources.txt' EXIT
+bash openddil-helm/scripts/write-bundle-sources.sh . ./bundle-sources.txt --mark-dirty
+echo "Bundle sources:"
+cat ./bundle-sources.txt
 
 echo "Building ${IMAGE}:${VERSION} (and :latest)"
 docker build \
@@ -49,7 +61,7 @@ docker build \
 # reflects what consumers will actually see.
 echo "==> Validating atlas migrations in built image (pre-publish gate)"
 TMP_MIG=$(mktemp -d)
-trap 'rm -rf "$TMP_MIG"' EXIT
+trap 'rm -rf "$TMP_MIG"; rm -f -- ./bundle-sources.txt' EXIT
 
 # Stream the migrations dir out of the image into a temp dir on host.
 # `docker run` with tar over stdout is the most portable way -- avoids
@@ -89,7 +101,7 @@ if ! MSYS_NO_PATHCONV=1 docker run --rm \
 fi
 echo "==> Atlas validation passed: $(ls "$TMP_MIG"/*.sql | wc -l) migrations + atlas.sum in sync"
 rm -rf "$TMP_MIG"
-trap - EXIT
+trap 'rm -f -- ./bundle-sources.txt' EXIT
 
 echo "Pushing ${IMAGE}:${VERSION} and ${IMAGE}:latest"
 docker push "${IMAGE}:${VERSION}"

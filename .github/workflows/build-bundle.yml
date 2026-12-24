@@ -137,11 +137,8 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          S="$RUNNER_TEMP/bundle-sources.txt"
-          : > "$S"
-          for r in helm contracts stack tactical-agents demo; do
-            echo "$r $(git -C "openddil-$r" rev-parse HEAD)" >> "$S"
-          done
+          S="$GITHUB_WORKSPACE/bundle-sources.txt"
+          bash openddil-helm/scripts/write-bundle-sources.sh . "$S"
           cat "$S"
           id=$(sha256sum "$S" | cut -c1-7)
           pinned=false
@@ -258,6 +255,8 @@ jobs:
           # Build context = workspace root (parent of all 5 checked-out
           # repos). The Dockerfile's COPY paths (openddil-contracts/proto,
           # openddil-stack/schema, etc.) resolve relative to this context.
+          # The build also copies bundle-sources.txt from this context, the
+          # file the "Record source commits" step wrote, into /bundle/SOURCES.
           context: .
           file: openddil-helm/bundle/Dockerfile
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -296,7 +295,7 @@ jobs:
             echo ""
             echo "Sources:"
             echo '```'
-            cat "$RUNNER_TEMP/bundle-sources.txt"
+            cat "$GITHUB_WORKSPACE/bundle-sources.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$COMPARE_TO" ]; then

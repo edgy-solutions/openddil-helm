@@ -113,6 +113,13 @@ COPY openddil-demo/exercise                      /bundle/demo/exercise/
 # toxiproxy.json looks like the same class of leftover — but both are
 # compose-era inputs and removing them was not in tonight's box.
 
+# The commits this bundle was built from, one "<repo> <commit>" line per repo.
+# The bundle loader can print this file (chart value bundle.logSources), so a
+# running pod can say which sources it loaded. A build context without
+# bundle-sources.txt fails here on purpose: a bundle that cannot name its
+# sources is not built.
+COPY bundle-sources.txt /bundle/SOURCES
+
 # Permissions — readable by any non-root UID.
 RUN find /bundle -type d -exec chmod 755 {} \; \
  && find /bundle -type f -exec chmod 644 {} \;

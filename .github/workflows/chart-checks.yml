@@ -30,6 +30,18 @@ on:
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
+      - "scripts/write-bundle-sources.sh"
+      - "scripts/check-bundle-loaded.sh"
+      - "scripts/check_bundle_loaded.py"
+      - "scripts/check_bundle_lock_behind.py"
+      - "scripts/tests/test_bundle_sources_file.sh"
+      - "scripts/tests/bundle_sources_file_check.py"
+      - "scripts/tests/test_bundle_log_sources_render.sh"
+      - "scripts/tests/test_bundle_loaded.sh"
+      - "scripts/tests/test_bundle_lock_behind.sh"
+      - "bundle/Dockerfile"
+      - "scripts/build-bundle.sh"
+      - ".github/workflows/build-bundle.yml"
       - "scripts/tests/test_release_retag.sh"
       - "scripts/tests/release_retag_fixtures.py"
       - "scripts/release/**"
@@ -61,6 +73,18 @@ on:
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
+      - "scripts/write-bundle-sources.sh"
+      - "scripts/check-bundle-loaded.sh"
+      - "scripts/check_bundle_loaded.py"
+      - "scripts/check_bundle_lock_behind.py"
+      - "scripts/tests/test_bundle_sources_file.sh"
+      - "scripts/tests/bundle_sources_file_check.py"
+      - "scripts/tests/test_bundle_log_sources_render.sh"
+      - "scripts/tests/test_bundle_loaded.sh"
+      - "scripts/tests/test_bundle_lock_behind.sh"
+      - "bundle/Dockerfile"
+      - "scripts/build-bundle.sh"
+      - ".github/workflows/build-bundle.yml"
       - "scripts/tests/test_release_retag.sh"
       - "scripts/tests/release_retag_fixtures.py"
       - "scripts/release/**"
@@ -263,6 +287,24 @@ jobs:
       # The bundle's source pin: scripts/bundle-sources.sh against the real lock and five bad locks.
       - name: Bundle sources lock test
         run: bash scripts/tests/test_bundle_sources_lock.sh
+
+      # The bundle carries its source commits as /bundle/SOURCES: the writer against temporary repos, and the
+      # Dockerfile, workflow and build script parsed.
+      - name: Bundle sources file test
+        run: bash scripts/tests/test_bundle_sources_file.sh
+
+      # bundle.logSources: off renders no source lines, on puts the block in every bundle-loader, a string is
+      # refused. Piped, never saved.
+      - name: Bundle log sources render test
+        run: bash scripts/tests/test_bundle_log_sources_render.sh
+
+      # check-bundle-loaded.sh against a stand-in kubectl: pods' printed sources compared with the lock.
+      - name: Bundle loaded check test
+        run: bash scripts/tests/test_bundle_loaded.sh
+
+      # check_bundle_lock_behind.py against temporary repos: commits on copied paths the lock is behind on.
+      - name: Bundle lock behind test
+        run: bash scripts/tests/test_bundle_lock_behind.sh
 
       # releasability.pep.sourceBands: unset renders nothing; set renders a content-named ConfigMap, mount and
       # env. Piped, never saved.
