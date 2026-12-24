@@ -4,8 +4,9 @@ releasability.deploymentLayer.realmUserPasswords.
 
   R0. unset: the render equals the base commit's render byte for byte, with
       and without a users overlay. The base is R0_BASE, else the merge base
-      with origin/master or master. The base takes the head's chart version,
-      and generated credentials are compared with their values blanked.
+      with origin/master or master. The base takes the head's chart version.
+      Exactly the two per-tier admin credentials differ between two renders
+      of the same chart, and only their generated key is blanked to compare.
   R1. unset: no password init container, volume or script anywhere, with and
       without a users overlay.
   R2. set: the root and every tier identity replica run merge (when there is
@@ -123,11 +124,24 @@ def by_source(out):
     return docs
 
 
-def blank_values(part):
-    """A Secret with every data value emptied and its keys kept, for comparison only."""
+# The documents that differ between two renders of the same chart, under TIERS: one
+# generated admin credential per identity replica (templates/tier-identity.yaml), and
+# within each only the key the chart generates. A third, or none, fails R0.
+with open(os.path.join(CHART, "values.yaml"), encoding="utf-8") as f:
+    ADMIN_KEY = yaml.safe_load(f)["releasability"]["keycloak"]["adminPasswordKey"]
+GENERATED = {("Secret", "t-tier-keycloak-admin-edge-01"), ("Secret", "t-tier-keycloak-admin-edge-02")}
+
+
+def kind_name(part):
+    d = yaml.safe_load(part) or {}
+    return d.get("kind"), (d.get("metadata") or {}).get("name")
+
+
+def blank_generated(part):
+    """The document with the generated key's value emptied, for comparison only."""
     d = yaml.safe_load(part)
-    for f in ("data", "stringData"):
-        d[f] = {k: "" for k in (d.get(f) or {})}
+    if ADMIN_KEY in (d.get("data") or {}):
+        d["data"][ADMIN_KEY] = ""
     return yaml.safe_dump(d, sort_keys=True)
 
 
@@ -174,14 +188,15 @@ else:
                 continue
             da, da2, db = by_source(a), by_source(a2), by_source(b)
             # Documents that differ between two renders of the same chart are generated
-            # values. They are compared with their values blanked, and named.
+            # values: exactly GENERATED, compared with the generated key blanked.
             gen = sorted(k for k in da if da.get(k) != da2.get(k))
-            gen_ok = all(yaml.safe_load(da[k]).get("kind") == "Secret" for k in gen)
-            check("R0 %s: only generated credentials differ between two renders (%d: %s)"
-                  % (label, len(gen), ", ".join(gen)), gen_ok)
+            got = sorted(kind_name(da[k]) for k in gen)
+            check("R0 %s: exactly the %d admin credentials differ between two renders"
+                  % (label, len(GENERATED)), got == sorted(GENERATED),
+                  "differ: %s" % ", ".join("%s/%s" % g for g in got) if got else "differ: none")
             diff = [k for k in sorted(set(da) | set(db))
-                    if (blank_values(da[k]) != blank_values(db[k]) if k in gen and k in db else da.get(k) != db.get(k))]
-            check("R0 %s: the render equals the base's, byte for byte (%d documents, %d with values blanked)"
+                    if (blank_generated(da[k]) != blank_generated(db[k]) if k in gen and k in db else da.get(k) != db.get(k))]
+            check("R0 %s: the render equals the base's, byte for byte (%d documents, %d with the generated key blanked)"
                   % (label, len(da), len(gen)), not diff, "differs: %s" % ", ".join(diff))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
