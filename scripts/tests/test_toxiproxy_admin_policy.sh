@@ -21,13 +21,21 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="${CHART:-$HERE/../../openddil-demo}"
 command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
 PY=$(command -v python3 || command -v python || echo py)
-SCR="${TEST_SCRATCH:-$(mktemp -d)}"; mkdir -p "$SCR"
+# The folder is removed on exit only when this run made it, and only once the
+# named files are gone (rmdir): a folder given in TEST_SCRATCH stays, and an
+# unexpected file keeps the folder, where it can be seen.
+SCR_MADE=0
+if [ -n "${TEST_SCRATCH:-}" ]; then SCR="$TEST_SCRATCH"; mkdir -p "$SCR"
+else SCR=$(mktemp -d) || { echo "FAIL no temp folder"; exit 1; }; SCR_MADE=1; fi
 VALS="$SCR/toxiproxy-admin-seq-values.yaml"
 FAIL=0
 
 LINK=(--set linkControl.enabled=true --set releasability.enabled=true
       --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,region-east}')
-cleanup() { rm -f "$VALS" "$VALS.d" "$VALS.e" "$VALS.b"; }
+cleanup() {
+  rm -f "$VALS" "$VALS.d" "$VALS.e" "$VALS.b"
+  if [ "$SCR_MADE" = 1 ]; then rmdir -- "$SCR"; fi
+}
 trap cleanup EXIT
 
 # Checker: reads the render on stdin, prints PASS/FAIL lines for MODE.
