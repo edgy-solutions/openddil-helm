@@ -30,8 +30,13 @@
 #   E. Each scratch size refuses the render when it is emptied, a word, a
 #      bare number, zero (0Gi or 0.0Gi), or a whole number with a leading
 #      zero, and the
-#      message names the value. Each renders 0.5Gi, a decimal below one, as
-#      the limit of the data volume on every workload it bounds.
+#      message names the value. Each renders a size it accepts as the limit
+#      of the data volume on every workload it bounds: 0.5Gi, a decimal below
+#      one, for all but the broker, and a whole 20Gi for the broker, because
+#      the edge topic budget reads the broker size and takes whole numbers
+#      only. Where the chart has that budget, a decimal broker size must fail
+#      the render naming the value; where it has none, that case prints a
+#      SKIP line saying so, and cannot fail.
 #
 # What this does not see: a new volume that reuses a listed name inside one of
 # that name's listed templates passes, as the list's own header says.
@@ -296,12 +301,12 @@ good_case() { # LABEL KEY VALUE WORKLOAD-PATTERN [helm args]
 }
 UNIT="so it must be a number with a unit"
 for c in \
-  "tier-postgres|tierNode.postgres.storageSize|^StatefulSet/t-tier-pg-|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.postgres.useEmptyDir=true" \
-  "tier-restate|tierNode.restate.storageSize|^StatefulSet/t-tier-restate-|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.restate.useEmptyDir=true" \
-  "stand-in|egress.stubSink.dataSizeLimit|^Deployment/t-egress-stub-sink$|--set releasability.enabled=true --set egress.stubSink.enabled=true" \
-  "broker|persistence.redpandaSize|^StatefulSet/t-redpanda-|--set persistence.redpandaUseEmptyDir=true" \
-  "hub-restate|persistence.restateSize|^StatefulSet/t-restate-server$|--set persistence.restateUseEmptyDir=true"; do
-  IFS='|' read -r what key wl args <<EOF
+  "tier-postgres|tierNode.postgres.storageSize|^StatefulSet/t-tier-pg-|0.5Gi|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.postgres.useEmptyDir=true" \
+  "tier-restate|tierNode.restate.storageSize|^StatefulSet/t-tier-restate-|0.5Gi|--set tierNode.enabled=true --set releasability.enabled=true --set tierNode.restate.useEmptyDir=true" \
+  "stand-in|egress.stubSink.dataSizeLimit|^Deployment/t-egress-stub-sink$|0.5Gi|--set releasability.enabled=true --set egress.stubSink.enabled=true" \
+  "broker|persistence.redpandaSize|^StatefulSet/t-redpanda-|20Gi|--set persistence.redpandaUseEmptyDir=true" \
+  "hub-restate|persistence.restateSize|^StatefulSet/t-restate-server$|0.5Gi|--set persistence.restateUseEmptyDir=true"; do
+  IFS='|' read -r what key wl size args <<EOF
 $c
 EOF
   # shellcheck disable=SC2086 # args is a list of words on purpose
@@ -316,8 +321,17 @@ EOF
   # shellcheck disable=SC2086
   bad_case "leading-zero-$what" "$key is \"08Gi\": " "$UNIT" $args --set "$key=08Gi"
   # shellcheck disable=SC2086
-  good_case "decimal-$what" "$key" 0.5Gi "$wl" $args
+  case $size in *.*) form=decimal ;; *) form=whole ;; esac
+  # shellcheck disable=SC2086
+  good_case "$form-$what" "$key" "$size" "$wl" $args
 done
+# The edge topic budget, where the chart has it, reads the broker size and refuses a decimal one by name.
+if grep -q '^edgeTopicBudget:' "$CHART/values.yaml"; then
+  bad_case decimal-broker-budget 'edgeTopicBudget: cannot read persistence.redpandaSize "0.5Gi"' "use a whole number" \
+    --set persistence.redpandaUseEmptyDir=true --set persistence.redpandaSize=0.5Gi
+else
+  echo "SKIP E decimal-broker-budget: this chart has no edgeTopicBudget, so nothing reads the broker size as a whole number"
+fi
 
 # --- L, second half: no stale line -------------------------------------------
 stale=""
