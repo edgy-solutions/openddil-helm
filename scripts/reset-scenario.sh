@@ -118,6 +118,11 @@ trap 'exit 130' INT
 # calls `exit`, not `return`, so left unguarded it would kill the sourcing
 # shell (the test harness), not just this script. It also skips the workload
 # discovery (discover_workloads, below), so sourcing makes no cluster call.
+# Not covered: after a source-only load the seven workload lists are empty, and
+# no function that reads them checks why. A reader then sees a cluster with no
+# workloads, unless the caller fills the lists it needs or calls
+# discover_workloads. WORKLOADS_DISCOVERED tells the two apart: 0 until
+# discover_workloads has run, 1 after, even when it found nothing.
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" != 1 ]; then
   . "$(dirname "$0")/lib/require-cluster.sh"
 fi
@@ -575,9 +580,11 @@ discover_workloads() {
     $_is_declared || echo "   NOT A PRODUCER: ${_dsim} (no openddil.io/role=simulator label; reset leaves it running)"
   done < <(kubectl get deploy -n "$NS" -l app.kubernetes.io/name=dis-sim -o name 2>/dev/null \
              | sed 's#^[^/]*/##' || true)
+  WORKLOADS_DISCOVERED=1
 }
 POSTGRES_PODS=(); RESTATE_PODS=(); REDPANDA_PODS=(); ELECTRIC_PODS=()
 ELECTRIC_DEPLOYS=(); FAUST_DEPLOYS=(); PRODUCER_DEPLOYS=()
+WORKLOADS_DISCOVERED=0
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" != 1 ]; then
   discover_workloads
 fi

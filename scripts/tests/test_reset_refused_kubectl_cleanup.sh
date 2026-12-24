@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# test_reset_refused_kubectl_cleanup.sh -- offline proof that the refusing
+# kubectl's folder (cluster-client-refused.sh) is removed however a test ends.
+#
+# Each case runs a child shell that sources the helper, then ends one way. The
+# folder must be gone, and the helper's watcher with it, within 5 s.
+#   A. The check runs, then exit 0.
+#   B. exit 3 before the check.
+#   C. set -e, and a command fails before the check.
+#   D. kill -TERM while the child waits.
+#   E. kill -KILL while the child waits.
+# Flip: HELPER=<a copy without the watcher> and B to E fail, each naming the
+# folder left behind; A still passes.
+# ===========================================================================
+set -u
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HELPER="${HELPER:-$HERE/cluster-client-refused.sh}"
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+
+FAIL=0
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; FAIL=1; }
+
+# gone_within <seconds> <path or pid>: 0 once the folder or process is gone.
+gone_within() {
+  local i=0
+  while [ "$i" -lt $(($1 * 10)) ]; do
+    case "$2" in
+      /*) [ -e "$2" ] || return 0 ;;
+      *) kill -0 "$2" 2> /dev/null || return 0 ;;
+    esac
+    sleep 0.1; i=$((i + 1))
+  done
+  return 1
+}
+
+# The child writes DIR, WATCHER and SLEEP lines to $W/<case>.out.
+child_body='. "$1"; echo "DIR:$_ccr_dir"; echo "WATCHER:${_ccr_watcher:-}"'
+
+verdict() {  # <case> <label>
+  local dir watcher
+  dir="$(grep '^DIR:' "$W/$1.out" | cut -c5-)"
+  watcher="$(grep '^WATCHER:' "$W/$1.out" | cut -c9-)"
+  if [ -z "$dir" ]; then fail "$1: the child printed no folder"; return; fi
+  if gone_within 5 "$dir"; then pass "$1: $2: the folder is gone"
+  else fail "$1: $2: the folder is left behind: $dir"; rm -rf -- "$dir"; fi
+  if [ -n "$watcher" ]; then
+    gone_within 5 "$watcher" && pass "$1: the watcher has ended" \
+      || { fail "$1: the watcher $watcher is still running"; kill "$watcher" 2> /dev/null; }
+  fi
+}
+
+bash -c "$child_body"'; cluster_client_refused_check > /dev/null; exit 0' _ "$HELPER" > "$W/A.out"
+verdict A "the check, then exit 0"
+
+bash -c "$child_body"'; exit 3' _ "$HELPER" > "$W/B.out"
+verdict B "exit 3 before the check"
+
+bash -c 'set -e; '"$child_body"'; false; cluster_client_refused_check' _ "$HELPER" > "$W/C.out"
+verdict C "a failed command under set -e"
+
+for sig in TERM KILL; do
+  c=D; [ "$sig" = KILL ] && c=E
+  bash -c "$child_body"'; sleep 30 & echo "SLEEP:$!"; wait "$!"' _ "$HELPER" > "$W/$c.out" &
+  cpid=$!
+  i=0; until grep -q '^SLEEP:' "$W/$c.out" 2> /dev/null || [ "$i" -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -"$sig" "$cpid"
+  wait "$cpid" 2> /dev/null
+  kill "$(grep '^SLEEP:' "$W/$c.out" | cut -c7-)" 2> /dev/null
+  verdict "$c" "kill -$sig"
+done
+
+echo
+if [ "$FAIL" = 0 ]; then echo "test_reset_refused_kubectl_cleanup: ALL PASS"; else echo "test_reset_refused_kubectl_cleanup: FAILED"; exit 1; fi
