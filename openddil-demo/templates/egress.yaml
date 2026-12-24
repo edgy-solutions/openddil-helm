@@ -1,3 +1,7 @@
+{{- /* The interlock rules are checked on every render: with the intake off, and
+with releasability off too. A bad rule is refused when it is written, not on
+the day the intake is turned on. */}}
+{{- include "openddil.egressInterlocksCheck" . }}
 {{- if .Values.releasability.enabled }}
 {{- /*
 ===========================================================================
@@ -29,6 +33,7 @@ on egress.routes/.kinds/.assembler/.forwarder/.stubSink for the shapes.
 */}}
 {{- $routesMountPath := "/etc/openddil/egress-routes" }}
 {{- $kindsMountPath := "/etc/openddil/egress-kinds" }}
+{{- $interlocksMountPath := "/etc/openddil/egress-interlocks" }}
 {{- $assemblerConfigMountPath := "/etc/openddil/egress-assembler" }}
 {{- $intakeConfigMountPath := "/etc/openddil/egress-intake" }}
 {{- $forwarderConfigMountPath := "/etc/openddil/egress-forwarder" }}
@@ -401,6 +406,22 @@ spec:
 {{- end }}
 {{- end }}
 {{- if .Values.egress.intake.enabled }}
+{{- if .Values.egress.intake.interlocks }}
+---
+# One <variant>.yaml per platform variant (ADR-0052), mounted read-only into
+# the intake wherever OPENDDIL_EGRESS_INTERLOCKS_DIR points. Each holds
+# {variant, rules}; the rules report declared conflicts with stored state.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-egress-interlocks
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+data:
+  {{- range $variant, $v := .Values.egress.intake.interlocks }}
+  {{ $variant }}.yaml: {{ toYaml (dict "variant" $variant "rules" $v.rules) | quote }}
+  {{- end }}
+{{- end }}
 ---
 # egress-intake (ADR-0046 §5) — polls a destination's artifacts by kind and
 # turns each into a record the rest of the pipeline can carry. It PRODUCES
@@ -444,6 +465,9 @@ spec:
         checksum/config: {{ toJson .Values.egress.intake.config | sha256sum | quote }}
         {{- if .Values.egress.kinds }}
         checksum/kinds: {{ toJson .Values.egress.kinds | sha256sum | quote }}
+        {{- end }}
+        {{- if .Values.egress.intake.interlocks }}
+        checksum/interlocks: {{ toJson .Values.egress.intake.interlocks | sha256sum | quote }}
         {{- end }}
         # The intake resolves subjects through topaz too -- identical
         # computation to the gate's checksum/registries above
@@ -512,6 +536,10 @@ spec:
               value: {{ printf "%s/config.json" $intakeConfigMountPath | quote }}
             - name: OPENDDIL_EGRESS_KINDS_DIR
               value: {{ $kindsMountPath | quote }}
+            {{- if .Values.egress.intake.interlocks }}
+            - name: OPENDDIL_EGRESS_INTERLOCKS_DIR
+              value: {{ $interlocksMountPath | quote }}
+            {{- end }}
             {{- include "openddil.pgHqEnv" . | nindent 12 }}
             - name: OPENDDIL_TOPAZ_URL
               value: {{ $topazUrl | quote }}
@@ -534,6 +562,11 @@ spec:
               mountPath: {{ $kindsMountPath }}
               readOnly: true
             {{- end }}
+            {{- if .Values.egress.intake.interlocks }}
+            - name: egress-interlocks
+              mountPath: {{ $interlocksMountPath }}
+              readOnly: true
+            {{- end }}
             {{- if .Values.egress.credentials.existingSecret }}
             - name: egress-credentials
               mountPath: {{ $credentialsMountPath }}
@@ -552,6 +585,11 @@ spec:
         - name: egress-kinds
           configMap:
             name: {{ .Release.Name }}-egress-kinds
+        {{- end }}
+        {{- if .Values.egress.intake.interlocks }}
+        - name: egress-interlocks
+          configMap:
+            name: {{ .Release.Name }}-egress-interlocks
         {{- end }}
         {{- if .Values.egress.credentials.existingSecret }}
         # A destination's OAuth2 client secret (egress.credentials):

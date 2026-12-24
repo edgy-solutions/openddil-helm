@@ -40,6 +40,7 @@ on:
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
+      - "scripts/tests/test_egress_interlocks_render.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -71,6 +72,7 @@ on:
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
+      - "scripts/tests/test_egress_interlocks_render.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -251,6 +253,9 @@ jobs:
       # releasability.pep.env: the default, an overlay, a null, and the refusals, piped (the render is never saved).
       - name: PEP env render test
         run: bash scripts/tests/test_pep_env_render.sh
+      # egress.intake.interlocks: the default, two variants, and the refusals, piped (the render is never saved).
+      - name: Egress interlock rules render test
+        run: bash scripts/tests/test_egress_interlocks_render.sh
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh
