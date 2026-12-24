@@ -40,9 +40,11 @@
 #      SKIP line saying so, and cannot fail.
 #   P. The rule can fail. A copy of the chart in the temp folder gets one
 #      planted template: a workload of each kind with a scratch volume and no
-#      limit, a listed name in a template it is not listed for, and a limit
-#      that renders empty. Each must fail the rule and be named, and nothing
-#      else may; the clean copy must pass.
+#      limit, a listed name in a template it is not listed for, a limit that
+#      renders empty, and a volume a helper builds as a string. Each must fail
+#      the rule and be named, and nothing else may; the clean copy must pass.
+#      The same planted volume must also fail a data case and a decimal case
+#      from E, so each of their calls to the rule is shown to be made.
 #
 # What this does not see: a new volume that reuses a listed name inside one of
 # that name's listed templates passes, as the list's own header says.
@@ -296,6 +298,7 @@ render_case tier "tier nodes with Postgres and Restate on scratch volumes" \
 render_case egress "egress with the stand-in destination and an extra trust store" \
   --set releasability.enabled=true --set egress.stubSink.enabled=true \
   --set egress.intake.enabled=true --set egress.forwarder.enabled=true \
+  --set egress.kinds.ScratchKind.type=object \
   --set egress.trust.caConfigMap=extra-ca
 
 # The three data volumes this test was written for must really be in the
@@ -412,6 +415,14 @@ for k in $KINDS6; do
 done
 wl Deployment bundle-shared '{}' > "$TMP/p-listed.yaml"
 wl Deployment scratch-planted '{sizeLimit: ""}' > "$TMP/p-empty.yaml"
+# A volume a helper builds as a string: the source holds no emptyDir block for
+# S to see, so only the render shows it.
+{
+  printf '%s\n' '{{- define "zz-planted.volume" -}}' \
+    '{{ printf "{name: %s, emptyDir: {}}" "scratch-planted" }}' '{{- end -}}'
+  printf -- '---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: "{{ .Release.Name }}-planted-deployment"}\n'
+  printf '%s\n' 'spec: {template: {spec: {containers: [{name: c, image: planted}], volumes: [{{ include "zz-planted.volume" . }}]}}}'
+} > "$TMP/p-helper.yaml"
 # refused_case LABEL WHAT BODY-FILE WANT-TEXT: the planted copy's read must
 # fail, and its error must carry WANT-TEXT.
 refused_case() {
@@ -435,6 +446,33 @@ planted_case listed-name "a listed name in a template it is not listed for" "$TM
   Deployment/t-planted-deployment:bundle-shared
 planted_case empty-limit "a limit that renders empty" "$TMP/p-empty.yaml" \
   Deployment/t-planted-deployment:scratch-planted
+planted_case helper-string "a volume a helper builds as a string, with no limit" "$TMP/p-helper.yaml" \
+  Deployment/t-planted-deployment:scratch-planted
+# reach_case LABEL WHAT CASE-FUNCTION ARGS...: with the planted copy, a data
+# case or a decimal case from above must fail naming the planted volume. Its
+# own checks pass on that render, so only its call to the rule can fail it.
+# It runs in a subshell, so its FAIL line is read here and not counted.
+wl Deployment scratch-planted '{}' > "$TMP/p-one.yaml"
+reach_case() {
+  local label="$1" what="$2" got; shift 2
+  rm -rf "${PLANT:?}"
+  if ! cp -R "$CHART" "$PLANT" || ! cp "$TMP/p-one.yaml" "$PLANT/templates/$PLANTED"; then
+    fail "P $label ($what): could not copy the chart"; return
+  fi
+  got="$(CHART="$PLANT" "$@")"
+  if printf '%s\n' "$got" | grep -qF -- " Deployment/t-planted-deployment:scratch-planted($PLANTED)" \
+    && [ "$(printf '%s\n' "$got" | grep -c '^FAIL ')" = 1 ] && ! printf '%s\n' "$got" | grep -q '^PASS '; then
+    pass "P $label ($what): it fails on the planted volume, so its call to the rule is made"
+  else
+    fail "P $label ($what): want one FAIL naming the planted volume and no PASS; got: $(printf '%s' "$got" | tr '\n' ' ' | head -c 300)"
+  fi
+}
+reach_case data-call "the data case for tier Postgres" \
+  data_case planted-tier-postgres '^StatefulSet/t-tier-pg-' --set tierNode.enabled=true --set releasability.enabled=true \
+  --set tierNode.postgres.useEmptyDir=true
+reach_case decimal-call "the decimal case for tier Postgres" \
+  good_case planted-decimal-tier-postgres tierNode.postgres.storageSize 0.5Gi '^StatefulSet/t-tier-pg-' \
+  --set tierNode.enabled=true --set releasability.enabled=true --set tierNode.postgres.useEmptyDir=true
 # A kind the reader does not know fails the read, whatever its volumes'
 # limits: the ReplicaSet's volume has one.
 wl ReplicaSet scratch-planted '{sizeLimit: 1Gi}' > "$TMP/p-unknown.yaml"
