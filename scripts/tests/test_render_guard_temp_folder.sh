@@ -52,6 +52,8 @@
 #      cannot be listed or removed, an unwritable removal record, a gone run folder, a Secret named
 #      like a bookkeeping file, an unreadable drop count, and a folder that cannot be removed under
 #      set -e (U9: the failed removal does not stop the end function)
+#   U10 under set -e, a run that made no removal record still ends clean: the end function's read
+#      of the missing record does not stop it, the total line prints and the folder goes
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -749,6 +751,19 @@ mkdir "$RUN_TMP/ro"; echo x > "$RUN_TMP/ro/f"; chmod 500 "$RUN_TMP/ro"'
   then ok "U9 under set -e, a folder that cannot be removed still fails the run, saying so, after the total line"
   else bad "U9 exit $RC, under set -e: no 'could not be removed' line or no total line"; fi
 fi
+# U10: under set -e, with no removal record in the run's folder (no `gone` ran). The end function
+# reads the record that is not there; that read must not stop it under set -e and pipefail: the
+# run ends with 0, prints the total line, and its folder is removed.
+make_case U10 "$SAY"'
+set -e
+rm -f "$RUN_TMP/.secret-left"
+[ -e "$RUN_TMP/.secret-left" ] || echo missing > "$SEEN/record"'
+run_case U10
+if [ "$RC" = 0 ] && [ "$(cat "$WORK/U10/seen/record" 2>/dev/null)" = missing ] \
+   && grep -q -F -x -- 'drop_secrets: 0 Secret document(s) dropped from 0 written render(s)' "$WORK/U10/out" \
+   && [ "$(left U10)" = 0 ]; then
+  ok "U10 under set -e, a run with no removal record ends with 0, prints its total and removes its folder"
+else bad "U10 exit $RC, under set -e with no removal record: record $(cat "$WORK/U10/seen/record" 2>/dev/null || echo present), total line $(grep -c -F 'drop_secrets: ' "$WORK/U10/out"), left behind: $(left U10)"; fi
 
 # R: the chart's own Secrets. Rendered with every template that can emit a Secret turned on, held
 # in a variable and piped, never written. The oracle (not the guard's matcher) counts the Secrets
