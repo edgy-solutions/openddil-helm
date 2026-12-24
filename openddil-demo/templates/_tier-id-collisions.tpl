@@ -18,6 +18,10 @@ Three places can hold an id twice:
     (StatefulSet <release>-redpanda-<id>). This is where an edge id equal
     to a region id is caught, once tier nodes manage that id.
 
+The same pass refuses a broker-rendering entry whose id is "hq": its broker
+would be <release>-redpanda-hq, which the hub always renders as its own. A
+region with id "hq" that no tier node manages renders no broker and passes.
+
 Ids compare as exact strings: ids that differ only in case or in a suffix
 name different objects and pass. The message names both entries by their
 values path, the id, and one object both would render, as the chart's
@@ -71,6 +75,9 @@ Called unconditionally from hub.yaml. Takes the chart root.
 {{- $id := toString $t.id -}}
 {{- if or (eq (toString $t.kind) "edge") (include "openddil.isTierManaged" (dict "id" $t.id "root" $root)) -}}
 {{- $here := index $paths $i -}}
+{{- if eq $id "hq" -}}
+{{- fail (printf "%s has id \"hq\": its broker would render StatefulSet %s-redpanda-hq, the hub's own" $here $rel) -}}
+{{- end -}}
 {{- if hasKey $seen $id -}}
 {{- fail (printf "%s and %s both have id %q: two tiers would render StatefulSet %s-redpanda-%s" (get $seen $id) $here $id $rel $id) -}}
 {{- end -}}

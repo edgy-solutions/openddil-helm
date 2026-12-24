@@ -11,9 +11,12 @@
 #      path, the id, and the object. The same values rendered by a copy of the chart without the
 #      check's call must render that object at least twice, so the message names an object the
 #      pair really collides on.
+#   H  a tier that renders a broker with id "hq" fails the render, naming its values path and the
+#      hub's own broker, which the copy without the check renders at least twice.
 #   P  ids that differ (in case, by a suffix or a prefix), a repeated id that only one entry
 #      renders (tier nodes off, or a tier filter that leaves it out), and the default, all-on and
-#      fixture sets render, with no object of one kind and name twice.
+#      fixture sets render, with no object of one kind and name twice. So does a region with
+#      id "hq" that no tier node manages, which renders no broker, and an edge with id hq-east.
 #
 # Usage: bash scripts/tests/test_tier_id_collisions.sh   (needs helm, and python3 with PyYAML)
 set -u
@@ -68,6 +71,11 @@ vals tiersR   'tiers:' '  - {id: a, kind: region, parent: root}' '  - {id: a, ki
 for x in Region-East region-east-2 config-region-east; do
   vals "id-$x" 'edges:' "$E01" "  - {id: $x, region: region-west, udpPort: 62041}"
 done
+vals edgeHq   'edges:' "$E01" '  - {id: hq, region: region-west, udpPort: 62041}'
+vals regionHq 'edges:' "$E01" 'regions:' '  - {id: hq}' '  - {id: region-west}'
+vals tiersHq  'tiers:' '  - {id: hq, kind: region, parent: root}' \
+                       '  - {id: e1, kind: edge, parent: hq, directIngest: true}'
+vals edgeHqEast 'edges:' "$E01" '  - {id: hq-east, region: region-west, udpPort: 62041}'
 vals noregions 'regions: []'
 vals on 'tierNode:' '  enabled: true'
 vals all-on 'tierNode:' '  enabled: true' 'edges:' "$E01" \
@@ -108,6 +116,34 @@ refused() {
   echo "PASS $label: refused naming $p1, $p2 and $obj (rendered x$n without the check)"
 }
 
+# refused_hub <label> <path> -- <helm args...>: the entry at <path> has id hq.
+refused_hub() {
+  local label=$1 p1=$2; shift 3
+  local out rc err want n obj=StatefulSet/t-redpanda-hq
+  out=$(helm template t "$CHART" "$@" 2>"$TMP/err" </dev/null | "$PY" -c "$DUPS"; echo "@${PIPESTATUS[0]}")
+  rc=${out##*@}; out=${out%@*}
+  err=$(tr '\n' ' ' < "$TMP/err")
+  want="$p1 has id \"hq\": its broker would render StatefulSet t-redpanda-hq, the hub's own"
+  if [ "$rc" = 0 ]; then
+    echo "FAIL $label: the render succeeded"; fail=1; return
+  fi
+  case "$err" in
+    *"$want"*) ;;
+    *) echo "FAIL $label: helm failed without the message"; echo "     want: $want"
+       echo "     got:  $(printf '%s' "$err" | cut -c1-300)"; fail=1; return ;;
+  esac
+  out=$(helm template t "$TMP/plain" "$@" 2>"$TMP/err" </dev/null | "$PY" -c "$DUPS"; echo "@${PIPESTATUS[0]}")
+  rc=${out##*@}; out=${out%@*}
+  if [ "$rc" != 0 ]; then
+    echo "FAIL $label: without the check the render failed: $(grep -m1 . "$TMP/err" | cut -c1-200)"; fail=1; return
+  fi
+  n=$(printf '%s\n' "$out" | sed -n "s#^$obj x\\([0-9]*\\)\$#\\1#p")
+  if [ -z "$n" ] || [ "$n" -lt 2 ]; then
+    echo "FAIL $label: without the check $obj is not rendered twice (${n:-0})"; fail=1; return
+  fi
+  echo "PASS $label: refused naming $p1 and $obj (rendered x$n without the check)"
+}
+
 # renders <label> -- <helm args...>
 renders() {
   local label=$1; shift 2
@@ -135,6 +171,11 @@ refused F6 'edges[1]' 'regions[0]' region-east StatefulSet/t-redpanda-region-eas
 refused F7 'tiers[0]' 'tiers[1]' a StatefulSet/t-redpanda-a -- -f "$V/tiersE.yaml"
 refused F8 'tiers[0]' 'tiers[1]' a StatefulSet/t-redpanda-a -- -f "$V/tiersR.yaml" -f "$V/on.yaml"
 
+echo "== H: a tier with the hub's id"
+refused_hub H1 'edges[1]' -- -f "$V/edgeHq.yaml"
+refused_hub H2 'regions[0]' -- -f "$V/regionHq.yaml" -f "$V/on.yaml"
+refused_hub H3 'tiers[0]' -- -f "$V/tiersHq.yaml" -f "$V/on.yaml"
+
 echo "== P: sets that render"
 renders P1  -- -f "$V/id-Region-East.yaml" -f "$V/on.yaml"
 renders P2  -- -f "$V/id-region-east-2.yaml" -f "$V/on.yaml"
@@ -147,6 +188,8 @@ renders P8  --
 renders P9  -- -f "$V/on.yaml"
 renders P10 -- -f "$V/all-on.yaml"
 renders P11 -- -f "$FIXTURE"
+renders P12 -- -f "$V/regionHq.yaml"
+renders P13 -- -f "$V/edgeHqEast.yaml" -f "$V/on.yaml"
 
 if [ "$fail" = 0 ]; then echo; echo "test_tier_id_collisions.sh: ALL PASS"; exit 0
 else echo; echo "test_tier_id_collisions.sh: SOME FAILED"; exit 1; fi
