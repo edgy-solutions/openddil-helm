@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the source commits each pod's bundle-loader printed with the lock.
 
-Usage: <records> | check_bundle_loaded.py --lock PATH [--helm SHA]
+Usage: <records> | check_bundle_loaded.py --lock PATH --helm SHA
 
 Input is read from stdin, one record per line: "<pod>\\t<text>". The text
 "#pod" registers a pod that has no lines yet. A line with no tab is malformed.
@@ -12,15 +12,16 @@ when the bundle has no /bundle/SOURCES file.
 
 The lock is the chart repository's bundle-sources.lock: comment lines, blank
 lines, and "<repo> <40 lowercase hex>" lines. The lock does not list helm,
-whose commit is the chart repository's own. With --helm, the helm commit a pod
-printed must equal that value; without it the helm line is shown and not
-compared.
+whose commit is the chart repository's own, so --helm is required: the helm
+commit a pod printed must equal it. Without --helm the script refuses (exit 2)
+before it reads any input, because a pod whose helm line went unchecked would
+otherwise read as OK.
 
 States, one per pod:
   OK          every lock repo is present with the lock's commit, no line has a
-              third field, and with --helm the helm commit matches.
-  DIFFERS     a lock repo is missing or has another commit, a line has a third
-              field (for example "dirty"), or --helm does not match. Each
+              third field, and the helm commit equals --helm.
+  DIFFERS     a lock repo or the helm line is missing, or has another commit,
+              or a line has a third field (for example "dirty"). Each
               difference is listed as "<repo> <pod commit or missing> want
               <lock commit>".
   NAMES-NONE  the loader said the bundle names no sources.
@@ -31,7 +32,8 @@ Output is one line per pod, sorted, "<pod> <STATE> <details>", then a totals
 line. Exit codes:
   0  there is at least one pod and every pod is OK
   1  at least one pod is not OK
-  2  there are no pods, or the lock, the input or an argument is malformed.
+  2  --helm is missing, there are no pods, or the lock, the input or an
+     argument is malformed.
      2 is never a pass: a check that saw nothing proved nothing.
 
 The script reads its input only; it touches no cluster and writes no file.
@@ -119,25 +121,27 @@ def judge(texts, lock, helm):
         diffs.append("%s %s %s want no third field" % (repo, sha, extra))
     for t in other:
         diffs.append("unrecognised loader line: %s" % t)
-    if helm is not None:
-        got = sources.get("helm")
-        if not got:
-            diffs.append("helm missing want %s" % helm)
-        elif any(g != helm for g in got):
-            bad = [g for g in got if g != helm][0]
-            diffs.append("helm %s want %s" % (bad, helm))
+    got = sources.get("helm")
+    if not got:
+        diffs.append("helm missing want %s" % helm)
+    elif any(g != helm for g in got):
+        bad = [g for g in got if g != helm][0]
+        diffs.append("helm %s want %s" % (bad, helm))
     if diffs:
         return "DIFFERS", "; ".join(diffs)
-    shown = sources.get("helm")
-    return "OK", "helm %s" % (shown[0] if shown else "not printed")
+    return "OK", "helm %s" % helm
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description="Compare pods' printed bundle sources with the lock.")
     ap.add_argument("--lock", required=True, help="path of bundle-sources.lock")
-    ap.add_argument("--helm", help="the helm commit every pod must have printed")
+    ap.add_argument("--helm", help="the helm commit every pod must have printed (required)")
     args = ap.parse_args(argv)
-    if args.helm is not None and not HEX40.match(args.helm):
+    if args.helm is None:
+        print("ERROR: --helm is required: without the chart commit a pod's helm line "
+              "would go unchecked; nothing was read", file=sys.stderr)
+        return 2
+    if not HEX40.match(args.helm):
         print("ERROR: --helm must be 40 lowercase hex", file=sys.stderr)
         return 2
     try:

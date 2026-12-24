@@ -2,36 +2,43 @@
 # ===========================================================================
 # check-bundle-loaded.sh — which bundle did each pod load?
 # ===========================================================================
-# Usage: check-bundle-loaded.sh [namespace] [helm-commit]
+# Usage: check-bundle-loaded.sh <namespace> <helm-commit>
+#
+# Both arguments are required. Without them the script prints this usage line
+# and exits 2 before the cluster guard runs, so nothing is read: a pod whose
+# helm line went unchecked would otherwise read as a match.
 #
 # A deploy can report success while pods still run an older bundle. When the
 # chart value bundle.logSources is true, every bundle-loader init container
 # prints the source commits of the bundle it loaded. This script reads those
 # lines from every pod that has a bundle-loader init container and compares
 # them with bundle-sources.lock (see check_bundle_loaded.py for the states and
-# the exit codes). With a helm commit as the second argument, the helm line
-# each pod printed must equal it too.
+# the exit codes). The helm line each pod printed must equal the helm commit,
+# the chart repository commit the bundle was built from (40 lowercase hex).
 #
 # READ-ONLY. It uses only `kubectl get pods` and `kubectl logs`, writes no
 # file, and reads pod names, init container names and the loader's log lines.
 # A pod whose logs cannot be read counts as NO-LINE.
 #
 # Exit 0 when at least one pod was found and every pod printed the lock's
-# commits. 1 when any pod did not. 2 when no pod has a bundle-loader or an
-# input is malformed: 2 is never a pass.
+# commits. 1 when any pod did not. 2 when an argument is missing, no pod has a
+# bundle-loader, or an input is malformed: 2 is never a pass.
 # ===========================================================================
 set -uo pipefail
+
+USAGE="usage: check-bundle-loaded.sh <namespace> <helm-commit>"
+if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+  echo "$USAGE" >&2
+  echo "  both are required; nothing was read" >&2
+  exit 2
+fi
+NS="$1"
+HELM_ARGS=(--helm "$2")
 
 # ---------------------------------------------------------------------------
 # WHICH CLUSTER. Asserted, never inherited. See lib/require-cluster.sh.
 # ---------------------------------------------------------------------------
 . "$(dirname "$0")/lib/require-cluster.sh" || exit 1
-
-NS="${1:-openddil}"
-HELM_ARGS=()
-if [ -n "${2:-}" ]; then
-  HELM_ARGS=(--helm "$2")
-fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
