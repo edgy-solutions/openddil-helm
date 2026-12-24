@@ -1297,6 +1297,53 @@ Called unconditionally from hub.yaml.
 {{- end -}}
 {{- end }}
 
+{{/*
+openddil.validateTierParents -- render-time guard for the field that names
+a tier's parent: a region's `parent`, an edge's `parent` or else its
+`region`, and the `parent` of each `.Values.tiers` entry when that is set.
+
+The parent must be empty, "hq", the root's id (tierNode.rootId, default
+"root", which also means hq), or the id of a tier that openddil.tierList
+derives. Any
+other id has no broker, and openddil.effectiveParent sent that tier's relay
+to hq without a word, so a mistyped parent moved a whole subtree under the
+root. It fails the render instead, and names the tier, the field and the
+id. Like openddil.validateTierList it is checked whether or not
+tierNode.enabled is set.
+
+Called unconditionally from hub.yaml, after openddil.validateTierList.
+*/}}
+{{- define "openddil.validateTierParents" -}}
+{{- $known := list -}}
+{{- range (include "openddil.tierList" . | fromYamlArray) -}}
+{{- $known = append $known (.id | toString) -}}
+{{- end -}}
+{{- $rootId := default "root" .Values.tierNode.rootId | toString -}}
+{{- $entries := list -}}
+{{- if .Values.tiers -}}
+{{- range .Values.tiers -}}
+{{- $entries = append $entries (dict "id" .id "field" "parent" "value" .parent) -}}
+{{- end -}}
+{{- else -}}
+{{- range .Values.edges -}}
+{{- if .parent -}}
+{{- $entries = append $entries (dict "id" .id "field" "parent" "value" .parent) -}}
+{{- else -}}
+{{- $entries = append $entries (dict "id" .id "field" "region" "value" .region) -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.regions -}}
+{{- $entries = append $entries (dict "id" .id "field" "parent" "value" .parent) -}}
+{{- end -}}
+{{- end -}}
+{{- range $entries -}}
+{{- $v := .value | default "" | toString -}}
+{{- if and $v (ne $v "hq") (ne $v $rootId) (not (has $v $known)) -}}
+{{- fail (printf "tier %q: %s %q names no tier (the tiers are %s; \"hq\" and %q, the root's id, mean hq)" (.id | toString) .field $v (join ", " $known) $rootId) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 
 {{/*
 openddil.edgeBridgeTopics / openddil.tierUplinkTopics — the relay's topic

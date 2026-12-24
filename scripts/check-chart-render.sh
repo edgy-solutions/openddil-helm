@@ -3357,11 +3357,10 @@ print("  ok   [%s]: %d relay destination(s), each %s" % (label, len(seen), want)
 render --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,edge-02,edge-03}' | "$PY" -c "$g31_dest_py" tiernode-edges-only-go-to-hq t-redpanda-hq || fail=1
 render --set tierNode.enabled=true --set "$g31_all" | "$PY" -c "$g31_py" tiernode-every-tier || fail=1
 render --set tierNode.enabled=true --set "$g31_all" --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-every-tier-linkcontrol || fail=1
-# A region whose parent is an id that is no tier: the parent has no broker,
-# so the region must dial one that renders. (With that id in the tier list,
-# the render fails; see the refusals at the end of this guard.)
+# A region whose parent is an id that is no tier has no broker to dial. It
+# was sent to hq without a word; the render now fails and names the region,
+# the field and the id (see the refusals at the end of this guard).
 g31_orphan=(--set 'regions[0].id=region-east' --set 'regions[0].parent=nowhere' --set 'regions[1].id=region-west')
-render --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}' | "$PY" -c "$g31_py" tiernode-unknown-parent || fail=1
 # An empty tier list means every derived tier, so it renders exactly what the
 # list naming each of them renders. The ids are the default values' edges and
 # regions. An empty render cannot pass: the shapes above refuse one, and the
@@ -3441,6 +3440,15 @@ g31_refuse_text entry-a-number-refused 'tierNode.tiers[0] is 7, which is not tex
   --set tierNode.enabled=true --set-string 'edges[0].id=7' --set-json 'tierNode.tiers=[7]'
 g31_refuse_text repeated-id-refused 'tierNode.tiers names "edge-01" twice' \
   --set tierNode.enabled=true --set-json 'tierNode.tiers=["edge-01","edge-01"]'
+# A parent that names no tier fails, with tier nodes on or off, for a
+# region's parent and for an edge's region alike. (An unknown parent that is
+# also in the tier list fails on the tier list first; see above.)
+g31_refuse_text unknown-parent-refused 'tier "region-east": parent "nowhere" names no tier' \
+  --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}'
+g31_refuse_text unknown-parent-refused-tier-nodes-off 'tier "region-east": parent "nowhere" names no tier' \
+  "${g31_orphan[@]}"
+g31_refuse_text unknown-edge-region-refused 'tier "edge-01": region "nowhere" names no tier' \
+  --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=nowhere' --set 'edges[0].udpPort=62040'
 # Already refused as ids that are no tier; held here so a change to the
 # comparison cannot let them through.
 g31_refuse empty-string-refused "" --set-json 'tierNode.tiers=[""]'

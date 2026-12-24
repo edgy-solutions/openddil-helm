@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# test_tier_relay_parent.sh -- every broker address a relay, bridge or proxy
+# dials is a rendered Service with that port, and a tier whose parent names
+# no tier is refused at render time.
+#
+# openddil.effectiveParent resolves the broker a tier publishes to. A
+# region's parent is the root's id (tierNode.rootId, default "root"), which
+# is the hq broker's tier: it must resolve to <release>-redpanda-hq. It once
+# resolved to <release>-redpanda-root, which no template renders, because
+# openddil.isTierManaged answered true for any id when tierNode.tiers was
+# empty. The region relays then dialled a name that never resolves. A parent
+# that names no tier was sent to hq without a word; it is now refused by
+# openddil.validateTierParents.
+#
+# Guard 31 of check-chart-render.sh holds each broker host to a Service.
+# This test also holds each port to one of that Service's ports.
+#
+# Cases (release "t"):
+#   T1. tier layout (tierNode.enabled=true), link control off: every
+#       t-redpanda-<x>:<port> in the render names a rendered Service whose
+#       ports include <port>.
+#   T2. chart defaults (flat layout): the same check.
+#   T3. tier layout with link control on: the same check, which covers the
+#       proxy upstreams; and the hq broker's Service carries the region
+#       uplink ports the proxies dial.
+#   T4. tier layout, region-east's parent set to "nowhere": the render fails,
+#       and the message names region-east and "nowhere".
+#   T5. tier layout, tierNode.rootId=top: the regions' parent is "top", the
+#       root's id, so they publish to hq; the same check as T1.
+#   T6. tier layout, tierNode.tiers=[region-east]: the same check as T1.
+#   T7. tier layout, edge-01's region set to "nowhere": the render fails,
+#       and the message names edge-01, the field "region" and "nowhere".
+#
+# Renders are piped into the reader and never written anywhere. The reader
+# prints Service names, broker host names and ports only. A failed render's
+# stderr (the refusal message, no manifest) is kept in the temp folder for
+# T4's match, and the folder is removed on exit.
+# ===========================================================================
+set -u -o pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHART="${CHART:-$HERE/../../openddil-demo}"
+REL=t
+
+PY=""
+for c in python python3 py; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import yaml' >/dev/null 2>&1; then PY="$c"; break; fi
+done
+[ -n "$PY" ] || { echo "SKIP: no python with PyYAML"; exit 2; }
+command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/tier-relay-parent.XXXXXX")" || exit 2
+trap 'rm -rf -- "$TMP"' EXIT
+trap 'exit 130' INT TERM
+
+FAIL=0
+
+# The reader: every <rel>-redpanda-<x>[.<domain>]:<port>, with or without a
+# pod prefix (<x>-0.), must be a Service named <rel>-redpanda-<x> with that
+# port. argv: release, then extra checks as "svcport=<svc>:<port>,...".
+READER='
+import re, sys, yaml
+rel = sys.argv[1]
+want = [w for w in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if w]
+raw = sys.stdin.read()
+docs = [d for d in yaml.safe_load_all(raw) if isinstance(d, dict)]
+if len(docs) < 10:
+    print("FAIL: the render held %d documents" % len(docs)); sys.exit(1)
+svc = {}
+for d in docs:
+    if d.get("kind") == "Service":
+        svc[d["metadata"]["name"]] = {p.get("port") for p in (d.get("spec") or {}).get("ports") or []}
+pat = re.compile(r"(?<![A-Za-z0-9.-])(?:[a-z0-9-]+-\d+\.)?(" + re.escape(rel) + r"-redpanda-[a-z0-9-]+)((?:\.[a-z0-9-]+)*)\s*:\s*(\d+)")
+refs = {}
+for m in pat.finditer(raw):
+    refs.setdefault((m.group(1), int(m.group(3))), 0)
+    refs[(m.group(1), int(m.group(3)))] += 1
+if not refs:
+    print("FAIL: no broker address found in the render"); sys.exit(1)
+bad = 0
+for (host, port), n in sorted(refs.items()):
+    if host in svc and port in svc[host]:
+        continue
+    bad += 1
+    why = "no such Service" if host not in svc else "the Service has no port %d" % port
+    print("FAIL: %s:%d (x%d): %s" % (host, port, n, why))
+for w in want:
+    host, port = w.rsplit(":", 1)
+    if not (host in svc and int(port) in svc[host]):
+        bad += 1
+        print("FAIL: expected Service %s with port %s" % (host, port))
+print("%d broker address(es) read, %d Service(s), %d bad" % (len(refs), len(svc), bad))
+sys.exit(1 if bad else 0)
+'
+
+# check <case> <extra> <helm args...>: render, pipe to the reader.
+check() {
+  local name="$1" extra="$2"; shift 2
+  local out rc
+  out="$(helm template "$REL" "$CHART" "$@" 2>"$TMP/$name.err" </dev/null | "$PY" -c "$READER" "$REL" "$extra" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "PASS $name: ${out##*$'\n'}"
+  else
+    printf '%s\n' "$out" | sed "s/^/  $name: /"
+    if [ -s "$TMP/$name.err" ]; then head -3 "$TMP/$name.err" | sed "s/^/  $name stderr: /"; fi
+    echo "FAIL $name"
+    FAIL=1
+  fi
+}
+
+TIER=(--set tierNode.enabled=true)
+
+check T1 "" "${TIER[@]}"
+check T2 ""
+# T3: the proxies dial the regions' uplink ports on the hq broker, and the
+# address check matches each against the hq Service's ports. The extra
+# check also requires the hq Service with its kafka port.
+check T3 "$REL-redpanda-hq:19092" "${TIER[@]}" --set linkControl.enabled=true
+check T5 "" "${TIER[@]}" --set tierNode.rootId=top
+check T6 "" "${TIER[@]}" --set 'tierNode.tiers={region-east}'
+
+# refused <case> <what> <expected text> <values file>: the render must fail
+# with the expected text in its error stream. The render itself is thrown away.
+refused() {
+  local name="$1" what="$2" text="$3" vals="$4"
+  if helm template "$REL" "$CHART" "${TIER[@]}" -f "$vals" 2>"$TMP/$name.err" </dev/null >/dev/null; then
+    echo "FAIL $name: the render succeeded with $what"
+    FAIL=1
+  elif grep -qF "$text" "$TMP/$name.err"; then
+    echo "PASS $name: refused, naming $what"
+  else
+    head -3 "$TMP/$name.err" | sed "s/^/  $name stderr: /"
+    echo "FAIL $name: the render failed, but not with the parent refusal"
+    FAIL=1
+  fi
+}
+
+# T4: a region parent with no tier is refused at render time.
+cat > "$TMP/t4-values.yaml" <<'EOF'
+regions:
+  - id: region-east
+    parent: nowhere
+  - id: region-west
+EOF
+refused T4 "region-east's parent \"nowhere\"" 'tier "region-east": parent "nowhere" names no tier' "$TMP/t4-values.yaml"
+
+# T7: an edge region with no tier is refused the same way.
+cat > "$TMP/t7-values.yaml" <<'EOF'
+edges:
+  - {id: edge-01, region: nowhere, udpPort: 62040}
+  - {id: edge-02, region: region-east, udpPort: 62041}
+  - {id: edge-03, region: region-west, udpPort: 62042}
+EOF
+refused T7 "edge-01's region \"nowhere\"" 'tier "edge-01": region "nowhere" names no tier' "$TMP/t7-values.yaml"
+
+echo
+if [ "$FAIL" -eq 0 ]; then echo "test_tier_relay_parent.sh: ALL PASS"; else echo "test_tier_relay_parent.sh: SOME FAILED"; fi
+exit "$FAIL"
