@@ -67,8 +67,9 @@
 #      and only the file at its head is declared (Z9); of two files of one name in one tar, the
 #      Secret render is named and the committed one declared (Z10). A Secret in the declared record
 #      (Z11), the removal record (Z12) or the drop count (Z13) fails the run by name and is not
-#      printed; a declared record that cannot be read fails it (Z14). A Secret render in bzip2,
-#      xz, lzma, zlib, zip, zstd, 7z or lz4 fails it, named with the format, and one in a tar
+#      printed; a declared record that cannot be read fails it (Z14). A Secret render in each
+#      of the fifteen formats the end check refuses (bzip2, xz, lzma, zstd, lz4, lzip, compress,
+#      zlib, zip, 7z, rar, ar, cpio, cab, xar) fails it, named with the format, and one in a tar
 #      file without the ustar mark is named (Z15). A run that declares an older commit with
 #      declare_tree has that commit's files declared and the commit printed, and a ref that is no
 #      commit is refused (Z16); a tree record holding a line that is no commit id fails the run
@@ -877,7 +878,8 @@ z_case Z17 "printf 'not-a-commit\\n' > \"\$RUN_TMP/.secret-trees\""
 z_named Z17 "(the tree record held a line not in its form: none of it is printed)"
 grep -q -F 'not-a-commit' "$WORK/Z17/out" && z_fail="$z_fail Z17(the record printed)"
 # Z15: a Secret render in another compressed or archive format fails the run, named with the format;
-# a tar file without the ustar mark is read. zstd, 7z and lz4 are their first bytes, then the render.
+# a tar file without the ustar mark is read. zstd, 7z, lz4, lzip, compress, rar, ar, cpio, cab and xar
+# are their first bytes, then the render.
 z_pack() { # <format> <in> <out>
   "$PY" -I -c 'import bz2, io, lzma, sys, tarfile, zipfile, zlib
 fmt, src, dst = sys.argv[1:4]
@@ -896,17 +898,26 @@ elif fmt == "v7tar":
         i = tarfile.TarInfo("s.yaml"); i.size = len(raw); t.addfile(i, io.BytesIO(raw))
     h = bytearray(b.getvalue()); h[257:265] = bytes(8); h[148:156] = b" " * 8
     h[148:156] = b"%06o\0 " % sum(h[:512]); out = bytes(h)
-else: out = {"zstd": b"\x28\xb5\x2f\xfd", "7z": b"7z\xbc\xaf\x27\x1c", "lz4": b"\x04\x22\x4d\x18"}[fmt] + raw
+else: out = {"zstd": b"\x28\xb5\x2f\xfd", "7z": b"7z\xbc\xaf\x27\x1c", "lz4": b"\x04\x22\x4d\x18", "lzip": b"LZIP",
+             "compress": b"\x1f\x9d", "rar": b"Rar!\x1a\x07", "ar": b"!<arch>\n", "cpio": b"070707", "cab": b"MSCF",
+             "xar": b"xar!"}[fmt] + raw
 open(dst, "wb").write(out)' "$@"
 }
 z_case Z15 "$(declare -f z_pack)
 docs_secret $SK > \"\$RUN_TMP/s.yaml\"
-for f in bzip2 xz lzma zlib zip zstd 7z lz4 v7tar; do z_pack \"\$f\" \"\$RUN_TMP/s.yaml\" \"\$RUN_TMP/s.\$f\" || exit 9; done
+for f in bzip2 xz lzma zlib zip zstd 7z lz4 lzip compress rar ar cpio cab xar v7tar; do z_pack \"\$f\" \"\$RUN_TMP/s.yaml\" \"\$RUN_TMP/s.\$f\" || exit 9; done
 rm \"\$RUN_TMP/s.yaml\""
 z_named Z15 "s.bzip2 (refused: bzip2, a format the end check does not read)" "s.xz (refused: xz, a format the end check does not read)" \
   "s.lzma (refused: lzma, a format the end check does not read)" "s.zlib (refused: zlib, a format the end check does not read)" \
   "s.zip (refused: zip, a format the end check does not read)" "s.zstd (refused: zstd, a format the end check does not read)" \
   "s.7z (refused: 7z, a format the end check does not read)" "s.lz4 (refused: lz4, a format the end check does not read)" \
+  "s.lzip (refused: lzip, a format the end check does not read)" \
+  "s.compress (refused: compress, a format the end check does not read)" \
+  "s.rar (refused: rar, a format the end check does not read)" \
+  "s.ar (refused: ar, a format the end check does not read)" \
+  "s.cpio (refused: cpio, a format the end check does not read)" \
+  "s.cab (refused: cab, a format the end check does not read)" \
+  "s.xar (refused: xar, a format the end check does not read)" \
   "s.v7tar :: s.yaml"
 if [ -z "$z_fail" ]; then ok "Z gzip and tar files are read: each Secret in one fails the run by name, a cut gzip fails as unreadable, committed templates in a chart archive are declared, not passed silently, and only by their own bytes in the head commit; the bookkeeping files are read and never printed whole; other formats are refused by name$z_note"
 else bad "Z failed for:$z_fail"; fi

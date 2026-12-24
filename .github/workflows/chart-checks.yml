@@ -296,7 +296,7 @@ jobs:
             || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
           echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 and no case but Y1, U9 and U10 (end stops), and K seen as another case (end stops with a raw write); Y3 not run (quit ignored); the order line (markers swapped)"
 
-      # Nineteen plants on the Secret filter and its end check, each of which must exit non-zero AND print its
+      # Twenty-three plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
       # (3) the end check that finds nothing: L; (4) the walk that misses SecretList: M; (5) gone that
       # removes without reading: O; (6) a filter that keeps every document: M; (7) the chunk decision that
@@ -309,7 +309,9 @@ jobs:
       # (14) a file excepted when any object of the repository holds its bytes: Z9; (15) one id per name
       # in an archive: Z10; (16) the declared record skipped by the end check: Z11; (17) the declared
       # record printed whatever it holds: Z11; (18) the removal record printed though it names the kind:
-      # Z12; (19) other compressed formats read as plain bytes: Z15. U9 is not run as root, so on a runner
+      # Z12; (19) the drop count trusted whatever it holds: Z13; (20) a declared record that is no plain
+      # file skipped: Z14; (21) other compressed formats read as plain bytes: Z15; (22) declare_tree
+      # writing no record: Z16; (23) the tree record taken whatever it holds: Z17. U9 is not run as root, so on a runner
       # that runs as root the rm-stops plant passes and this step fails.
       - name: Render guard Secret filter red-check
         run: |
@@ -335,9 +337,14 @@ jobs:
           sed '/# the declared record in its form$/s/elif .*; then/elif false; then/' "$g" > "$t/guard-declared-printed.sh"
           sed '/# the removal record named$/s/if .*; then/if false; then/' "$g" > "$t/guard-left-printed.sh"
           sed 's/^        if fmt:  # refused by name$/        if False:/' "$g" > "$t/guard-refuse-skip.sh"
+          sed 's/{ bad = 1 }/{ bad = 0 }/' "$g" > "$t/guard-drops-trusted.sh"
+          sed 's/^  if \[ -e "\$1\/.secret-declared" \]; then/  if [ -f "$1\/.secret-declared" ]; then/' "$g" > "$t/guard-declared-file-only.sh"
+          sed 's|>> "\$RUN_TMP/.secret-trees"; } 2>/dev/null|>> /dev/null; } 2>/dev/null|' "$g" > "$t/guard-tree-unwritten.sh"
+          sed '/# the tree record in its form$/s/elif .*; then/elif false; then/' "$g" > "$t/guard-trees-unchecked.sh"
           # name:line[:case]: the plant must fail the test with its line, and, given a case, name that case in it
           for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N rm-stops:U9 record-last:U10 \
-              gzip-skip:Z:Z1 except-all:Z:Z3 any-blob:Z:Z9 same-name:Z:Z10 record-skip:Z:Z11 declared-printed:Z:Z11 left-printed:Z:Z12 refuse-skip:Z:Z15; do
+              gzip-skip:Z:Z1 except-all:Z:Z3 any-blob:Z:Z9 same-name:Z:Z10 record-skip:Z:Z11 declared-printed:Z:Z11 left-printed:Z:Z12 \
+              drops-trusted:Z:Z13 declared-file-only:Z:Z14 refuse-skip:Z:Z15 tree-unwritten:Z:Z16 trees-unchecked:Z:Z17; do
             n=${p%%:*}; c=${p#*:}; z=${c#*:}; c=${c%%:*}
             cmp -s "$g" "$t/guard-$n.sh" \
               && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
@@ -348,7 +355,7 @@ jobs:
             [ "$z" = "$c" ] || grep -qF -- " $z(" "$t/guard-$n.log" \
               || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but not in case $z ($n)"; exit 1; }
           done
-          echo "red-check green: nineteen plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z15)"
+          echo "red-check green: twenty-three plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z13 Z14 Z15 Z16 Z17)"
 
       # Two plants on guard 19's URL count, each of which runs the whole guard on a copy kept in scripts/
       # (the guard finds the chart from its own folder), and each of which must exit non-zero AND print its
