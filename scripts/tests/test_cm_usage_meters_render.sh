@@ -8,8 +8,10 @@
 #   2. cmService.usageMeters.enabled=false renders byte for byte the default
 #      (digests computed in the pipe).
 #   3. enabled: the same cm-service containers as the default render, in the
-#      same order, at least 2. Every document is read: with these tier
-#      arguments the chart renders one tier Deployment twice.
+#      same order, and exactly these: one in the hub Deployment and one in each
+#      tier Deployment the tier arguments below render, six in all, one per
+#      pod. Every document is read: with these tier arguments the chart
+#      renders one tier Deployment twice.
 #   4. enabled: every cm-service container has the env once, value
 #      /usage-meters, and one /usage-meters mount (bundle-shared, subPath
 #      usage-meters, readOnly true).
@@ -28,7 +30,11 @@
 #      contracts/ontology differs: value off, every cm-service pod's loader
 #      stays at the earlier bundle; value on, it moves to the current one. With
 #      contracts/ontology equal as well, it stays at the earlier bundle with
-#      the value on.
+#      the value on. Each of the three renders has the six pods.
+#  10. enabled (also with the backfill on): each pod that mounts /usage-meters
+#      has exactly one bundle-shared volume, an emptyDir, every such mount
+#      names it, and the pod's bundle-loader mounts it writable at /shared.
+#      Six pods mount the folder.
 #
 # Secret documents are dropped before anything else. Output is object names,
 # counts and PASS/FAIL lines. Nothing rendered is written anywhere.
@@ -123,7 +129,18 @@ check(dig["default"] == dig["false"], "2: enabled=false render digest equals def
 cd, ce = cm_ctrs(default), cm_ctrs(enabled)
 print("cm-service containers: default " + str(len(cd)) + ", enabled " + str(len(ce)))
 same = [k for k, _, _ in ce] == [k for k, _, _ in cd]
-check(same and len(ce) >= 2, "3: cm-service containers enabled " + str(len(ce)) + " are those of the default render (" + str(len(cd)) + "), in the same order, and >= 2")
+HUB = ("Deployment", dig["hub"])
+TIERS = sorted(("Deployment", "t-tier-cm-" + t) for t in dig["tiers"].split())
+WANT_PODS = 1 + len(TIERS)
+got = [k for k, _, _ in ce]
+hub_n = got.count(HUB)
+rest = sorted(k for k in got if k != HUB)
+per_pod = [sum(1 for c in ctrs(p) if c["name"] == "cm-service") for _, p in pods(enabled)]
+per_pod = [n for n in per_pod if n]
+check(same, "3: cm-service containers enabled " + str(len(ce)) + " are those of the default render (" + str(len(cd)) + "), in the same order")
+check(hub_n == 1, "3: the hub Deployment holds " + str(hub_n) + " cm-service container, want 1")
+check(rest == TIERS, "3: the tier Deployments holding one are the " + str(len(TIERS)) + " the tier arguments give: got " + str([k[1] for k in rest]))
+check(len(ce) == WANT_PODS == 6 and per_pod == [1] * WANT_PODS, "3: " + str(len(ce)) + " cm-service containers in " + str(len(per_pod)) + " pods, one each, want 6 in 6")
 
 # 4
 for k, p, c in ce:
@@ -172,6 +189,26 @@ def sel(x):
 for i, (k, p, c) in enumerate(ce):
     cdv = cd[i][2] if same else {}
     check(sel(c) == sel(cdv) and len(sel(c)[0]) == 2 and len(sel(c)[1]) == 1, "8: " + k[1] + ": /proto, /baselines mounts and CM_BASELINES_DIR equal the default")
+
+# 10
+LOADER = "bundle-loader"
+VOL = "bundle-shared"
+for label, docs in (("enabled", enabled), ("enabled with backfill", backfill)):
+    n = 0
+    for k, p in pods(docs):
+        ms = [m for c in ctrs(p) for m in has_mount(c)]
+        if not ms:
+            continue
+        n += 1
+        vols = [v for v in p.get("volumes", []) if v.get("name") == VOL]
+        named = sorted(set(str(m.get("name")) for m in ms))
+        lm = [m for c in ctrs(p) if c["name"] == LOADER for m in c.get("volumeMounts", []) if m["mountPath"] == "/shared"]
+        ok = (named == [VOL] and len(vols) == 1
+              and sorted(vols[0]) == ["emptyDir", "name"] and isinstance(vols[0]["emptyDir"], dict)
+              and len(lm) == 1 and lm[0].get("name") == VOL
+              and not lm[0].get("readOnly") and not lm[0].get("subPath"))
+        check(ok, "10: " + label + ": " + k[1] + ": one " + VOL + " emptyDir volume, the mount names it, and the loader writes it at /shared")
+    check(n == WANT_PODS, "10: " + label + ": pods that mount the folder: " + str(n) + ", want " + str(WANT_PODS))
 sys.exit(1 if fail else 0)
 '
 
@@ -184,6 +221,13 @@ TIERARGS=(
   --set 'edges[2].id=sector-7' --set 'edges[2].parent=region-east' --set 'edges[2].hasChildren=true'
 )
 ON=(--set cmService.usageMeters.enabled=true)
+# What these arguments render, held exactly by case 3: the hub Deployment, and
+# one tier Deployment per name here, a name once for each document rendered.
+# The arguments name three. The chart's default values, which the arguments do
+# not remove, add region-west and render region-east a second time.
+HUB_DEPLOY="t-cm-service"
+TIER_DEPLOYS="edge-01 region-east region-east region-west sector-7"
+N_PODS=6
 
 render() { helm template t "$CHART" "${TIERARGS[@]}" "$@" 2>/dev/null; }
 D_DEF="$(render | "$PY" -c "$DUMP")"
@@ -195,7 +239,7 @@ for v in "$D_DEF" "$D_ON" "$D_BF"; do
   if [ -z "$v" ] || [ "$v" = "[]" ]; then echo "FAIL: a render came back empty"; exit 1; fi
 done
 
-"$PY" -c "$READER" <(printf '%s' "$D_DEF") <(printf '%s' "$D_ON") <(printf '%s' "$D_BF") "default=$H_DEF" "false=$H_FALSE"
+"$PY" -c "$READER" <(printf '%s' "$D_DEF") <(printf '%s' "$D_ON") <(printf '%s' "$D_BF") "default=$H_DEF" "false=$H_FALSE" "hub=$HUB_DEPLOY" "tiers=$TIER_DEPLOYS"
 rc=$?
 
 # 9. Pinned mode: the current bundle NOW, one earlier bundle THEN.
@@ -232,7 +276,7 @@ import json, sys
 def load(p):
     with open(p) as f:
         return json.load(f)
-now, then = sys.argv[4], sys.argv[5]
+now, then, want_pods = sys.argv[4], sys.argv[5], int(sys.argv[6])
 fail = 0
 def loaders(docs):
     out = []
@@ -248,11 +292,11 @@ for label, path, want, other in (
         ("ontology unchanged, value on: loader at the earlier bundle", sys.argv[3], then, now)):
     got = loaders(load(path))
     bad = sorted(n for n, imgs in got if len(imgs) != 1 or want not in imgs[0] or other in imgs[0])
-    ok = len(got) >= 2 and not bad
+    ok = len(got) == want_pods and not bad
     print(("PASS " if ok else "FAIL ") + "9: " + label + ": " + str(len(got)) + " cm-service pods, " + str(len(bad)) + " elsewhere " + str(bad))
     fail += not ok
 sys.exit(1 if fail else 0)
 '
-"$PY" -c "$PINNED" <(printf '%s' "$P_OFF") <(printf '%s' "$P_ON") <(printf '%s' "$P_SAME") "$NOW" "$THEN" || rc=1
+"$PY" -c "$PINNED" <(printf '%s' "$P_OFF") <(printf '%s' "$P_ON") <(printf '%s' "$P_SAME") "$NOW" "$THEN" "$N_PODS" || rc=1
 if [ "$rc" = 0 ]; then echo; echo "test_cm_usage_meters_render.sh: ALL PASS"; exit 0
 else echo; echo "test_cm_usage_meters_render.sh: SOME FAILED"; exit 1; fi
