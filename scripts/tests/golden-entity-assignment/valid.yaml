@@ -205,15 +205,17 @@ spec:
             failureThreshold: 4
             timeoutSeconds: 5
           volumeMounts:
-            # Both bundle mounts are read-only. /proto is on the import path,
-            # and a writable one would let the process leave bytecode folders
-            # in the tree the bundle-loader replaces: the loader runs as its
-            # own user and cannot remove a folder another user filled, so its
-            # next run in this pod would fail. Nothing here is known to write
-            # /ontology: this image's source was not read for it. The
-            # appearance table below is mounted over a file the bundle ships,
-            # and under a read-only parent the mount needs that file to be
-            # there: without it the container does not start.
+            # Both bundle mounts are read-only unless
+            # sensorIngest.bundleMountsReadOnly is false. /proto is on the
+            # import path, and a writable one would let a process leave
+            # bytecode folders in the tree the bundle-loader replaces: the
+            # loader runs as its own user and cannot remove a folder another
+            # user filled, so its next run in this pod would fail. The
+            # service's source opens /ontology only for reading, and writes
+            # files only under its spool folder. The appearance table below
+            # is mounted over a file the bundle ships, and under a read-only
+            # parent the mount needs that file to be there: without it the
+            # container does not start.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -450,15 +452,17 @@ spec:
             failureThreshold: 4
             timeoutSeconds: 5
           volumeMounts:
-            # Both bundle mounts are read-only. /proto is on the import path,
-            # and a writable one would let the process leave bytecode folders
-            # in the tree the bundle-loader replaces: the loader runs as its
-            # own user and cannot remove a folder another user filled, so its
-            # next run in this pod would fail. Nothing here is known to write
-            # /ontology: this image's source was not read for it. The
-            # appearance table below is mounted over a file the bundle ships,
-            # and under a read-only parent the mount needs that file to be
-            # there: without it the container does not start.
+            # Both bundle mounts are read-only unless
+            # sensorIngest.bundleMountsReadOnly is false. /proto is on the
+            # import path, and a writable one would let a process leave
+            # bytecode folders in the tree the bundle-loader replaces: the
+            # loader runs as its own user and cannot remove a folder another
+            # user filled, so its next run in this pod would fail. The
+            # service's source opens /ontology only for reading, and writes
+            # files only under its spool folder. The appearance table below
+            # is mounted over a file the bundle ships, and under a read-only
+            # parent the mount needs that file to be there: without it the
+            # container does not start.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -695,15 +699,17 @@ spec:
             failureThreshold: 4
             timeoutSeconds: 5
           volumeMounts:
-            # Both bundle mounts are read-only. /proto is on the import path,
-            # and a writable one would let the process leave bytecode folders
-            # in the tree the bundle-loader replaces: the loader runs as its
-            # own user and cannot remove a folder another user filled, so its
-            # next run in this pod would fail. Nothing here is known to write
-            # /ontology: this image's source was not read for it. The
-            # appearance table below is mounted over a file the bundle ships,
-            # and under a read-only parent the mount needs that file to be
-            # there: without it the container does not start.
+            # Both bundle mounts are read-only unless
+            # sensorIngest.bundleMountsReadOnly is false. /proto is on the
+            # import path, and a writable one would let a process leave
+            # bytecode folders in the tree the bundle-loader replaces: the
+            # loader runs as its own user and cannot remove a folder another
+            # user filled, so its next run in this pod would fail. The
+            # service's source opens /ontology only for reading, and writes
+            # files only under its spool folder. The appearance table below
+            # is mounted over a file the bundle ships, and under a read-only
+            # parent the mount needs that file to be there: without it the
+            # container does not start.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto

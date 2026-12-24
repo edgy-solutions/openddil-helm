@@ -20,6 +20,12 @@
 #   4. one tier with an identity replica (identity.replica, with its
 #      publicOrigin, keycloak and OIDC on): the only way tier-identity.yaml
 #      renders.
+#   5. default values with sensorIngest.bundleMountsReadOnly=false: the
+#      sensor-ingest containers' /proto and /ontology mounts are writable,
+#      and nothing else changes.
+#   6. the same for logisticsSim.bundleMountsReadOnly and the simulator.
+#   7, 8. either value set to something that is not true or false: the render
+#      is refused and the message names the value.
 #
 # For every Deployment, StatefulSet, DaemonSet, Job and CronJob, every
 # bundle-shared mount of every main container must be readOnly: true unless it
@@ -107,6 +113,11 @@ YAML
 READER='
 import sys, re, yaml
 case = sys.argv[1]
+# Cases 5 and 6 name one main container whose /proto and /ontology mounts
+# must be writable: every such mount, and no other mount off the allow list.
+OFF = sys.argv[2] if len(sys.argv) > 2 else None
+OFF_PATHS = ("/proto", "/ontology")
+off_seen = set()
 # (container name pattern, mountPath, reason). A pattern must match the whole name.
 ALLOW = [
     (r"policy-sync",     "/shared",   "writes policy data into the volume"),
@@ -146,6 +157,14 @@ for src, d in docs:
             if m.get("name") != "bundle-shared":
                 continue
             total += 1
+            if OFF and c["name"] == OFF and m["mountPath"] in OFF_PATHS:
+                if m.get("readOnly") is False:
+                    off_seen.add(m["mountPath"])
+                else:
+                    bad += 1
+                    print("FAIL %s: %s/%s container %s still mounts bundle-shared at %s read-only"
+                          % (case, kind, d["metadata"]["name"], c["name"], m["mountPath"]))
+                continue
             if m.get("readOnly") is True:
                 ro += 1
                 continue
@@ -160,16 +179,23 @@ for src, d in docs:
                       % (case, kind, d["metadata"]["name"], c["name"], m["mountPath"]))
 if total == 0:
     print("FAIL %s: renders no bundle-shared mount" % case); bad += 1
-if bad == 0:
+if OFF:
+    for p in OFF_PATHS:
+        if p not in off_seen:
+            print("FAIL %s: no container %s mounts bundle-shared at %s writable" % (case, OFF, p)); bad += 1
+if bad == 0 and OFF:
+    print("PASS %s: %s mounts %s writable; %d other bundle-shared mounts read-only, rest on the allow list"
+          % (case, OFF, " and ".join(OFF_PATHS), ro))
+elif bad == 0:
     print("PASS %s: %d bundle-shared mounts, %d read-only, rest on the allow list" % (case, total, ro))
 print("ALLOWN %d" % len(ALLOW))
 '
 
-USED=""; ALLOWN=0; SEEN=""
+USED=""; ALLOWN=0; SEEN=""; OFF_NAME=""
 run_case() {  # $1 = case name, rest = helm flags
   local name="$1"; shift
   local out
-  out="$(helm template t "$CHART" "$@" 2>"$TMP/err" | "$PY" -c "$READER" "$name" 2>"$TMP/pyerr")" || true
+  out="$(helm template t "$CHART" "$@" 2>"$TMP/err" | "$PY" -c "$READER" "$name" $OFF_NAME 2>"$TMP/pyerr")" || true
   if [ -s "$TMP/pyerr" ] || [ -z "$out" ]; then
     echo "FAIL $name: render or checker error"; tail -n 3 "$TMP/err" "$TMP/pyerr"; FAIL=1; return
   fi
@@ -186,6 +212,24 @@ run_case "1 default"
 run_case "2 all components on" -f "$TMP/all-on.yaml"
 run_case "3 hub read path, no tiers" -f "$TMP/hub-read-path.yaml"
 run_case "4 tier identity replica" -f "$TMP/tier-identity.yaml"
+OFF_NAME="sensor-ingest"
+run_case "5 sensor-ingest value off" --set sensorIngest.bundleMountsReadOnly=false
+OFF_NAME="logistics-sim"
+run_case "6 simulator value off" --set logisticsSim.bundleMountsReadOnly=false
+OFF_NAME=""
+
+run_refused() {  # $1 = case name, $2 = value path, rest = helm flags
+  local name="$1" key="$2"; shift 2
+  if helm template t "$CHART" "$@" >/dev/null 2>"$TMP/err"; then
+    echo "FAIL $name: the render was not refused"; FAIL=1
+  elif grep -qF "$key must be true or false" "$TMP/err"; then
+    echo "PASS $name: the render is refused and names $key"
+  else
+    echo "FAIL $name: refused, but the message does not name $key"; tail -n 2 "$TMP/err"; FAIL=1
+  fi
+}
+run_refused "7 sensor-ingest value not a boolean" sensorIngest.bundleMountsReadOnly --set-string sensorIngest.bundleMountsReadOnly=false
+run_refused "8 simulator value not a boolean" logisticsSim.bundleMountsReadOnly --set logisticsSim.bundleMountsReadOnly=sometimes
 
 i=0
 while [ "$i" -lt "${ALLOWN:-0}" ]; do

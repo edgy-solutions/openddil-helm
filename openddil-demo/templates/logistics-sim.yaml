@@ -23,6 +23,13 @@ just waste bytes; offsets idempotent per-tick).
 */ -}}
 {{- if .Values.logisticsSim.enabled }}
 {{- $cfg := .Values.logisticsSim }}
+{{- /* logisticsSim.bundleMountsReadOnly: the /proto and /ontology mounts are
+   read-only unless it is set to false. A missing key means read-only. */ -}}
+{{- $simBundleRO := $cfg.bundleMountsReadOnly }}
+{{- if kindIs "invalid" $simBundleRO }}{{- $simBundleRO = true }}{{- end }}
+{{- if not (kindIs "bool" $simBundleRO) }}
+{{- fail (printf "logisticsSim.bundleMountsReadOnly must be true or false, got %q" (toString $simBundleRO)) }}
+{{- end }}
 {{- $svcDomain := include "openddil.svcDomain" . }}
 {{- $edgePairs := list }}
 {{- range $edge := .Values.edges }}
@@ -154,14 +161,15 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/openddil/logistics-sim
-            # Both bundle mounts are read-only, as they are for every other
-            # reader of the volume: nothing here is known to write them, and
-            # a writable /proto on the import path would leave bytecode
-            # folders in the tree the bundle-loader replaces.
+            # Both bundle mounts are read-only unless
+            # logisticsSim.bundleMountsReadOnly is false. Nothing here is
+            # known to write them, though this image's source was not read
+            # for it, and a writable /proto on the import path could leave
+            # bytecode folders in the tree the bundle-loader replaces.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
-              readOnly: true
+              readOnly: {{ $simBundleRO }}
             # Mount ontology/ at /ontology so aliases.py finds
             # platform_variant_aliases.yaml at the default path. The
             # customer overlay's overlay file replaces the bundle's
@@ -171,7 +179,7 @@ spec:
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
-              readOnly: true
+              readOnly: {{ $simBundleRO }}
           resources:
             {{- toYaml $cfg.resources | nindent 12 }}
       volumes:
