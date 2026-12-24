@@ -1,8 +1,10 @@
 """The chart checks' scratch-file steps each keep their files in a folder of
 their own. Each step named in STEPS must open with the folder line, set the
 exit trap that removes the folder before any later line uses the folder (the
-trap may remove named files too), and hold no /tmp name of its own. No
-other step may hold a fixed /tmp name either, except those in EXCEPTIONS.
+trap may first remove named files, one `rm -f` each, and do nothing else),
+set or reset the exit trap on no other line, and hold no /tmp name of its
+own. No other step may hold a fixed /tmp name either, except those in
+EXCEPTIONS.
 The runner's temp folder counts as /tmp: RUNNER_TEMP is allowed only in a
 listed step's folder line, so a fixed file written under it fails too.
 
@@ -53,10 +55,20 @@ STEPS = [
 EXCEPTIONS = {}
 FOLDER = re.compile(r'^t="\$\(mktemp -d "\$\{RUNNER_TEMP:-/tmp\}/[a-z-]+\.XXXXXX"\)"$')
 TRAP = "trap 'rm -rf \"$t\"' EXIT"
-# The trap may remove other named files first, as long as the folder goes last.
-TRAP_LINE = re.compile(r"""^trap '(?:[^']*; )?rm -rf "\$t"' EXIT$""")
+# The trap may remove named files first, one `rm -f` each, as long as the
+# folder goes last and the trap does nothing else. A named file is a quoted
+# variable ("$p", "${p}") or a literal path with no glob, space or quote, so a
+# trap that exits, or removes a pattern, before the folder's removal fails.
+NAMED_FILE = r'(?:"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"|[A-Za-z0-9_./-]+)'
+TRAP_LINE = re.compile(r"""^trap '(?:rm -f %s; )*rm -rf "\$t"' EXIT$""" % NAMED_FILE)
+# Any other line that sets or resets the exit trap: `trap` at a command
+# position (line start, or after ; & |) with EXIT or 0 among its signals. A
+# sed argument holding the text "a trap '...' EXIT" is not at a command
+# position and does not count.
+OTHER_TRAP = re.compile(r"(?:^|[;&|])\s*trap(?:\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+))*?\s+(?:EXIT|0)(?![A-Za-z0-9_])")
 USES_FOLDER = re.compile(r"\$\{?t(?![A-Za-z0-9_])")
 NO_TRAP = "sets no trap that removes the folder before the folder's first use"
+TRAP_AGAIN = "sets or resets the exit trap on a line other than its own trap line"
 
 
 def steps_of(doc):
@@ -91,6 +103,8 @@ def check(doc, exceptions=None):
                           if i and not TRAP_LINE.match(l) and USES_FOLDER.search(l)), None)
         if trap_at is None or (first_use is not None and first_use < trap_at):
             fails.append("%s: %s" % (name, NO_TRAP))
+        if any(OTHER_TRAP.search(l) for i, l in enumerate(lines) if i != trap_at):
+            fails.append("%s: %s" % (name, TRAP_AGAIN))
         if fixed_name("\n".join(lines[1:])) or (
                 lines and not FOLDER.match(lines[0]) and fixed_name(lines[0])):
             fails.append("%s: holds a fixed /tmp name" % name)
@@ -172,6 +186,13 @@ def main():
          lambda s: s.update(run="\n".join([l for l in s["run"].splitlines() if not TRAP_LINE.match(l)]
                                           + [TRAP]) + "\n"),
          "%s: %s" % (STEPS[0], NO_TRAP)),
+        ("a trap that runs another command before the folder's removal", STEPS[0],
+         lambda s: s.update(run="\n".join([("trap 'exit 0; rm -rf \"$t\"' EXIT" if TRAP_LINE.match(l) else l)
+                                           for l in s["run"].splitlines()]) + "\n"),
+         "%s: %s" % (STEPS[0], NO_TRAP)),
+        ("the exit trap reset by a later line", STEPS[0],
+         lambda s: s.update(run=s["run"] + "trap - EXIT\n"),
+         "%s: %s" % (STEPS[0], TRAP_AGAIN)),
         ("a fixed name in a listed step", STEPS[1],
          lambda s: s.update(run=s["run"] + "echo x > /tmp/planted.log\n"),
          "%s: holds a fixed /tmp name" % STEPS[1]),
