@@ -365,11 +365,13 @@ jobs:
       # One plant: the context removed from the helper. Case B must turn red.
       - name: Bundle loader security context red-check
         run: |
-          cp -r openddil-demo /tmp/bl-nosc
-          sed -i '/^  securityContext:$/,/^        - ALL$/d' /tmp/bl-nosc/templates/_helpers.tpl
-          if CHART=/tmp/bl-nosc bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-red.log 2>&1; then
-            cat /tmp/bl-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL: B: default:" /tmp/bl-red.log || { cat /tmp/bl-red.log; echo "RED CHECK FAILED: failed, but without the B line"; exit 1; }
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r openddil-demo "$t/bl-nosc"
+          sed -i '/^  securityContext:$/,/^        - ALL$/d' "$t/bl-nosc/templates/_helpers.tpl"
+          if CHART="$t/bl-nosc" bash scripts/tests/test_bundle_loader_security_context.sh > "$t/bl-red.log" 2>&1; then
+            cat "$t/bl-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: B: default:" "$t/bl-red.log" || { cat "$t/bl-red.log"; echo "RED CHECK FAILED: failed, but without the B line"; exit 1; }
           echo "red-check green: FAIL B on the default render"
 
       # A second plant: a loader call site that no value set reaches, in a
@@ -377,8 +379,10 @@ jobs:
       # red and name the site, not only the template.
       - name: Bundle loader call-site red-check
         run: |
-          cp -r openddil-demo /tmp/bl-site
-          cat >> /tmp/bl-site/templates/regional.yaml <<'EOF'
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r openddil-demo "$t/bl-site"
+          cat >> "$t/bl-site/templates/regional.yaml" <<'EOF'
           {{- if .Values.redCheckNeverSet }}
           ---
           apiVersion: v1
@@ -390,9 +394,9 @@ jobs:
             containers: [{ name: c, image: busybox }]
           {{- end }}
           EOF
-          if CHART=/tmp/bl-site bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-site.log 2>&1; then
-            cat /tmp/bl-site.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL: D: call sites no render reaches: regional.yaml:" /tmp/bl-site.log || { cat /tmp/bl-site.log; echo "RED CHECK FAILED: failed, but without the D line"; exit 1; }
+          if CHART="$t/bl-site" bash scripts/tests/test_bundle_loader_security_context.sh > "$t/bl-site.log" 2>&1; then
+            cat "$t/bl-site.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: call sites no render reaches: regional.yaml:" "$t/bl-site.log" || { cat "$t/bl-site.log"; echo "RED CHECK FAILED: failed, but without the D line"; exit 1; }
           echo "red-check green: FAIL D names the unreached site"
 
       # Two more plants for case D, each on its own copy. The first joins
@@ -402,9 +406,11 @@ jobs:
       # loaders than site comments.
       - name: Bundle loader marking and per-pod count red-checks
         run: |
-          cp -r openddil-demo /tmp/bl-line
-          cp -r openddil-demo /tmp/bl-two
-          python3 - /tmp/bl-line/templates/regional.yaml <<'PY'
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r openddil-demo "$t/bl-line"
+          cp -r openddil-demo "$t/bl-two"
+          python3 - "$t/bl-line/templates/regional.yaml" <<'PY'
           import re, sys
           p = sys.argv[1]; s = open(p).read()
           new, n = re.subn(r'initContainers:\n[ ]+\{\{- include "openddil\.bundleInit"',
@@ -412,7 +418,7 @@ jobs:
           assert n == 1, "no loader include to join"
           open(p, "w").write(new)
           PY
-          python3 - /tmp/bl-two/templates/_helpers.tpl <<'PY'
+          python3 - "$t/bl-two/templates/_helpers.tpl" <<'PY'
           import sys
           p = sys.argv[1]; s = open(p).read()
           old = '{{- define "openddil.bundleInit" -}}\n'
@@ -422,13 +428,13 @@ jobs:
                         '{{- define "openddil.bundleInitOne" -}}\n')
           open(p, "w").write(s)
           PY
-          if CHART=/tmp/bl-line bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-line.log 2>&1; then
-            cat /tmp/bl-line.log; echo "RED CHECK FAILED: the mid-line plant passed"; exit 1; fi
-          grep -qF -- "FAIL: D: cannot mark: regional.yaml:" /tmp/bl-line.log || { cat /tmp/bl-line.log; echo "RED CHECK FAILED: failed, but without the cannot-mark line"; exit 1; }
+          if CHART="$t/bl-line" bash scripts/tests/test_bundle_loader_security_context.sh > "$t/bl-line.log" 2>&1; then
+            cat "$t/bl-line.log"; echo "RED CHECK FAILED: the mid-line plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: cannot mark: regional.yaml:" "$t/bl-line.log" || { cat "$t/bl-line.log"; echo "RED CHECK FAILED: failed, but without the cannot-mark line"; exit 1; }
           echo "red-check green: FAIL D names the include it cannot mark"
-          if CHART=/tmp/bl-two bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-two.log 2>&1; then
-            cat /tmp/bl-two.log; echo "RED CHECK FAILED: the two-loader plant passed"; exit 1; fi
-          grep -qF -- "FAIL: D: pods whose loaders and site comments differ:" /tmp/bl-two.log || { cat /tmp/bl-two.log; echo "RED CHECK FAILED: failed, but without the per-pod line"; exit 1; }
+          if CHART="$t/bl-two" bash scripts/tests/test_bundle_loader_security_context.sh > "$t/bl-two.log" 2>&1; then
+            cat "$t/bl-two.log"; echo "RED CHECK FAILED: the two-loader plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: pods whose loaders and site comments differ:" "$t/bl-two.log" || { cat "$t/bl-two.log"; echo "RED CHECK FAILED: failed, but without the per-pod line"; exit 1; }
           echo "red-check green: FAIL D names the pods with more loaders than sites"
 
       # Does the render actually carry the DIS entity allow-list that

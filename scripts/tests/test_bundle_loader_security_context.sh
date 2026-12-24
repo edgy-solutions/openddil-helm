@@ -66,7 +66,7 @@ edges:
     identity: { replica: true }
 tierNode: { enabled: true }
 cmReports: { enabled: true }
-egress: { intake: { enabled: true } }
+egress: { intake: { enabled: true }, kinds: { BundleKind: { type: object } } }
 releasability: { enabled: true, keycloak: { enabled: true }, oidc: { enabled: true } }
 exerciseControl:
   enabled: true
