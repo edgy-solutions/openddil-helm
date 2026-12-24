@@ -28,15 +28,25 @@
 #      text, and the folder is still removed: at the top, in a sub-folder, in a form only the YAML
 #      reader sees, with a NUL byte, in a file it cannot read, in a run a signal ends; a run that
 #      already failed keeps its code
-#   M  drop_secrets drops 15 Secret forms (quoted, spaced, tagged, commented, CRLF, flow, JSON, a
-#      SecretList, a List item), each a Secret to this test's own YAML reader, counting one each;
-#      it keeps every other document byte for byte and counts none
+#   M  drop_secrets drops 31 Secret forms (among them quoted, spaced, tagged, commented, CRLF, flow,
+#      JSON, a SecretList, a List item), each a Secret to this test's own YAML reader, counting one
+#      each; it keeps 10 other documents byte for byte and counts none
 #   N  a run whose files went through drop_secrets ends with exit 0 and prints its total
 #   O  a Secret in a folder that a guard removes with `gone` still fails the run, by name
 #   P  with no working YAML reader, a run that wrote a file fails instead of passing
 #   R  every Secret the chart renders, with every Secret template turned on, is dropped and counted,
 #      and every template whose text can emit a Secret kind rendered one
-# After each of A to G the scratch folder the case ran in must hold nothing.
+#   S  input that does not compose as YAML is read as text: an anchored and an escaped kind are
+#      dropped and named by the end check, and one with no kind is kept byte for byte
+#   T  a filter whose chunk decision keeps a Secret refuses before it prints a byte, and the run
+#      fails
+#   W  a hangup removes the folder, and the render that went through drop_secrets with it
+#   X  a subshell that writes a render and exits early does not end the run: the render is still
+#      there after it, the end check runs once, the run keeps the subshell's code, the folder goes
+#   U1 to U8  the end check and the filter fail closed: no Python, no yaml module, a folder that
+#      cannot be listed or removed, an unwritable removal record, a gone run folder, a Secret named
+#      like a bookkeeping file, an unreadable drop count
+# After each of A to G, W and X the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
 # Exit 0 = every check ok. Exit 1 = a check failed, or the marker lines are not in the guard.
@@ -436,7 +446,7 @@ for f in "$WORK/M/keep/"*.in; do
 done
 cmp -s "$WORK/M/seen/mixed" "$WORK/M/seen/want-mixed" || m_bad="$m_bad mixed(changed)"
 if [ "$RC" = 0 ] && [ -z "$m_bad" ]; then
-  ok "M drop_secrets drops $(echo $m_forms | wc -w) Secret forms (count 1 each, the ConfigMap after each kept byte for byte) and keeps $(ls "$WORK/M/keep" | wc -l | tr -d ' ') other documents byte for byte (count 0)"
+  ok "M drop_secrets drops $(echo $m_forms | wc -w) Secret forms (count 1 each, the ConfigMap after each kept byte for byte) and keeps $(ls "$WORK/M/keep/"*.in | wc -l | tr -d ' ') other documents byte for byte (count 0)"
 else bad "M exit $RC;$m_bad"; fi
 rm -rf "$WORK/M/seen/"* "$WORK/M/forms" "$WORK/M/keep"
 
@@ -447,6 +457,38 @@ run_case N
 if [ "$RC" = 0 ] && ! grep -q 'FAIL' "$WORK/N/out" && grep -q -x 'drop_secrets: 3 Secret document(s) dropped from 1 written render(s)' "$WORK/N/out" && [ "$(left N)" = 0 ]; then
   ok "N a run whose renders went through drop_secrets ends with exit 0 and prints its total (3 from 1)"
 else bad "N exit $RC, left behind: $(left N), total line: $(grep '^drop_secrets:' "$WORK/N/out" || echo none)"; fi
+
+# W: a hangup while the body waits, after a render went through drop_secrets. The render is in the
+# run's folder while the body waits; after the hangup the end check has counted it, and the folder
+# and the render in it are gone.
+make_case W "$SAY"
+{ declare -f docs_keep docs_secret; printf '%s\n' "{ docs_keep; docs_secret $SK; } | drop_secrets > \"\$RUN_TMP/render.yaml\"" \
+  'echo "$RUN_TMP/render.yaml" > "$SEEN/render"; echo ready > "$SEEN/ready"' 'sleep 20' 'echo reached > "$SEEN/reached"'; } >> "$WORK/W/run.sh"
+TMPDIR="$WORK/W/scratch" SEEN="$WORK/W/seen" PY="$PY" bash "$WORK/W/run.sh" > "$WORK/W/out" 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do [ -e "$WORK/W/seen/ready" ] && break; sleep 0.1; done
+u_during=none; [ -s "$(cat "$WORK/W/seen/render" 2>/dev/null)" ] && u_during=held
+kill -HUP "$pid" 2>/dev/null
+wait "$pid" 2>/dev/null; RC=$?
+if [ "$u_during" = held ] && [ "$RC" = 129 ] && [ ! -e "$WORK/W/seen/reached" ] && [ "$(left W)" = 0 ] \
+   && grep -q -x 'drop_secrets: 3 Secret document(s) dropped from 1 written render(s)' "$WORK/W/out" && ! grep -q 'FAIL' "$WORK/W/out"; then
+  ok "W a hangup removes the folder and the render in it, after the end check counted it (3 from 1, exit 129)"
+else bad "W exit $RC, the render while it waited: $u_during, left behind: $(left W), total line: $(grep '^drop_secrets:' "$WORK/W/out" || echo none)"; fi
+
+# X: a subshell that writes a render through drop_secrets and then exits early. Its exit is not the
+# run's end: the render is still in the folder after it, the end check runs once, when the run
+# ends, the run keeps the subshell's exit 4, and the folder and the render go.
+make_case X "$SAY"
+{ declare -f docs_keep docs_secret; printf '%s\n' \
+  "( { docs_keep; docs_secret $SK; } | drop_secrets > \"\$RUN_TMP/sub.yaml\"; exit 4; echo reached > \"\$SEEN/reached\" )" \
+  'rc=$?' '[ -s "$RUN_TMP/sub.yaml" ] && echo held > "$SEEN/after"' 'exit "$rc"'; } >> "$WORK/X/run.sh"
+run_case X
+v_ends=$(grep -c '^drop_secrets:' "$WORK/X/out")
+v_after=$(cat "$WORK/X/seen/after" 2>/dev/null || echo none)
+if [ "$RC" = 4 ] && [ "$v_after" = held ] && [ ! -e "$WORK/X/seen/reached" ] && [ "$v_ends" = 1 ] \
+   && grep -q -x 'drop_secrets: 3 Secret document(s) dropped from 1 written render(s)' "$WORK/X/out" && ! grep -q 'FAIL' "$WORK/X/out" && [ "$(left X)" = 0 ]; then
+  ok "X a subshell's early exit is not the run's end: its render is there after it, the end check runs once (3 from 1), the run keeps exit 4, and the folder goes"
+else bad "X exit $RC, the render after the subshell: $v_after, end checks run: $v_ends, left behind: $(left X)"; fi
 
 # O: a Secret in a folder a guard removes with gone still fails the run, by name, when it ends
 make_case O "$SAY"
