@@ -16,9 +16,11 @@
 #
 # What this list does NOT prove: that nothing else writes there. Most
 # containers mount bundle-shared writable. The reason is a statement about
-# what the components do, not something the chart enforces. Tying a name to
-# its templates means a new volume that reuses a listed name in another
-# template fails; one that reuses it inside a listed template still passes.
+# what the components do, not something the chart enforces. Nor does a line
+# tie a name to one workload: a listed name excuses every scratch volume of
+# that name in each of its listed templates, in any workload those templates
+# render. A new volume that reuses a listed name in another template fails;
+# one that reuses it inside a listed template passes, with no limit.
 
 bundle-shared | _helpers.tpl, edge.yaml, exercise-control.yaml, exercise-stub-adapter.yaml, hook-failure-episodes-backfill.yaml, hub.yaml, logistics-sim.yaml, postgres-schema-init.yaml, regional.yaml, tier-node.yaml | Copies from the bundle image, made by init containers before the component starts; the image sets the size, not the component's work.
 egress-trust | egress.yaml | One CA bundle file, written once by an init container from the image's trust store and one ConfigMap.

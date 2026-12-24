@@ -197,18 +197,36 @@ fi
 # volumes LABEL [helm args]: prints "WORKLOADS <n>", one "WL <kind>/<name>"
 # per workload, then per scratch volume "VOL <kind>/<name> <volume name>
 # <limit or -> <template>", <template> being the path under templates/ that
-# the render names as its source.
+# the render names as its source. A document of any other kind that carries
+# containers fails the read, naming its kind: this test would not know where
+# its volumes are, and skipping it would pass whatever volumes it has.
 volumes() {
   local label="$1"; shift
   helm template t "$CHART" "$@" 2>"$TMP/$label.err" | "$PY" -c '
 import re, sys, yaml
 KINDS = ("Deployment", "StatefulSet", "Job", "DaemonSet", "CronJob", "Pod")
+def has_containers(o):
+    if isinstance(o, dict):
+        if any(isinstance(o.get(k), list) for k in ("containers", "initContainers", "ephemeralContainers")):
+            return True
+        return any(has_containers(v) for v in o.values())
+    if isinstance(o, list):
+        return any(has_containers(v) for v in o)
+    return False
 n = 0
+unread = []
 for chunk in re.split(r"(?m)^---\s*$", sys.stdin.read()):
     m = re.search(r"(?m)^# Source: [^/]+/templates/(\S+)", chunk)
     src = m.group(1) if m else "?"
     d = yaml.safe_load(chunk)
-    if not isinstance(d, dict) or d.get("kind") not in KINDS:
+    if not isinstance(d, dict):
+        continue
+    if d.get("kind") not in KINDS:
+        if has_containers(d):
+            k = d.get("kind")
+            unread.append("%s/%s (templates/%s) carries containers, and this test does not read the kind %s: "
+                          "add it to KINDS, with where its pod spec sits"
+                          % (k, (d.get("metadata") or {}).get("name"), src, k))
         continue
     n += 1
     who = "%s/%s" % (d["kind"], d["metadata"]["name"])
@@ -224,7 +242,10 @@ for chunk in re.split(r"(?m)^---\s*$", sys.stdin.read()):
         lim = str(lim).strip() if lim is not None else ""
         print("VOL %s %s %s %s" % (who, v.get("name"), lim if lim else "-", src))
 print("WORKLOADS %d" % n)
-'
+for u in unread:
+    sys.stderr.write(u + "\n")
+sys.exit(3 if unread else 0)
+' 2>>"$TMP/$label.err"
   return $(( PIPESTATUS[0] != 0 || PIPESTATUS[1] != 0 ))
 }
 
@@ -391,6 +412,22 @@ for k in $KINDS6; do
 done
 wl Deployment bundle-shared '{}' > "$TMP/p-listed.yaml"
 wl Deployment scratch-planted '{sizeLimit: ""}' > "$TMP/p-empty.yaml"
+# refused_case LABEL WHAT BODY-FILE WANT-TEXT: the planted copy's read must
+# fail, and its error must carry WANT-TEXT.
+refused_case() {
+  local label="$1" what="$2" body="$3" want="$4"
+  rm -rf "${PLANT:?}"
+  if ! cp -R "$CHART" "$PLANT" || ! cp "$body" "$PLANT/templates/$PLANTED"; then
+    fail "P $label ($what): could not copy the chart"; return
+  fi
+  if CHART="$PLANT" volumes "planted-$label" >/dev/null; then
+    fail "P $label ($what): the render went through"
+  elif grep -qF -- "$want" "$TMP/planted-$label.err"; then
+    pass "P $label ($what): the read fails and names $want"
+  else
+    fail "P $label ($what): the read failed, but not naming $want: $(head -c 300 "$TMP/planted-$label.err" | tr '\n' ' ')"
+  fi
+}
 planted_case control "the clean copy of the chart" ""
 # shellcheck disable=SC2086 # want is a list of words on purpose
 planted_case kinds "one workload of each kind, each with a scratch volume and no limit" "$TMP/p-kinds.yaml" $want
@@ -398,6 +435,14 @@ planted_case listed-name "a listed name in a template it is not listed for" "$TM
   Deployment/t-planted-deployment:bundle-shared
 planted_case empty-limit "a limit that renders empty" "$TMP/p-empty.yaml" \
   Deployment/t-planted-deployment:scratch-planted
+# A kind the reader does not know fails the read, whatever its volumes'
+# limits: the ReplicaSet's volume has one.
+wl ReplicaSet scratch-planted '{sizeLimit: 1Gi}' > "$TMP/p-unknown.yaml"
+printf -- '---\napiVersion: v1\nkind: List\nmetadata: {name: "{{ .Release.Name }}-planted-list"}\nitems: [{apiVersion: v1, kind: Pod, metadata: {name: planted-in-list}, spec: {containers: [{name: c, image: planted}], volumes: [{name: scratch-planted, emptyDir: {}}]}}]\n' > "$TMP/p-list.yaml"
+refused_case unknown-kind "a ReplicaSet, a kind the reader does not know" "$TMP/p-unknown.yaml" \
+  "ReplicaSet/t-planted-replicaset (templates/$PLANTED) carries containers"
+refused_case unknown-in-list "a List holding a Pod" "$TMP/p-list.yaml" \
+  "List/t-planted-list (templates/$PLANTED) carries containers"
 
 # --- L, second half: no stale line -------------------------------------------
 stale=""
