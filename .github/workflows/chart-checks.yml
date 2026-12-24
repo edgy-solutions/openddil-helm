@@ -273,6 +273,9 @@ jobs:
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
 
+      # Each step from here on that writes a scratch file (the red-checks' chart copies, plants and logs, and the
+      # link-control values file) writes it in its own folder under the runner temp folder, removed when the
+      # step exits, so no step reads a file another step or an earlier run left under a fixed name.
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
       # swapped (overlay merged into, realm read as the overlay).
@@ -280,24 +283,26 @@ jobs:
         env:
           REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
         run: |
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
           plant() { # label, expected line, chart copy
-            if CHART="$3" bash scripts/tests/test_deployment_layer_users.sh > /tmp/dlu-red.log 2>&1; then
-              cat /tmp/dlu-red.log; echo "RED CHECK FAILED ($1): the plant passed"; exit 1; fi
-            grep -qF -- "$2" /tmp/dlu-red.log || { cat /tmp/dlu-red.log; echo "RED CHECK FAILED ($1): failed, but without $2"; exit 1; }
+            if CHART="$3" bash scripts/tests/test_deployment_layer_users.sh > "$t/dlu-red.log" 2>&1; then
+              cat "$t/dlu-red.log"; echo "RED CHECK FAILED ($1): the plant passed"; exit 1; fi
+            grep -qF -- "$2" "$t/dlu-red.log" || { cat "$t/dlu-red.log"; echo "RED CHECK FAILED ($1): failed, but without $2"; exit 1; }
             echo "red-check green ($1): $2"
           }
-          cp -r openddil-demo /tmp/dlu-clash
+          cp -r openddil-demo "$t/dlu-clash"
           sed -i 's#raise SystemExit("FATAL: username %r is used by more than one realm user after the merge" % name)#pass#' \
-            /tmp/dlu-clash/files/merge-realm-users.py
-          cmp -s openddil-demo/files/merge-realm-users.py /tmp/dlu-clash/files/merge-realm-users.py \
+            "$t/dlu-clash/files/merge-realm-users.py"
+          cmp -s openddil-demo/files/merge-realm-users.py "$t/dlu-clash/files/merge-realm-users.py" \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
-          plant "clash refusal removed" "FAIL R3 username clash with a bundle user is refused" /tmp/dlu-clash
-          cp -r openddil-demo /tmp/dlu-args
+          plant "clash refusal removed" "FAIL R3 username clash with a bundle user is refused" "$t/dlu-clash"
+          cp -r openddil-demo "$t/dlu-args"
           sed -i 's#"/bundle-realm/realm-openddil.json", "/subst/realm-users-overlay.json"\]#"/subst/realm-users-overlay.json", "/bundle-realm/realm-openddil.json"]#' \
-            /tmp/dlu-args/templates/releasability.yaml
-          cmp -s openddil-demo/templates/releasability.yaml /tmp/dlu-args/templates/releasability.yaml \
+            "$t/dlu-args/templates/releasability.yaml"
+          cmp -s openddil-demo/templates/releasability.yaml "$t/dlu-args/templates/releasability.yaml" \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
-          plant "merge arguments swapped" "FAIL R1 merge container runs the script on the staged realm" /tmp/dlu-args
+          plant "merge arguments swapped" "FAIL R1 merge container runs the script on the staged realm" "$t/dlu-args"
 
       # Link traffic topics, the hub's childLinks, and the hub's whole tier tree (deployment.json `tiers`, which
       # the theater topology draws). Exit 2 (no python with PyYAML) fails the step: a skip would read green.
@@ -313,14 +318,16 @@ jobs:
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.
       - name: Tier tree red-check
         run: |
-          cp -r openddil-demo /tmp/ltr-parent
-          sed -i 's#(ternary "root" ($p.host | toString)#(ternary "root" "root"#' /tmp/ltr-parent/templates/_helpers.tpl
-          cmp -s openddil-demo/templates/_helpers.tpl /tmp/ltr-parent/templates/_helpers.tpl \
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r openddil-demo "$t/ltr-parent"
+          sed -i 's#(ternary "root" ($p.host | toString)#(ternary "root" "root"#' "$t/ltr-parent/templates/_helpers.tpl"
+          cmp -s openddil-demo/templates/_helpers.tpl "$t/ltr-parent/templates/_helpers.tpl" \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
-          if CHART=/tmp/ltr-parent bash scripts/tests/test_link_traffic_render.sh > /tmp/ltr-red.log 2>&1; then
-            cat /tmp/ltr-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL H tiers rendered with parents" /tmp/ltr-red.log \
-            || { cat /tmp/ltr-red.log; echo "RED CHECK FAILED: failed, but without the tiers line"; exit 1; }
+          if CHART="$t/ltr-parent" bash scripts/tests/test_link_traffic_render.sh > "$t/ltr-red.log" 2>&1; then
+            cat "$t/ltr-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL H tiers rendered with parents" "$t/ltr-red.log" \
+            || { cat "$t/ltr-red.log"; echo "RED CHECK FAILED: failed, but without the tiers line"; exit 1; }
           echo "red-check green: FAIL H tiers rendered with parents"
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
@@ -332,11 +339,13 @@ jobs:
       # exit non-zero AND print the C1 line it breaks.
       - name: Algorithms guard red-check
         run: |
-          cp -r openddil-demo /tmp/alg-noguard
-          : > /tmp/alg-noguard/templates/algorithms-guard.yaml
-          if CHART=/tmp/alg-noguard bash scripts/tests/test_algorithms_render.sh > /tmp/alg-red.log 2>&1; then
-            cat /tmp/alg-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL C1 " /tmp/alg-red.log             || { cat /tmp/alg-red.log; echo "RED CHECK FAILED: failed, but without the C1 line"; exit 1; }
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r openddil-demo "$t/alg-noguard"
+          : > "$t/alg-noguard/templates/algorithms-guard.yaml"
+          if CHART="$t/alg-noguard" bash scripts/tests/test_algorithms_render.sh > "$t/alg-red.log" 2>&1; then
+            cat "$t/alg-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL C1 " "$t/alg-red.log"             || { cat "$t/alg-red.log"; echo "RED CHECK FAILED: failed, but without the C1 line"; exit 1; }
           echo "red-check green: FAIL C1 prognosticsEnv present"
 
       # Does the render actually carry the DIS entity allow-list that
@@ -360,13 +369,15 @@ jobs:
       # exit non-zero AND print the rules-env line it breaks.
       - name: Entity assignment red-check
         run: |
-          rm -rf /tmp/ea-red && mkdir /tmp/ea-red && cp -r openddil-demo /tmp/ea-red/openddil-demo
-          sed -i 's|^\( *\)- name: DIS_FALLBACK_EDGE$|\1- name: DIS_ADMITTED_ENTITY_IDS\n\1  value: "dis:1:1:1"\n&|' /tmp/ea-red/openddil-demo/templates/edge.yaml
-          cmp -s openddil-demo/templates/edge.yaml /tmp/ea-red/openddil-demo/templates/edge.yaml && { echo "plant target not found: the red-check would test nothing"; exit 1; }
-          cp -r scripts /tmp/ea-red/scripts
-          if bash /tmp/ea-red/scripts/tests/test_entity_assignment.sh > /tmp/ea-red.log 2>&1; then
-            cat /tmp/ea-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
-          grep -qF -- "FAIL: 9a: rules env wrong" /tmp/ea-red.log || { cat /tmp/ea-red.log; echo "RED CHECK FAILED: failed, but without the rules-env line"; exit 1; }
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          mkdir "$t/ea-red" && cp -r openddil-demo "$t/ea-red/openddil-demo"
+          sed -i 's|^\( *\)- name: DIS_FALLBACK_EDGE$|\1- name: DIS_ADMITTED_ENTITY_IDS\n\1  value: "dis:1:1:1"\n&|' "$t/ea-red/openddil-demo/templates/edge.yaml"
+          cmp -s openddil-demo/templates/edge.yaml "$t/ea-red/openddil-demo/templates/edge.yaml" && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          cp -r scripts "$t/ea-red/scripts"
+          if bash "$t/ea-red/scripts/tests/test_entity_assignment.sh" > "$t/ea-red.log" 2>&1; then
+            cat "$t/ea-red.log"; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: 9a: rules env wrong" "$t/ea-red.log" || { cat "$t/ea-red.log"; echo "RED CHECK FAILED: failed, but without the rules-env line"; exit 1; }
           echo "red-check green: FAIL: 9a: rules env wrong"
 
       # Does the chart emit a tier config the FRONTEND will accept?
@@ -391,8 +402,10 @@ jobs:
       # Red-check: drop one COPY the templates need and require a non-zero exit.
       - name: Bundle sources red-check
         run: |
-          grep -v 'declaration-intake.yaml' bundle/Dockerfile > /tmp/Dockerfile.planted
-          if python scripts/check_bundle_sources.py --dockerfile /tmp/Dockerfile.planted; then
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          grep -v 'declaration-intake.yaml' bundle/Dockerfile > "$t/Dockerfile.planted"
+          if python scripts/check_bundle_sources.py --dockerfile "$t/Dockerfile.planted"; then
             echo "RED CHECK FAILED: a Dockerfile missing a loaded path passed"
             exit 1
           fi
@@ -417,8 +430,10 @@ jobs:
         env:
           OPENDDIL_BUNDLE_EXAMPLE: ${{ github.workspace }}/openddil-customer-bundle-example
         run: |
-          printf 'linkControl:\n  enabled: true\n' > /tmp/link-control-on.yaml
-          ./scripts/check-mirror-coverage.sh --extra-values /tmp/link-control-on.yaml
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/values.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          printf 'linkControl:\n  enabled: true\n' > "$t/link-control-on.yaml"
+          ./scripts/check-mirror-coverage.sh --extra-values "$t/link-control-on.yaml"
 
       # A check nobody has watched fail is a check nobody has tested. Plant an
       # image no mirror has ever heard of and require a non-zero exit. The
@@ -426,7 +441,9 @@ jobs:
       # and the planted image could never fail anything.
       - name: Mirror coverage red-check
         run: |
-          cat > /tmp/planted.yaml <<'YAML'
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cat > "$t/planted.yaml" <<'YAML'
           linkControl:
             enabled: true
           toxiproxy:
@@ -435,7 +452,7 @@ jobs:
               tag: "1.27"
               digest: ""
           YAML
-          if ./scripts/check-mirror-coverage.sh --extra-values /tmp/planted.yaml; then
+          if ./scripts/check-mirror-coverage.sh --extra-values "$t/planted.yaml"; then
             echo "RED CHECK FAILED: an unmirrored image passed the coverage check"
             exit 1
           fi
@@ -446,14 +463,16 @@ jobs:
       # so the real manifest is not touched.
       - name: Mirror coverage red-check, pass 4
         run: |
-          mkdir -p /tmp/fake-bundle-example/tools/planted/k8s
-          cat > /tmp/fake-bundle-example/tools/planted/k8s/planted.yaml <<'YAML'
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          mkdir -p "$t/fake-bundle-example/tools/planted/k8s"
+          cat > "$t/fake-bundle-example/tools/planted/k8s/planted.yaml" <<'YAML'
           spec:
             containers:
               - name: planted
                 image: ghcr.io/edgy-solutions/openddil/no-such-image:1.0
           YAML
-          if OPENDDIL_BUNDLE_EXAMPLE=/tmp/fake-bundle-example ./scripts/check-mirror-coverage.sh; then
+          if OPENDDIL_BUNDLE_EXAMPLE="$t/fake-bundle-example" ./scripts/check-mirror-coverage.sh; then
             echo "RED CHECK FAILED: an unmirrored out-of-chart image passed pass 4"
             exit 1
           fi
@@ -464,10 +483,12 @@ jobs:
       # template. The failure must come from pass 5, not from anything else.
       - name: Mirror coverage red-check, pass 5
         run: |
-          cp -r ./openddil-demo /tmp/planted-chart
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path("/tmp/planted-chart/templates/releasability.yaml")
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r ./openddil-demo "$t/planted-chart"
+          P="$t/planted-chart/templates/releasability.yaml" python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path(os.environ["P"])
           block = ("      {{- with $root.Values.global.imagePullSecrets }}\n"
                    "      imagePullSecrets:\n"
                    "        {{- toYaml . | nindent 8 }}\n"
@@ -476,13 +497,13 @@ jobs:
           assert block in text, "plant target not found: the red-check would test nothing"
           p.write_text(text.replace(block, "", 1), encoding="utf-8")
           PY
-          if OPENDDIL_CHART=/tmp/planted-chart ./scripts/check-mirror-coverage.sh > /tmp/pass5-red.log 2>&1; then
-            cat /tmp/pass5-red.log
+          if OPENDDIL_CHART="$t/planted-chart" ./scripts/check-mirror-coverage.sh > "$t/pass5-red.log" 2>&1; then
+            cat "$t/pass5-red.log"
             echo "RED CHECK FAILED: a pod spec without its pull secret passed"
             exit 1
           fi
-          cat /tmp/pass5-red.log
-          grep -q "FAIL \[pass 5 pullable\]" /tmp/pass5-red.log \
+          cat "$t/pass5-red.log"
+          grep -q "FAIL \[pass 5 pullable\]" "$t/pass5-red.log" \
             || { echo "RED CHECK FAILED: the check failed, but not in pass 5"; exit 1; }
           echo "red-check green: pass 5 rejected the pod spec with its pull secret removed"
 
