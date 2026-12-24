@@ -1816,8 +1816,11 @@ spec:
             {{- with (include "openddil.baselinesLayerMount" $root) }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- with (include "openddil.cmUsageMetersMount" $root) }}
-            {{- . | nindent 12 }}
+            {{- if (($root.Values.cmService.usageMeters | default dict).enabled) }}
+            - name: bundle-shared
+              mountPath: /usage-meters
+              subPath: usage-meters
+              readOnly: true
             {{- end }}
       volumes:
         - name: bundle-shared

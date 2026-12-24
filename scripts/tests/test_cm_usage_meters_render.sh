@@ -7,7 +7,9 @@
 #      an init step that copies to usage-meters.
 #   2. cmService.usageMeters.enabled=false renders byte for byte the default
 #      (digests computed in the pipe).
-#   3. enabled: as many cm-service containers as the default render, at least 2.
+#   3. enabled: the same cm-service containers as the default render, in the
+#      same order, at least 2. Every document is read: with these tier
+#      arguments the chart renders one tier Deployment twice.
 #   4. enabled: every cm-service container has the env once, value
 #      /usage-meters, and one /usage-meters mount (bundle-shared, subPath
 #      usage-meters, readOnly true).
@@ -87,11 +89,13 @@ def has_env(c):
 def has_mount(c):
     return [m for m in c.get("volumeMounts", []) if m["mountPath"] == MP]
 def cm_ctrs(docs):
-    out = {}
+    # A list, not a mapping by name: with these tier arguments the chart
+    # renders one tier Deployment twice, and every document is read.
+    out = []
     for k, p in pods(docs):
         for c in ctrs(p):
             if c["name"] == "cm-service":
-                out[k] = (p, c)
+                out.append((k, p, c))
     return out
 def cp_count(p, src, dst):
     needle = "cp -r " + chr(34) + "/bundle/" + src + chr(34) + " " + chr(34) + "/shared/" + dst + chr(34)
@@ -118,10 +122,11 @@ check(dig["default"] == dig["false"], "2: enabled=false render digest equals def
 # 3
 cd, ce = cm_ctrs(default), cm_ctrs(enabled)
 print("cm-service containers: default " + str(len(cd)) + ", enabled " + str(len(ce)))
-check(len(ce) == len(cd) and len(ce) >= 2, "3: cm-service containers enabled " + str(len(ce)) + " equals default " + str(len(cd)) + " and >= 2")
+same = [k for k, _, _ in ce] == [k for k, _, _ in cd]
+check(same and len(ce) >= 2, "3: cm-service containers enabled " + str(len(ce)) + " are those of the default render (" + str(len(cd)) + "), in the same order, and >= 2")
 
 # 4
-for k, (p, c) in sorted(ce.items()):
+for k, p, c in ce:
     e, m = has_env(c), has_mount(c)
     ok = (len(e) == 1 and e[0].get("value") == MP and len(m) == 1
           and m[0].get("name") == "bundle-shared" and m[0].get("subPath") == "usage-meters"
@@ -129,7 +134,7 @@ for k, (p, c) in sorted(ce.items()):
     check(ok, "4: " + k[1] + ": env once with /usage-meters, one read-only bundle-shared mount, subPath usage-meters")
 
 # 5
-for k, (p, c) in sorted(ce.items()):
+for k, p, c in ce:
     ok = (loader_count(p) == 1 and cp_count(p, "contracts/ontology", "usage-meters") == 1
           and copied_to(p, "usage-meters") == ["contracts/ontology"]
           and cp_count(p, "contracts/gen/python", "proto") == 1
@@ -148,10 +153,14 @@ bf = [d["metadata"]["name"] for d in backfill if "failure-episodes-backfill" in 
 check(len(bf) > 0, "6: backfill Jobs rendered in the third render: " + str(len(bf)))
 
 # 7
-dm = {key(d): d for d in default}
-em = {key(d): d for d in enabled}
+def by_key(docs):
+    out = {}
+    for d in docs:
+        out.setdefault(key(d), []).append(d)
+    return out
+dm, em = by_key(default), by_key(enabled)
 diff = sorted(k for k in set(dm) | set(em) if dm.get(k) != em.get(k))
-want = sorted(ce)
+want = sorted(set(k for k, _, _ in ce))
 print("differing objects: " + str(len(diff)) + ": " + str([k[0] + "/" + k[1] for k in diff]))
 check(diff == want and all(k[0] == "Deployment" for k in diff), "7: only the " + str(len(want)) + " Deployments holding a cm-service container differ")
 
@@ -160,8 +169,8 @@ def sel(x):
     ms = sorted((m["name"], m["mountPath"], m.get("subPath"), m.get("readOnly")) for m in x.get("volumeMounts", []) if m["mountPath"] in ("/proto", "/baselines"))
     ev = [e for e in x.get("env", []) if e["name"] == "CM_BASELINES_DIR"]
     return ms, ev
-for k, (p, c) in sorted(ce.items()):
-    cdv = cd[k][1] if k in cd else {}
+for i, (k, p, c) in enumerate(ce):
+    cdv = cd[i][2] if same else {}
     check(sel(c) == sel(cdv) and len(sel(c)[0]) == 2 and len(sel(c)[1]) == 1, "8: " + k[1] + ": /proto, /baselines mounts and CM_BASELINES_DIR equal the default")
 sys.exit(1 if fail else 0)
 '
@@ -226,19 +235,19 @@ def load(p):
 now, then = sys.argv[4], sys.argv[5]
 fail = 0
 def loaders(docs):
-    out = {}
+    out = []
     for d in docs:
         t = ((d.get("spec") or {}).get("template") or {}).get("spec")
         if not isinstance(t, dict) or not any(c["name"] == "cm-service" for c in t.get("containers", [])):
             continue
-        out[d["metadata"]["name"]] = [c["image"] for c in t.get("initContainers", []) if c["name"] == "bundle-loader"]
+        out.append((d["metadata"]["name"], [c["image"] for c in t.get("initContainers", []) if c["name"] == "bundle-loader"]))
     return out
 for label, path, want, other in (
         ("ontology changed, value off: loader at the earlier bundle", sys.argv[1], then, now),
         ("ontology changed, value on: loader at the current bundle", sys.argv[2], now, then),
         ("ontology unchanged, value on: loader at the earlier bundle", sys.argv[3], then, now)):
     got = loaders(load(path))
-    bad = sorted(n for n, imgs in got.items() if len(imgs) != 1 or want not in imgs[0] or other in imgs[0])
+    bad = sorted(n for n, imgs in got if len(imgs) != 1 or want not in imgs[0] or other in imgs[0])
     ok = len(got) >= 2 and not bad
     print(("PASS " if ok else "FAIL ") + "9: " + label + ": " + str(len(got)) + " cm-service pods, " + str(len(bad)) + " elsewhere " + str(bad))
     fail += not ok

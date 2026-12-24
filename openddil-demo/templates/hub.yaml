@@ -486,8 +486,11 @@ spec:
             {{- with (include "openddil.baselinesLayerMount" .) }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- with (include "openddil.cmUsageMetersMount" .) }}
-            {{- . | nindent 12 }}
+            {{- if ((.Values.cmService.usageMeters | default dict).enabled) }}
+            - name: bundle-shared
+              mountPath: /usage-meters
+              subPath: usage-meters
+              readOnly: true
             {{- end }}
           resources:
             {{- toYaml .Values.cmService.resources | nindent 12 }}

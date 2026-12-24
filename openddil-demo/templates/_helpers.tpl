@@ -2994,20 +2994,12 @@ adds the same names merges onto these.
 {{- end }}
 
 {{/*
-openddil.cmUsageMetersMount / ...Env -- the read-only mount and the cm-service
-env for the usage-meter declarations (cmService.usageMeters.enabled). Each is
-empty when the value is off. Both take the root context. The folder is the
-bundle's contracts/ontology, copied to /shared/usage-meters by bundleInit.
+openddil.cmUsageMetersEnv -- the cm-service env for the usage-meter
+declarations (cmService.usageMeters.enabled). Empty when the value is off.
+Takes the root context. The folder is the bundle's contracts/ontology, copied
+to /shared/usage-meters by bundleInit. Its read-only mount is written in each
+cm-service container, where the read-only mounts test can name the container.
 */}}
-{{- define "openddil.cmUsageMetersMount" -}}
-{{- if ((.Values.cmService.usageMeters | default dict).enabled) -}}
-- name: bundle-shared
-  mountPath: /usage-meters
-  subPath: usage-meters
-  readOnly: true
-{{- end -}}
-{{- end }}
-
 {{- define "openddil.cmUsageMetersEnv" -}}
 {{- if ((.Values.cmService.usageMeters | default dict).enabled) -}}
 - name: CM_USAGE_METERS_DIR
