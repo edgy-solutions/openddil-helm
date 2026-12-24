@@ -413,8 +413,11 @@ spec:
      declaration is its schema's x-openddil block: kinds.py skips a schema
      with none (so the intake holds no declaration for that kind), and
      refuses a block that is not an object or whose key or label is missing
-     or not a string. The two kinds each entry names are checked here; a
-     kind no entry names is left to the program. */}}
+     or not a string. The two kinds each entry names are checked first, so
+     their refusals name the entry. The loader reads every kind in the
+     folder at start, so after the entries every kind's block, where it has
+     one, is checked the same way, named or not; a kind with no block is
+     passed over, as the loader passes it over. */}}
 {{- $intakeKinds := .Values.egress.kinds | default dict }}
 {{- if not $intakeKinds }}
 {{- fail "egress.intake.enabled is true but egress.kinds is empty: the intake reads its kinds from the folder OPENDDIL_EGRESS_KINDS_DIR names, which holds only egress.kinds and is mounted only when it is set" }}
@@ -456,6 +459,19 @@ spec:
 {{- range $pointer := list "key" "label" }}
 {{- if not (and (hasKey $block $pointer) (kindIs "string" (get $block $pointer))) }}
 {{- fail (printf "%s: %s %s has no x-openddil.%s (a JSON pointer string), which the intake requires" $label $field (toJson $name) $pointer) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $name, $schema := $intakeKinds }}
+{{- if and (kindIs "map" $schema) (hasKey $schema "x-openddil") }}
+{{- $block := get $schema "x-openddil" }}
+{{- if not (kindIs "map" $block) }}
+{{- fail (printf "egress.kinds %s has an x-openddil block that is not an object: the intake loads every kind in its folder and refuses this one at start" (toJson $name)) }}
+{{- end }}
+{{- range $pointer := list "key" "label" }}
+{{- if not (and (hasKey $block $pointer) (kindIs "string" (get $block $pointer))) }}
+{{- fail (printf "egress.kinds %s has an x-openddil block with no %s (a JSON pointer string): the intake loads every kind in its folder and refuses this one at start" (toJson $name) $pointer) }}
 {{- end }}
 {{- end }}
 {{- end }}

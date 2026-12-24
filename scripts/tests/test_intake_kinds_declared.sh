@@ -3,7 +3,8 @@
 # test_intake_kinds_declared.sh -- offline render proof that the chart
 # refuses the egress intake on with egress.kinds empty, and an intake entry
 # whose kind or answers.kind is not a key of egress.kinds or has no
-# x-openddil block with key and label.
+# x-openddil block with key and label, and any declared kind whose
+# x-openddil block, where it has one, is not an object or lacks either.
 #
 # The intake reads both declarations from the kinds folder at
 # OPENDDIL_EGRESS_KINDS_DIR. That folder holds only egress.kinds and is
@@ -14,6 +15,9 @@
 # A kind's declaration is its schema's x-openddil block, with key and label
 # JSON pointer strings: kinds.py skips a schema with no block and refuses a
 # block missing either, so the render refuses both for an entry's kinds.
+# The loader reads every kind in the folder, so with the intake on a bad
+# block is refused on any kind, named or not; a kind with no block is
+# passed over, as the loader passes it over.
 #
 # Cases (each a values file; a refused render's stdout goes to /dev/null and
 # only its stderr is read; an accepted render is piped to a count of the
@@ -40,8 +44,19 @@
 #      x-openddil.label.
 #   P. answers.kind has no x-openddil block: refused, naming answers.kind.
 #   Q. the block's key is not a string: refused, naming x-openddil.key.
-#   R. a kind with no block that no entry names: renders (the render checks
-#      only the kinds an entry names).
+#   R. a kind with no block that no entry names: renders (the loader passes
+#      it over).
+#   S. a kind no entry names, its block with no key: refused, naming it.
+#   T. a kind no entry names, its block with no label: refused, naming it.
+#   U. a kind no entry names, its key a number: refused, naming it.
+#   V. a kind no entry names, its block not an object: refused, naming it.
+#   W. the intake on with no entries, a kind's block with no label:
+#      refused, naming it.
+#   X. the intake off, a kind's block with no key: renders (the switch
+#      reads nothing).
+#   Y. the entry's kind's block not an object: refused, naming the entry.
+#   Z. the entry's kind's label a number: refused, naming the entry and
+#      x-openddil.label.
 # Exit 2 = SKIP (no helm).
 # ===========================================================================
 set -u
@@ -149,5 +164,40 @@ refuses "Q key not a string" "$TMP/q.yaml" 'egress.intake.config[0] (in-a): kind
 values r "$KINDS
     Spare: {type: object}" true "$GOOD"
 accepts "R unnamed kind with no block" "$TMP/r.yaml"
+
+values s "$KINDS
+    Spare: {type: object, x-openddil: {label: /label}}" true "$GOOD"
+refuses "S unnamed kind, no key" "$TMP/s.yaml" 'egress.kinds "Spare" has an x-openddil block with no key'
+
+values t "$KINDS
+    Spare: {type: object, x-openddil: {key: /id}}" true "$GOOD"
+refuses "T unnamed kind, no label" "$TMP/t.yaml" 'egress.kinds "Spare" has an x-openddil block with no label'
+
+values u "$KINDS
+    Spare: {type: object, x-openddil: {key: 5, label: /label}}" true "$GOOD"
+refuses "U unnamed kind, key a number" "$TMP/u.yaml" 'egress.kinds "Spare" has an x-openddil block with no key'
+
+values v "$KINDS
+    Spare: {type: object, x-openddil: 5}" true "$GOOD"
+refuses "V unnamed kind, block not an object" "$TMP/v.yaml" 'egress.kinds "Spare" has an x-openddil block that is not an object'
+
+values w "$KINDS
+    Spare: {type: object, x-openddil: {key: /id}}" true '      []'
+refuses "W no entries, a block with no label" "$TMP/w.yaml" 'egress.kinds "Spare" has an x-openddil block with no label'
+
+values x "    Spare: {type: object, x-openddil: {label: /label}}" false "$GOOD"
+if helm template t "$CHART" -f "$TMP/x.yaml" >/dev/null 2>"$TMP/err" </dev/null; then
+  echo "PASS X intake off, a block with no key: renders"
+else
+  echo "FAIL X intake off, a block with no key: refused ($(grep -m1 . "$TMP/err"))"; fail=1
+fi
+
+values y "    Finding: {type: object, x-openddil: 5}
+    Report: {type: object, $BLOCK}" true "$GOOD"
+refuses "Y block not an object" "$TMP/y.yaml" 'egress.intake.config[0] (in-a): kind "Finding" has an x-openddil block that is not an object'
+
+values z "    Finding: {type: object, x-openddil: {key: /id, label: 5}}
+    Report: {type: object, $BLOCK}" true "$GOOD"
+refuses "Z label not a string" "$TMP/z.yaml" 'egress.intake.config[0] (in-a): kind "Finding" has no x-openddil.label'
 
 exit $fail
