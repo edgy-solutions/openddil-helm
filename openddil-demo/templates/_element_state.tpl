@@ -5,7 +5,7 @@ Element state declarations (values: elementState).
 Three helpers, all reading .Values.elementState:
   openddil.elementState.validate   fails the render on a bad declaration
   openddil.elementState.stateJson  ELEMENT_STATE_JSON for the tier projectors
-  openddil.elementState.bandsJson  ELEMENT_BANDS_JSON for faust-edge
+  openddil.elementState.bandsJson  element_bands.bands in faust-edge's ALGORITHM_PARAMS_JSON
 
 Validate is called from templates/element-state-guard.yaml, which always
 renders, so a bad declaration is refused whether or not a consumer is on.

@@ -1269,7 +1269,8 @@ logisticsSim:
 # Element state (change-only per-element rows). Declares, per element layer,
 # how each field is treated when the owning tier decides whether a new
 # element row is worth writing. Rendered into two consumers: the tier
-# projectors (ELEMENT_STATE_JSON) and the faust-edge apps (ELEMENT_BANDS_JSON).
+# projectors (ELEMENT_STATE_JSON) and the faust-edge apps (element_bands.bands
+# in ALGORITHM_PARAMS_JSON).
 # A bad declaration fails the render (openddil.elementState.validate), so no
 # pod ever starts on one.
 #
