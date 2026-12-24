@@ -43,10 +43,15 @@
 #   W  a hangup removes the folder, and the render that went through drop_secrets with it
 #   X  a subshell that writes a render and exits early does not end the run: the render is still
 #      there after it, the end check runs once, the run keeps the subshell's code, the folder goes
+#   Y1 a `set -e` failure inside a function ends the run with its code; the end check runs once
+#   Y2 an `exit` inside a command substitution does not end the run: as in X, the render is still
+#      there after it, the end check runs once, the run keeps the substitution's code
+#   Y3 a quit signal does not end the run: bash ignores it, so the body goes on to its end and the
+#      end check runs once there
 #   U1 to U8  the end check and the filter fail closed: no Python, no yaml module, a folder that
 #      cannot be listed or removed, an unwritable removal record, a gone run folder, a Secret named
 #      like a bookkeeping file, an unreadable drop count
-# After each of A to G, W and X the scratch folder the case ran in must hold nothing.
+# After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
 # Exit 0 = every check ok. Exit 1 = a check failed, or the marker lines are not in the guard.
@@ -489,6 +494,66 @@ if [ "$RC" = 4 ] && [ "$v_after" = held ] && [ ! -e "$WORK/X/seen/reached" ] && 
    && grep -q -x 'drop_secrets: 3 Secret document(s) dropped from 1 written render(s)' "$WORK/X/out" && ! grep -q 'FAIL' "$WORK/X/out" && [ "$(left X)" = 0 ]; then
   ok "X a subshell's early exit is not the run's end: its render is there after it, the end check runs once (3 from 1), the run keeps exit 4, and the folder goes"
 else bad "X exit $RC, the render after the subshell: $v_after, end checks run: $v_ends, left behind: $(left X)"; fi
+
+# Y: three more ways a run can end, or seem to. Each writes a render through drop_secrets first, so
+# the end check has one file to count. y_ended <case> <want exit> <what>: the run ended with that
+# code, nothing past the end was reached, the end check ran once and counted the render, and the
+# folder is gone.
+y_ended() {
+  local n e
+  n=$(grep -c '^drop_secrets:' "$WORK/$1/out")
+  if [ "$RC" = "$2" ] && [ ! -e "$WORK/$1/seen/reached" ] && [ "$n" = 1 ] \
+     && grep -q -x 'drop_secrets: 3 Secret document(s) dropped from 1 written render(s)' "$WORK/$1/out" \
+     && ! grep -q 'FAIL' "$WORK/$1/out" && [ "$(left "$1")" = 0 ]; then
+    ok "$1 $3"
+  else
+    e=$(cat "$WORK/$1/seen/after" 2>/dev/null || echo none)
+    bad "$1 exit $RC (want $2), after: $e, end checks run: $n, left behind: $(left "$1")"
+  fi
+}
+y_render="{ docs_keep; docs_secret $SK; } | drop_secrets > \"\$RUN_TMP/y.yaml\""
+
+# Y1: set -e, and a command inside a function fails. The run ends there with that command's code.
+make_case Y1 "$SAY"
+{ declare -f docs_keep docs_secret; printf '%s\n' 'set -e' "$y_render" \
+  'step() { false; echo reached > "$SEEN/reached"; }' 'step' 'echo reached > "$SEEN/reached"'; } >> "$WORK/Y1/run.sh"
+run_case Y1
+y_ended Y1 1 "a set -e failure inside a function ends the run with exit 1, after one end check (3 from 1), and the folder goes"
+
+# Y2: exit inside a command substitution. Like X, the substitution's exit is not the run's.
+make_case Y2 "$SAY"
+{ declare -f docs_keep docs_secret; printf '%s\n' "$y_render" \
+  'v=$(echo inner; exit 5; echo reached > "$SEEN/reached")' 'rc=$?' \
+  '[ "$v" = inner ] && [ -s "$RUN_TMP/y.yaml" ] && echo held > "$SEEN/after"' \
+  '[ "$(cat "$SEEN/after" 2>/dev/null)" = held ] || exit 9' 'exit "$rc"'; } >> "$WORK/Y2/run.sh"
+run_case Y2
+y_ended Y2 5 "an exit inside a command substitution is not the run's end: the render is there after it, one end check (3 from 1), exit 5, and the folder goes"
+
+# Y3: a quit signal while the body waits. bash ignores it in every case (its manual says so), so it
+# ends nothing: the body goes on and exits 6 at its own end, where the end check runs once. A job
+# started with & ignores the signal before bash sees it, which would pass the case whatever bash
+# did, so the run is started through a launcher that puts the signal back to its default, and the
+# body records what a child of it inherits (bash hands its children the disposition it started
+# with). Signal 3's bit in SigIgn set means the launcher did not work, and the case is not run.
+make_case Y3 "$SAY"
+{ declare -f docs_keep docs_secret; printf '%s\n' "$y_render" \
+  'grep "^SigIgn:" /proc/self/status > "$SEEN/ign" 2>/dev/null || true' \
+  'echo ready > "$SEEN/ready"' 'sleep 2' 'echo held > "$SEEN/after"' 'exit 6'; } >> "$WORK/Y3/run.sh"
+TMPDIR="$WORK/Y3/scratch" SEEN="$WORK/Y3/seen" PY="$PY" "$PY" -c \
+  'import os, signal, sys; signal.signal(signal.SIGQUIT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+  bash "$WORK/Y3/run.sh" > "$WORK/Y3/out" 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do [ -e "$WORK/Y3/seen/ready" ] && break; sleep 0.1; done
+y_ign=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$WORK/Y3/seen/ign" 2>/dev/null)
+kill -QUIT "$pid" 2>/dev/null
+wait "$pid" 2>/dev/null; RC=$?
+if [ -z "$y_ign" ]; then
+  bad "Y3 not run: the body could not read its child's signal mask (no /proc?), so the quit signal's start state is unknown (exit $RC)"
+elif [ $(( 0x$y_ign & 4 )) != 0 ]; then
+  bad "Y3 not run: the quit signal was still ignored when the run started (SigIgn $y_ign), so the case would pass whatever bash did (exit $RC)"
+elif [ "$(cat "$WORK/Y3/seen/after" 2>/dev/null)" = held ]; then
+  y_ended Y3 6 "a quit signal does not end the run: the body reaches its end, exits 6, the end check runs once there (3 from 1), and the folder goes"
+else bad "Y3 the body did not reach its end after a quit signal (exit $RC, left behind: $(left Y3))"; fi
 
 # O: a Secret in a folder a guard removes with gone still fails the run, by name, when it ends
 make_case O "$SAY"

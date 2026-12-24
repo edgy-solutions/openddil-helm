@@ -200,11 +200,13 @@ jobs:
             if GUARD="$t/guard-$p.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$p.log" 2>&1; then
               cat "$t/guard-$p.log"; echo "RED CHECK FAILED: the plant passed ($p)"; exit 1; fi
           done
-          grep -qF -- "FAIL A " "$t/guard-no-trap.log" && grep -qF -- "FAIL H the guard holds 0 trap line(s)" "$t/guard-no-trap.log" \
-            || { cat "$t/guard-no-trap.log"; echo "RED CHECK FAILED: failed, but without the A and H lines"; exit 1; }
+          for c in "FAIL A " "FAIL H the guard holds 0 trap line(s)" "FAIL W " "FAIL X " "FAIL Y1 " "FAIL Y2 " "FAIL Y3 "; do
+            grep -qF -- "$c" "$t/guard-no-trap.log" \
+              || { cat "$t/guard-no-trap.log"; echo "RED CHECK FAILED: failed, but without the line: $c"; exit 1; }
+          done
           grep -qF -- "FAIL H the guard holds 2 trap line(s)" "$t/guard-two-traps.log" \
             || { cat "$t/guard-two-traps.log"; echo "RED CHECK FAILED: failed, but without the H line"; exit 1; }
-          echo "red-check green: FAIL A and FAIL H (no trap); FAIL H (two traps)"
+          echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 (no trap); FAIL H (two traps)"
 
       # Nine plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
