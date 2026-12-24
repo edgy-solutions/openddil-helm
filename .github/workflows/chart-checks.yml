@@ -422,52 +422,58 @@ jobs:
       # A check nobody has watched fail is a check nobody has tested. Three plants, each of which must exit
       # non-zero AND print the name it should: (1) the chart before 0.1.135 (the aggregator's changelog and
       # sweep-tick topics undeclared), (2) a stray topic in an annotation, (3) a workload key missing from a
-      # manifest.
+      # manifest. The step keeps its log, the old chart, the renders and the scratch manifests in the render
+      # guard's run folder (scripts/lib/render-secrets.sh): made from a template and removed on exit, so a
+      # second run does not trip on the first's files. Each render it writes goes through the guard's filter,
+      # and the folder's end check fails the step if a file in it still holds a credential-kind document.
       - name: Produces declarations red-check
         env:
           PRODUCES_REPOS_ROOT: ${{ github.workspace }}/produces-repos
         run: |
+          . scripts/lib/render-secrets.sh || exit 1
+          t="$RUN_TMP"
           red() { # label, expected-name..., then "--" and the command
             local label=$1; shift; local want=(); while [ "$1" != "--" ]; do want+=("$1"); shift; done; shift
-            if "$@" > /tmp/red.log 2>&1; then cat /tmp/red.log; echo "RED CHECK FAILED ($label): the plant passed"; exit 1; fi
+            if "$@" > $t/red.log 2>&1; then cat $t/red.log; echo "RED CHECK FAILED ($label): the plant passed"; exit 1; fi
             for w in "${want[@]}"; do
-              grep -qF -- "$w" /tmp/red.log || { cat /tmp/red.log; echo "RED CHECK FAILED ($label): failed, but without naming $w"; exit 1; }
+              grep -qF -- "$w" $t/red.log || { cat $t/red.log; echo "RED CHECK FAILED ($label): failed, but without naming $w"; exit 1; }
             done
             echo "red-check green ($label): failed naming ${want[*]}"
           }
           # 1. under-declared: the chart one commit before 0.1.135
           rev=$(git log --format=%H -n1 --grep='^chart 0.1.135: faust-regional declares')
           [ -n "$rev" ] || { echo "RED CHECK FAILED: the 0.1.135 commit is not in this checkout's history"; exit 1; }
-          mkdir /tmp/old-chart && git archive "${rev}^" openddil-demo | tar -x -C /tmp/old-chart
+          declare_tree "${rev}^"
+          git archive --format=tar.gz "${rev}^" openddil-demo > $t/old-chart.tgz
           red "under-declared" \
             "region_region_east_emitted_partials-changelog" "region-region-east-aggregator-sweep-tick" \
             "region_region_west_emitted_partials-changelog" "region-region-west-aggregator-sweep-tick" \
-            -- python scripts/check-produces-declarations.py --chart /tmp/old-chart/openddil-demo
+            -- python scripts/check-produces-declarations.py --chart $t/old-chart.tgz
           # 2. over-declared: a stray topic added to one annotation of the fixture render
-          helm template t ./openddil-demo -f scripts/produces-fixture-values.yaml > /tmp/fixture.yaml
-          sed 's#openddil.io/produces-topics: "edge-01/link-heartbeat"#openddil.io/produces-topics: "edge-01/link-heartbeat edge-01/stray-topic"#' /tmp/fixture.yaml > /tmp/fixture-stray.yaml
-          cmp -s /tmp/fixture.yaml /tmp/fixture-stray.yaml && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          write_render $t/fixture.yaml helm template t ./openddil-demo -f scripts/produces-fixture-values.yaml
+          sed 's#openddil.io/produces-topics: "edge-01/link-heartbeat"#openddil.io/produces-topics: "edge-01/link-heartbeat edge-01/stray-topic"#' $t/fixture.yaml > $t/fixture-stray.yaml
+          cmp -s $t/fixture.yaml $t/fixture-stray.yaml && { echo "plant target not found: the red-check would test nothing"; exit 1; }
           red "over-declared" "over-declared: t-projector-edge-01 stray-topic" \
-            -- python scripts/check-produces-declarations.py --rendered /tmp/fixture-stray.yaml
+            -- python scripts/check-produces-declarations.py --rendered $t/fixture-stray.yaml
           # 3. unmanifested: cm-service's key removed from a scratch copy of the manifests
-          mkdir /tmp/scratch-root
+          mkdir $t/scratch-root
           for r in $(sed 's#.*/##' scripts/produces-repos.txt); do
-            mkdir "/tmp/scratch-root/$r"
-            cp "$PRODUCES_REPOS_ROOT/$r/produces.yaml" "$PRODUCES_REPOS_ROOT/$r/produces_manifest.py" "/tmp/scratch-root/$r/"
+            mkdir "$t/scratch-root/$r"
+            cp "$PRODUCES_REPOS_ROOT/$r/produces.yaml" "$PRODUCES_REPOS_ROOT/$r/produces_manifest.py" "$t/scratch-root/$r/"
           done
-          echo 'workloads: {}' > /tmp/scratch-root/openddil-cm-service/produces.yaml
-          PRODUCES_REPOS_ROOT=/tmp/scratch-root red "unmanifested" "t-cm-service" "t-tier-cm-region-east" \
-            -- python scripts/check-produces-declarations.py --rendered /tmp/fixture.yaml
+          echo 'workloads: {}' > $t/scratch-root/openddil-cm-service/produces.yaml
+          PRODUCES_REPOS_ROOT=$t/scratch-root red "unmanifested" "t-cm-service" "t-tier-cm-region-east" \
+            -- python scripts/check-produces-declarations.py --rendered $t/fixture.yaml
           # 4. the `when:` config form: a render that fields one asset (the annotation then carries asset-fielding)
           #    with the logistics-sim ConfigMap's fielding records emptied and the annotation left alone
-          printf 'logisticsSim:\n  config:\n    fielding:\n      records:\n        - {site: edge-01}\n' > /tmp/fielded.yaml
-          helm template t ./openddil-demo -f scripts/produces-fixture-values.yaml -f /tmp/fielded.yaml > /tmp/fielded-render.yaml
-          python scripts/check-produces-declarations.py --rendered /tmp/fielded-render.yaml > /dev/null \
+          printf 'logisticsSim:\n  config:\n    fielding:\n      records:\n        - {site: edge-01}\n' > $t/fielded.yaml
+          write_render $t/fielded-render.yaml helm template t ./openddil-demo -f scripts/produces-fixture-values.yaml -f $t/fielded.yaml
+          python scripts/check-produces-declarations.py --rendered $t/fielded-render.yaml > /dev/null \
             || { echo "RED CHECK FAILED: the fielded render itself does not pass"; exit 1; }
-          sed '/^      records:$/{N;s/.*/      records: []/}' /tmp/fielded-render.yaml > /tmp/fielded-empty.yaml
-          cmp -s /tmp/fielded-render.yaml /tmp/fielded-empty.yaml && { echo "plant target not found: the red-check would test nothing"; exit 1; }
+          sed '/^      records:$/{N;s/.*/      records: []/}' $t/fielded-render.yaml > $t/fielded-empty.yaml
+          cmp -s $t/fielded-render.yaml $t/fielded-empty.yaml && { echo "plant target not found: the red-check would test nothing"; exit 1; }
           red "fielding when:" "over-declared: t-logistics-sim asset-fielding" \
-            -- python scripts/check-produces-declarations.py --rendered /tmp/fielded-empty.yaml
+            -- python scripts/check-produces-declarations.py --rendered $t/fielded-empty.yaml
 
       # The deployment-layer users (releasability.deploymentLayer.usersPromotedYaml / realmUsersJson): the
       # render proof, against the shipped realm template from the demo checkout above. Exit 2 (no python with
