@@ -184,7 +184,7 @@ jobs:
       - name: Render guard temp folder test
         run: bash scripts/tests/test_render_guard_temp_folder.sh
 
-      # Three plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
+      # Four plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
       # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and
       # print no "not run" line. (2) A second trap put back where one used to be: it would replace the
       # run's, so the test must exit non-zero AND print the H line. (3) A bare assignment from a failing
@@ -193,17 +193,29 @@ jobs:
       # fail. The same plant with a raw render write added must fail K too, and that check must see K
       # as a case other than those three, so it is shown to go red on a third failing case.
       # (4) The test's launcher leaving the quit signal ignored: Y3 must report itself not run.
+      # (5) The guard's two marker lines swapped: the test must stop on its order line before it runs a
+      # case, since the lines it would take then run on to the end of the guard. Each red-check step keeps
+      # its plants and logs in a folder of its own and removes it on exit, so a run outside CI leaves none.
       # The check of the first plant's log reads `grep A && grep B || { ...; exit 1; }` on purpose: the step
       # goes red unless both lines are found, and the block after `||` always ends in exit 1.
       - name: Render guard temp folder red-check
         run: |
-          t="${RUNNER_TEMP:-/tmp}"
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
           sed '/^trap .*RUN_TMP.* EXIT$/d' scripts/check-chart-render.sh > "$t/guard-no-trap.sh"
           sed "/^g18_vals=\$(mktemp)\$/a trap 'rm -f \"\$g18_vals\"' EXIT" scripts/check-chart-render.sh > "$t/guard-two-traps.sh"
           sed '/^run_tmp_end() {/,/^}/{/^  local rc=/a\
             _plant=$(false)
           }' scripts/check-chart-render.sh > "$t/guard-end-stops.sh"
           sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' "$t/guard-end-stops.sh" > "$t/guard-end-stops-k.sh"
+          awk -v b="# --- the run's temp folder: begin ---" -v e="# --- the run's temp folder: end ---" \
+            '$0 == b { print e; next } $0 == e { print b; next } { print }' scripts/check-chart-render.sh > "$t/guard-swapped.sh"
+          cmp -s scripts/check-chart-render.sh "$t/guard-swapped.sh" \
+            && { echo "plant target not found (swapped): the red-check would test nothing"; exit 1; }
+          if GUARD="$t/guard-swapped.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-swapped.log" 2>&1; then
+            cat "$t/guard-swapped.log"; echo "RED CHECK FAILED: the plant passed (swapped)"; exit 1; fi
+          grep -qF -- "FAIL the guard's temp-folder markers are in the wrong order" "$t/guard-swapped.log" \
+            || { cat "$t/guard-swapped.log"; echo "RED CHECK FAILED: failed, but without the order line (swapped)"; exit 1; }
           for p in no-trap two-traps end-stops end-stops-k; do
             cmp -s scripts/check-chart-render.sh "$t/guard-$p.sh" \
               && { echo "plant target not found ($p): the red-check would test nothing"; exit 1; }
@@ -234,7 +246,7 @@ jobs:
             cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: the plant passed (quit-ignored)"; exit 1; fi
           grep -qF -- "FAIL Y3 not run: the quit signal was still ignored" "$t/test-quit-ignored.log" \
             || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
-          echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 and no case but Y1, U9 and U10 (end stops), and K seen as another case (end stops with a raw write); Y3 not run (quit ignored)"
+          echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 and no case but Y1, U9 and U10 (end stops), and K seen as another case (end stops with a raw write); Y3 not run (quit ignored); the order line (markers swapped)"
 
       # Ten plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
@@ -248,7 +260,8 @@ jobs:
       # pipefail and stops the end check: U10.
       - name: Render guard Secret filter red-check
         run: |
-          t="${RUNNER_TEMP:-/tmp}"
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
           g=scripts/check-chart-render.sh
           sed '0,/ | drop_secrets > "\$G17_R"/s// > "$G17_R"/' "$g" > "$t/guard-raw-write.sh"
           sed '0,/^gone "\$G15_VALUES"$/s//rm -f "$G15_VALUES"/' "$g" > "$t/guard-rm-not-gone.sh"
@@ -280,10 +293,10 @@ jobs:
         env:
           PRODUCES_REPOS_ROOT: ${{ github.workspace }}/produces-repos
         run: |
-          t="${RUNNER_TEMP:-/tmp}"
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
           g=scripts/check-chart-render.sh
           p=scripts/check-chart-render-plant.sh
-          trap 'rm -f "$p"' EXIT
+          trap 'rm -f "$p"; rm -rf "$t"' EXIT
           sed '/^G19_URL_HITS=/s/render "\${g19_flags\[@\]}" \&\&/render -f \/nonexistent-values.yaml "${g19_flags[@]}" \&\&/' "$g" > "$t/guard-url-fails.sh"
           sed '/^G19_URL_HITS=/s/ \&\& render --set tierNode.enabled=true/ \&\& echo "dsn: x:\/\/u:p@h\/db" \&\& render --set tierNode.enabled=true/' "$g" > "$t/guard-url-inline.sh"
           for q in "url-fails:the URL count could not be taken" "url-inline:are a URL with an inline password"; do

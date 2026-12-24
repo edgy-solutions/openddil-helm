@@ -57,7 +57,8 @@
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
-# Exit 0 = every check ok. Exit 1 = a check failed, or the marker lines are not in the guard.
+# Exit 0 = every check ok. Exit 1 = a check failed, or the marker lines are not in the guard, or
+# the end marker does not come after the begin marker.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -73,6 +74,13 @@ bad() { echo "  FAIL $1"; fail=1; }
 nb=$(grep -c -x -F -- "$BEGIN_MARK" "$GUARD"); ne=$(grep -c -x -F -- "$END_MARK" "$GUARD")
 if [ "$nb" != 1 ] || [ "$ne" != 1 ]; then
   echo "  FAIL the guard's temp-folder lines are not found: $nb begin marker(s), $ne end marker(s), want 1 and 1"
+  exit 1
+fi
+# The lines are taken from the begin marker to the end marker. With the two swapped, that would be
+# from the begin marker to the end of the guard, so the cases would run the guard's body: stop first.
+lb=$(grep -n -x -F -- "$BEGIN_MARK" "$GUARD" | cut -d: -f1); le=$(grep -n -x -F -- "$END_MARK" "$GUARD" | cut -d: -f1)
+if [ "$le" -le "$lb" ]; then
+  echo "  FAIL the guard's temp-folder markers are in the wrong order: the end marker is at line $le, the begin marker at line $lb"
   exit 1
 fi
 
