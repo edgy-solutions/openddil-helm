@@ -42,8 +42,11 @@
 #   ampersand    &> and &>> redirects must be caught; 2>&1 >&2 must not be.
 #   dup-redirect >& and >| redirects, and a write after a single & (background),
 #                must be caught.
+#   glued        a separator glued to a redirect target (2>&1;mkdir, >/a&&mkdir, ||, |, &)
+#                must not hide the next command: each form's write must be caught.
 #   controls     each control is read in the main shell so a failure fails the run;
-#                a self-check proves the helper can fail, and the malformed-document
+#                the self-checks prove the helper fails the run both when a write is
+#                reported and when no READ line is printed, and the malformed-document
 #                check proves the reader ran (a stand-in reader must not pass it).
 #
 # Written paths are the target of: a redirect (> >> >& >| &> &>>), tee, mkdir, touch, install,
@@ -67,6 +70,9 @@
 # above are rendered. Commands are split on ; | && || a single & ( ) and backticks
 # even inside quotes, so a quoted string that looks like a write (echo
 # "a; mkdir /x") is reported as one: a false failure, never a missed write.
+# A redirect target ends at whitespace or at one of ; | & ( ) ` < >, so a separator
+# glued to it starts the next command; a quoted target holding one of those
+# characters is cut there too: a false failure, never a missed write.
 # Counts are per container in the render stream: an object rendered twice
 # under one name is counted twice.
 # ===========================================================================
@@ -194,7 +200,7 @@ def covering(path, mounts):
 SHELLS = ("sh", "bash", "ash", "dash", "zsh")
 PREFIX = ("sudo", "exec", "then", "do", "else", "if", "!", "time", "command", "nohup")
 REDIR = re.compile(r"(?:(?<![-=>&])\d*|&)(?:>>|>[&|]?)[ \t]*[\"\x27]?(/[^\s\"\x27|;&)<>]*)")
-REDIR_STRIP = re.compile(r"(?:(?<![-=>&])\d*|&)(?:>>|>[&|]?)[ \t]*\S+")
+REDIR_STRIP = re.compile(r"(?:(?<![-=>&])\d*|&)(?:>>|>[&|]?)[ \t]*[^\s;|&()`<>]+")
 DIRFLAG = re.compile(r"--directory(?:=|[ \t]+)[\"\x27]?(/[^\s\"\x27]+)")
 
 def words_of(seg):
@@ -512,6 +518,11 @@ FORMS=(
   'dup-redirect|echo x >& /outside/dup-redirect'
   'clobber|echo x >| /outside/clobber'
   'background|cp /shared/a /outside/background & mkdir /shared/b'
+  'glued-semicolon|echo x 2>&1;mkdir /outside/glued-semicolon'
+  'glued-and|echo x >/shared/a&&mkdir /outside/glued-and'
+  'glued-or|echo x >/shared/a||mkdir /outside/glued-or'
+  'glued-pipe|echo x 2>&1|tee /outside/glued-pipe'
+  'glued-background|echo x >/shared/a&mkdir /outside/glued-background'
 )
 for f in "${FORMS[@]}"; do
   n="${f%%|*}"; cmd="${f#*|}"
@@ -542,6 +553,12 @@ control_result "control self-check" <<< $'READ x: 1 workload objects\nFAIL x: c 
 [ "$FAIL" = 1 ]; r=$?
 FAIL="$SAVED_FAIL"
 red_result "control self-check" "$r"
+# and it must fail the run when the reader printed no READ line and reported no write
+SAVED_FAIL="$FAIL"; FAIL=0
+control_result "control self-check without a READ line" <<< $'FAIL x: render or checker error' >/dev/null
+[ "$FAIL" = 1 ]; r=$?
+FAIL="$SAVED_FAIL"
+red_result "control self-check without a READ line" "$r"
 # a malformed document passes only when the reader ran: non-zero exit, a YAML parse error, no READ line
 malformed_result() {  # $1 = label, rest = the reader command
   local label="$1" out rc; shift
