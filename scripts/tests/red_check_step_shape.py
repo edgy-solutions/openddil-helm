@@ -70,6 +70,9 @@ STEPS = [
     "Render guard Secret filter red-check",
     "Render guard URL count red-check",
     "Broker kind entity operator red-check",
+    "Bundle loader security context red-check",
+    "Bundle loader call-site red-check",
+    "Bundle loader marking and per-pod count red-checks",
 ]
 EXCEPTIONS = {}
 FOLDER = re.compile(r'^t="\$\(mktemp -d "\$\{RUNNER_TEMP:-/tmp\}/[a-z-]+\.XXXXXX"\)"$')
