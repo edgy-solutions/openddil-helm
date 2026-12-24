@@ -11,11 +11,13 @@
 #   1. default render: no faust-regional Deployment carries the env var, a
 #      /labels mount or a label-policy volume; at least one is present.
 #   2. policy set on, switch off: still none on any faust-regional.
+#      2n. policy set on, switch null: the same as off.
 #   3. switch on with the set: every faust-regional Deployment has the env var,
 #      the read-only /labels mount and the volume of the rendered ConfigMap.
 #   4. switch on: every object other than the faust-regional Deployments is
 #      identical to the render with the switch off.
-#   5. refusals: no index; the string "yes".
+#   5. refusals: no index; the string "yes"; the string "true", by
+#      --set-string and quoted in a values file.
 #   6. a failed or empty render fails each case with a short reason.
 # ===========================================================================
 set -u
@@ -40,6 +42,10 @@ SET_ON='labelPolicy:
       nation.yaml: "a: 1"'
 SW_ON="$SET_ON
   regionalAggregator: true"
+SW_NULL="$SET_ON
+  regionalAggregator: null"
+SW_QUOTED="$SET_ON
+  regionalAggregator: \"true\""
 
 # helm_render VALUES-DOC [helm args] -> render on stdout; the error tail goes to $ERRF.
 # Prints nothing and returns helm's exit code when the render failed.
@@ -84,7 +90,7 @@ def ok(label, cond, detail=""):
     res.append("%s %s%s" % ("PASS" if cond else "FAIL", label, "" if cond else (": " + detail)))
 reg = s1["regional"]
 ok(case + " a faust-regional Deployment is present", len(reg) > 0, "none rendered")
-if case in ("1", "2"):
+if case in ("1", "2", "2n"):
     bad = sorted(o for o, r in reg.items() if r["env"] or r["mounts"] or r["vols"] or r["anyVolMount"])
     ok("%s no faust-regional carries the env, the mount or the volume" % case, not bad, ", ".join(bad))
 elif case == "3":
@@ -130,6 +136,8 @@ judge() { # $1 case ; env S1 S2
 summarise 1 "" && S1="$SUMMARY" judge 1
 # 2
 summarise 2 "$SET_ON" && S1="$SUMMARY" judge 2
+# 2n
+summarise 2n "$SW_NULL" && S1="$SUMMARY" judge 2n
 # 3
 summarise 3 "$SW_ON" && S1="$SUMMARY" judge 3
 # 4
@@ -147,6 +155,8 @@ refuse() { # $1 label, $2 expected text, then helm args (values doc on stdin via
 }
 VALS='labelPolicy: {regionalAggregator: true}' refuse "switch on without an index" "labelPolicy.regionalAggregator needs the policy set"
 VALS= refuse 'the string "yes" by --set-string' 'labelPolicy.regionalAggregator must be true or false, got the string "yes"' --set-string labelPolicy.regionalAggregator=yes
+VALS="$SET_ON" refuse 'the string "true" by --set-string' 'labelPolicy.regionalAggregator must be true or false, got the string "true"' --set-string labelPolicy.regionalAggregator=true
+VALS="$SW_QUOTED" refuse 'the string "true" quoted in a values file' 'labelPolicy.regionalAggregator must be true or false, got the string "true"'
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: all PASS"
