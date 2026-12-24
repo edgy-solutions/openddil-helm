@@ -121,6 +121,12 @@ spec:
               # precedence (a deployment may override a shipped default).
               mkdir -p "/shared/ontology"
               cp -r "/bundle/demo/ontology/." "/shared/ontology/"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           resources:
             limits:
               cpu: 250m
@@ -341,6 +347,12 @@ spec:
               # precedence (a deployment may override a shipped default).
               mkdir -p "/shared/ontology"
               cp -r "/bundle/demo/ontology/." "/shared/ontology/"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           resources:
             limits:
               cpu: 250m
@@ -561,6 +573,12 @@ spec:
               # precedence (a deployment may override a shipped default).
               mkdir -p "/shared/ontology"
               cp -r "/bundle/demo/ontology/." "/shared/ontology/"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           resources:
             limits:
               cpu: 250m
