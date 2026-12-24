@@ -54,7 +54,7 @@
 #      set -e (U9: the failed removal does not stop the end function)
 #   U10 under set -e, a run that made no removal record still ends clean: the end function's read
 #      of the missing record does not stop it, the total line prints and the folder goes
-#   Z1 to Z17  the end check reads gzip and tar files: a gzipped Secret render (Z1), a Secret in the
+#   Z1 to Z18  the end check reads gzip and tar files: a gzipped Secret render (Z1), a Secret in the
 #      second of two gzip members (Z2), a Secret in a tar.gz and in a gzip file inside a tar (Z3)
 #      each fail the run by name; a gzip file cut short fails it as unreadable (Z4); a `git archive`
 #      of the chart's templates passes only with the repository known, and is printed as declared,
@@ -73,7 +73,11 @@
 #      file without the ustar mark is named (Z15). A run that declares an older commit with
 #      declare_tree has that commit's files declared and the commit printed, and a ref that is no
 #      commit is refused (Z16); a tree record holding a line that is no commit id fails the run
-#      unprinted (Z17)
+#      unprinted (Z17). What one file unpacks to is bounded at 64 MiB, all its layers together: a
+#      gzip file past it, and a tar of two gzip files that pass it together, fail the run named
+#      with the bound, the second of the two by its own name; so does a tar of 10 KiB whose sparse
+#      file stands for 100 MiB, counted by its stated size before it is read; a gzip file under
+#      the bound is read (Z18)
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -744,7 +748,7 @@ if [ "$RC" = 0 ] && [ "$(cat "$WORK/U10/seen/record" 2>/dev/null)" = missing ] \
   ok "U10 under set -e, a run with no removal record ends with 0, prints its total and removes its folder"
 else bad "U10 exit $RC, under set -e with no removal record: record $(cat "$WORK/U10/seen/record" 2>/dev/null || echo present), total line $(grep -c -F 'drop_secrets: ' "$WORK/U10/out"), left behind: $(left U10)"; fi
 
-# Z1 to Z17: gzip, tar and other files. Each Secret is built from $SK by docs_secret and packed in the case's run.
+# Z1 to Z18: gzip, tar and other files. Each Secret is built from $SK by docs_secret and packed in the case's run.
 z_repo=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
 z_q=$(printf '%q' "$z_repo")
 z_case() { # <case> <body>: a run of the guard's lines, then the body, with docs_secret defined
@@ -877,6 +881,20 @@ z_named Z14 "(the declared record could not be read)"
 z_case Z17 "printf 'not-a-commit\\n' > \"\$RUN_TMP/.secret-trees\""
 z_named Z17 "(the tree record held a line not in its form: none of it is printed)"
 grep -q -F 'not-a-commit' "$WORK/Z17/out" && z_fail="$z_fail Z17(the record printed)"
+# Z18: the unpack bound. big.gz unpacks to 64 MiB and one byte. pair.tar holds two gzip files of
+# 33 MiB each: the first is read, the second takes the file past the bound. sparse.tar holds one
+# sparse file of 100 MiB in 10 KiB. small.gz is 1 MiB.
+z_case Z18 "head -c 67108865 /dev/zero | gzip > \"\$RUN_TMP/big.gz\"; mkdir \"\$RUN_TMP/p\"
+head -c 34603008 /dev/zero | gzip > \"\$RUN_TMP/p/a.gz\"; cp \"\$RUN_TMP/p/a.gz\" \"\$RUN_TMP/p/b.gz\"
+tar -C \"\$RUN_TMP/p\" -cf \"\$RUN_TMP/pair.tar\" a.gz b.gz && rm -r \"\$RUN_TMP/p\"
+mkdir \"\$RUN_TMP/q\"; truncate -s 100M \"\$RUN_TMP/q/hole\"
+tar -S -C \"\$RUN_TMP/q\" -cf \"\$RUN_TMP/sparse.tar\" hole && rm -r \"\$RUN_TMP/q\"
+head -c 1048576 /dev/zero | gzip > \"\$RUN_TMP/small.gz\""
+z_named Z18 "big.gz (unpacks past 64 MiB, the bound of the end check: not read)" \
+  "pair.tar :: b.gz (unpacks past 64 MiB, the bound of the end check: not read)" \
+  "sparse.tar :: hole (unpacks past 64 MiB, the bound of the end check: not read)"
+grep -q -F 'small.gz' "$WORK/Z18/out" && z_fail="$z_fail Z18(a file under the bound named)"
+grep -q -F 'pair.tar :: a.gz' "$WORK/Z18/out" && z_fail="$z_fail Z18(the first gzip file in the tar named)"
 # Z15: a Secret render in another compressed or archive format fails the run, named with the format;
 # a tar file without the ustar mark is read. zstd, 7z, lz4, lzip, compress, rar, ar, cpio, cab and xar
 # are their first bytes, then the render.
@@ -919,7 +937,7 @@ z_named Z15 "s.bzip2 (refused: bzip2, a format the end check does not read)" "s.
   "s.cab (refused: cab, a format the end check does not read)" \
   "s.xar (refused: xar, a format the end check does not read)" \
   "s.v7tar :: s.yaml"
-if [ -z "$z_fail" ]; then ok "Z gzip and tar files are read: each Secret in one fails the run by name, a cut gzip fails as unreadable, committed templates in a chart archive are declared, not passed silently, and only by their own bytes in the head commit; the bookkeeping files are read and never printed whole; other formats are refused by name$z_note"
+if [ -z "$z_fail" ]; then ok "Z gzip and tar files are read: each Secret in one fails the run by name, a cut gzip fails as unreadable, committed templates in a chart archive are declared, not passed silently, and only by their own bytes in the head commit; the bookkeeping files are read and never printed whole; other formats are refused by name; what a file unpacks to is bounded$z_note"
 else bad "Z failed for:$z_fail"; fi
 
 # R: the chart's own Secrets. Rendered with every template that can emit a Secret turned on, held

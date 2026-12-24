@@ -230,7 +230,27 @@ jobs:
             cat "$t/sweep-red2.log"; echo "RED CHECK FAILED: the plant passed (same line)"; exit 1; fi
           grep -qE "^    test_entity_assignment\.sh: [0-9]+: raw write at line $line2;" "$t/sweep-red2.log" \
             || { cat "$t/sweep-red2.log"; echo "RED CHECK FAILED: failed, but without the line naming line $line2 (same line)"; exit 1; }
-          echo "red-check green: the raw write at test_entity_assignment.sh line $line is named, and line $line2's raw write after a filtered one"
+          # Three more plants, one per write form the sweep reads beside `>`: `1>`, `>|`, and the chart tool
+          # run through a variable. Each makes the same line raw, and the sweep must name that line.
+          for form in one-gt clobber tool-variable; do
+            case $form in
+              one-gt) e='0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// 1> "$M\/fallback-only-render.yaml"/' ;;
+              clobber) e='0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// >| "$M\/fallback-only-render.yaml"/' ;;
+              tool-variable) e='0,/^helm template \(.*\) | drop_secrets > "\$M\/fallback-only-render.yaml"/s//"$HELM" template \1 > "$M\/fallback-only-render.yaml"/' ;;
+            esac
+            rm -rf "$t/sweep-$form"; cp -r scripts/tests "$t/sweep-$form"
+            f3="$t/sweep-$form/test_entity_assignment.sh"
+            sed "$e" scripts/tests/test_entity_assignment.sh > "$f3"
+            cmp -s scripts/tests/test_entity_assignment.sh "$f3" \
+              && { echo "plant target not found ($form): the red-check would test nothing"; exit 1; }
+            line3=$(grep -n -F 'fallback-only-render.yaml"; rc=' "$f3" | grep -v drop_secrets | head -1 | cut -d: -f1)
+            [ "$line3" = "$line" ] || { echo "planted line not found ($form): ${line3:-none}, want $line"; exit 1; }
+            if SWEEP_DIR="$t/sweep-$form" bash scripts/tests/test_render_tests_filter_secrets.sh > "$t/sweep-$form.log" 2>&1; then
+              cat "$t/sweep-$form.log"; echo "RED CHECK FAILED: the plant passed ($form)"; exit 1; fi
+            grep -qE "^    test_entity_assignment\.sh: [0-9]+: raw write at line $line;" "$t/sweep-$form.log" \
+              || { cat "$t/sweep-$form.log"; echo "RED CHECK FAILED: failed, but without the line naming line $line ($form)"; exit 1; }
+          done
+          echo "red-check green: the raw write at test_entity_assignment.sh line $line is named, written by >, 1>, >| and through a variable, and line $line2's raw write after a filtered one"
 
       # Four plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
       # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and
@@ -296,7 +316,7 @@ jobs:
             || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
           echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 and no case but Y1, U9 and U10 (end stops), and K seen as another case (end stops with a raw write); Y3 not run (quit ignored); the order line (markers swapped)"
 
-      # Twenty-three plants on the Secret filter and its end check, each of which must exit non-zero AND print its
+      # Twenty-five plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
       # (3) the end check that finds nothing: L; (4) the walk that misses SecretList: M; (5) gone that
       # removes without reading: O; (6) a filter that keeps every document: M; (7) the chunk decision that
@@ -311,8 +331,9 @@ jobs:
       # record printed whatever it holds: Z11; (18) the removal record printed though it names the kind:
       # Z12; (19) the drop count trusted whatever it holds: Z13; (20) a declared record that is no plain
       # file skipped: Z14; (21) other compressed formats read as plain bytes: Z15; (22) declare_tree
-      # writing no record: Z16; (23) the tree record taken whatever it holds: Z17. U9 is not run as root, so on a runner
-      # that runs as root the rm-stops plant passes and this step fails.
+      # writing no record: Z16; (23) the tree record taken whatever it holds: Z17; (24) the unpack bound
+      # taken away: Z18; (25) the files in a tar read without being counted against it: Z18. U9 is not
+      # run as root, so on a runner that runs as root the rm-stops plant passes and this step fails.
       - name: Render guard Secret filter red-check
         run: |
           t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
@@ -341,10 +362,13 @@ jobs:
           sed 's/^  if \[ -e "\$1\/.secret-declared" \]; then/  if [ -f "$1\/.secret-declared" ]; then/' "$g" > "$t/guard-declared-file-only.sh"
           sed 's|>> "\$RUN_TMP/.secret-trees"; } 2>/dev/null|>> /dev/null; } 2>/dev/null|' "$g" > "$t/guard-tree-unwritten.sh"
           sed '/# the tree record in its form$/s/elif .*; then/elif false; then/' "$g" > "$t/guard-trees-unchecked.sh"
+          sed '/# the unpack bound$/s/64 << 20/1 << 62/' "$g" > "$t/guard-no-bound.sh"
+          sed 's/^                        take(budget, m.size, label + " :: " + m.name)  # before the read$/                        pass/' "$g" > "$t/guard-tar-unbounded.sh"
           # name:line[:case]: the plant must fail the test with its line, and, given a case, name that case in it
           for p in raw-write:K rm-not-gone:K no-sweep:L walk-misses-list:M gone-unread:O keep-all:M chunk-keep:T text-pattern:S no-count:N rm-stops:U9 record-last:U10 \
               gzip-skip:Z:Z1 except-all:Z:Z3 any-blob:Z:Z9 same-name:Z:Z10 record-skip:Z:Z11 declared-printed:Z:Z11 left-printed:Z:Z12 \
-              drops-trusted:Z:Z13 declared-file-only:Z:Z14 refuse-skip:Z:Z15 tree-unwritten:Z:Z16 trees-unchecked:Z:Z17; do
+              drops-trusted:Z:Z13 declared-file-only:Z:Z14 refuse-skip:Z:Z15 tree-unwritten:Z:Z16 trees-unchecked:Z:Z17 \
+              no-bound:Z:Z18 tar-unbounded:Z:Z18; do
             n=${p%%:*}; c=${p#*:}; z=${c#*:}; c=${c%%:*}
             cmp -s "$g" "$t/guard-$n.sh" \
               && { echo "plant target not found ($n): the red-check would test nothing"; exit 1; }
@@ -355,7 +379,7 @@ jobs:
             [ "$z" = "$c" ] || grep -qF -- " $z(" "$t/guard-$n.log" \
               || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but not in case $z ($n)"; exit 1; }
           done
-          echo "red-check green: twenty-three plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z13 Z14 Z15 Z16 Z17)"
+          echo "red-check green: twenty-five plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z13 Z14 Z15 Z16 Z17 Z18 Z18)"
 
       # Two plants on guard 19's URL count, each of which runs the whole guard on a copy kept in scripts/
       # (the guard finds the chart from its own folder), and each of which must exit non-zero AND print its

@@ -23,7 +23,9 @@
 #       S2's filtered write, and a guard without its begin marker makes sourcing fail
 #   S4  the loader refuses to be run
 #   S5  the sweep catches a raw write, an EXIT trap after the source line, a missing source line,
-#       and a script the reader ends inside a heredoc, on copies of a converted test
+#       and a script the reader ends inside a heredoc, on copies of a converted test; and a raw
+#       write by `1>`, by `>|`, of a render run through a variable before `template`, and of a
+#       function whose body runs one that way
 #   S6  copy_chart: a copy of the chart in the run's folder runs clean and leaves out exactly the
 #       files that name the Secret kind, and names them; a plain copy fails the run, naming each of
 #       them; a target outside the run's folder, or through `..`, is refused; with its leave-out
@@ -229,8 +231,30 @@ v=$(sweep "$WORK/s5/nosrc.sh"); case "$v" in "bad 9: no line sources"*) ;; *) s5
 { cat "$SRC_T"; printf '%s\n' "cat <<'NEVER_CLOSED'"; } > "$WORK/s5/open.sh"
 s5_n=$(wc -l < "$WORK/s5/open.sh" | tr -d ' ')
 v=$(sweep "$WORK/s5/open.sh"); case "$v" in "bad 9: the reader read $s5_n of $s5_n line(s), heredoc open at the end: 1;") ;; *) s5_bad="$s5_bad heredoc plant read '$v', want the open heredoc flagged;" ;; esac
+# (5) to (8): the write forms beside `>`. `1>` and `>|` in place of the filter at line 164; the same
+# raw write with the chart tool run through a variable; and a function whose body runs it through
+# a variable, called with a raw write at the end. The planted text is in here-docs, whose bodies
+# the sweep does not read, so that this file does not read as writing a render itself.
+sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// 1> "$M\/fallback-only-render.yaml"/' "$SRC_T" > "$WORK/s5/one.sh"
+sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// >| "$M\/fallback-only-render.yaml"/' "$SRC_T" > "$WORK/s5/clobber.sh"
+cat > "$WORK/s5/var.sed" <<'VARSED'
+164s/^helm template /"$HELM" template /
+VARSED
+sed -f "$WORK/s5/var.sed" "$WORK/s5/raw.sh" > "$WORK/s5/var.sh"
+cmp -s "$WORK/s5/raw.sh" "$WORK/s5/var.sh" && s5_bad="$s5_bad var plant: target not found;"
+for k in one clobber var; do
+  cmp -s "$SRC_T" "$WORK/s5/$k.sh" && s5_bad="$s5_bad $k plant: target not found;"
+  v=$(sweep "$WORK/s5/$k.sh"); [ "$v" = "bad 9: raw write at line 164;" ] || s5_bad="$s5_bad $k plant read '$v', want one raw write at line 164;"
+done
+{ cat "$SRC_T"; cat <<'FNPLANT'
+r_var() { "${HELM}" template t "$CHART" "$@"; }
+r_var > "$M/var-render.yaml"
+FNPLANT
+} > "$WORK/s5/fn.sh"
+s5_n=$(wc -l < "$WORK/s5/fn.sh" | tr -d ' ')
+v=$(sweep "$WORK/s5/fn.sh"); [ "$v" = "bad 10: raw write at line $s5_n;" ] || s5_bad="$s5_bad function plant read '$v', want one raw write at line $s5_n;"
 if [ -z "$s5_bad" ]; then
-  ok "S5 the sweep reads the copy clean, then flags one raw write, an EXIT trap after the source line, a missing source line, and a heredoc left open"
+  ok "S5 the sweep reads the copy clean, then flags one raw write, an EXIT trap after the source line, a missing source line, a heredoc left open, and a raw write by 1>, by >|, through a variable before template, and through a function that runs one"
 else bad "S5$s5_bad"; fi
 
 # S6: copy_chart, on the chart's own files (nothing is rendered).

@@ -65,6 +65,9 @@
 # variable and given to the reader on stdin; nothing is written to a file.
 # A render carries every Secret the values give it, and a temp file made
 # here lands in whatever folder TMPDIR names, a test's own included.
+# The same holds for the render's error text, which can quote template
+# lines: when the render fails, it is run again and its last five error
+# lines are passed to stderr through a pipe. No temp file is made at all.
 #
 # EXIT
 #   0  the render agrees with the map
@@ -105,15 +108,13 @@ while [ $i -lt $# ]; do
   esac
 done
 
-errs="$(mktemp)"
-trap 'rm -f "$errs"' EXIT
-
 if [ -n "${CHECK_ENTITY_ASSIGNMENT_RENDER_FILE:-}" ]; then
   render=$(cat -- "$CHECK_ENTITY_ASSIGNMENT_RENDER_FILE") \
     || { echo "NOT RUN: cannot read $CHECK_ENTITY_ASSIGNMENT_RENDER_FILE" >&2; exit 3; }
-elif ! render=$(helm template entity-assignment-check "$chart" "$@" 2>"$errs"); then
+elif ! render=$(helm template entity-assignment-check "$chart" "$@" 2>/dev/null); then
   echo "NOT RUN: helm template failed:" >&2
-  tail -5 "$errs" >&2
+  # the error text from the same render run again, through a pipe: never in a file
+  helm template entity-assignment-check "$chart" "$@" 2>&1 >/dev/null | tail -5 >&2
   exit 3
 fi
 

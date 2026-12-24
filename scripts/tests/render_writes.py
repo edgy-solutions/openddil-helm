@@ -4,7 +4,7 @@
   python3 -I render_writes.py FILE BEGIN_MARK END_MARK [--learn]
 
 Prints `WRITES RAW GONES RMS LINES HEREDOC` on one line:
-  WRITES  lines that send a render into a file by `>`, `>>`, `&>` or `| tee`
+  WRITES  lines that send a render into a file by `>`, `1>`, `>|`, `>>`, `&>` or `| tee`
   RAW     the line numbers of those writes that do not go through drop_secrets, or `-`
   GONES   lines outside the marked header that remove something with `gone`
   RMS     the line numbers outside the header that remove something with `rm`, or `-`
@@ -12,7 +12,9 @@ Prints `WRITES RAW GONES RMS LINES HEREDOC` on one line:
   HEREDOC 1 when a heredoc was still open at the end (a misread opener hides the rest), else 0
 
 A write counts when a line that runs a render, or that prints a variable assigned from one, sends
-it to a file (not /dev/null, not another stream). Backslash-continued lines are joined; heredoc
+it to a file (not /dev/null, not another stream). A render is `helm template`, a call of `render`
+or `gN_render`, or any variable run as a command before `template` (`$HELM template`,
+`"${HELM}" template`): the reader cannot know what a variable holds, so any variable counts. Backslash-continued lines are joined; heredoc
 bodies and comments are skipped; a comment is skipped before it is read for a heredoc opener, so
 `# ... << word` in a comment does not hide the lines after it. Lines between BEGIN_MARK and END_MARK are the header: removals in
 it are not counted. With no markers, both arguments are empty strings.
@@ -23,7 +25,8 @@ quoted string or a subshell splits a pipeline there, and a write inside a here-d
 a script written out and run later, is not read.
 
 --learn adds what the shell script itself defines:
-  - every function whose body runs `helm template` becomes a name that runs a render;
+  - every function whose body runs `helm template`, or a variable before `template`, becomes a name
+    that runs a render;
   - a line that calls `write_render FILE ...` is a filtered write;
   - a `| drop_secrets` before the target in the write's own pipeline makes the write filtered: the
     text after the last `;`, `&&`, `||` or lone `&` before it, so a filtered write earlier on the
@@ -42,7 +45,9 @@ if src and src[-1] == "":
     src.pop()
 begin, end = args[1], args[2]
 
-names = ["render", "helm template", r"g[0-9]+_render"]
+# the chart tool by name or through any variable, then its template command
+tool_call = r"(?:helm|\"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"?)\s+template"
+names = ["render", tool_call, r"g[0-9]+_render"]
 if learn:
     funcdef = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{")
     j = 0
@@ -56,12 +61,13 @@ if learn:
             while k + 1 < len(src) and not re.match(r"^\}", src[k + 1]):
                 k += 1
                 body += "\n" + src[k]
-        if re.search(r"helm template", body) and m.group(1) not in ("render", "write_render"):
+        if re.search(r"(^|[^A-Za-z0-9_])" + tool_call + r"( |$)", body, re.M) and m.group(1) not in ("render", "write_render"):
             names.append(re.escape(m.group(1)))
         j = k + 1
 renderish = re.compile(r"(^|[^A-Za-z0-9_])(" + "|".join(names) + r")( |$)")
 target = r"(\"[^\"]*\"|[^\s;)|&]+)"
-redirect = re.compile(r"(\|\s*drop_secrets\s*)?(?<![0-9<>&])&?>>?(?![&>])\s*" + target)
+# `>`, `1>`, `>|`, `>>`, `&>`, `&>>`: not `2>` or another stream, not `>&N`
+redirect = re.compile(r"(\|\s*drop_secrets\s*)?(?<![0-9<>&])(?:&|1)?(?:>>|>\|?)(?![&>])\s*" + target)
 tee = re.compile(r"(\|\s*drop_secrets\s*)?\|\s*tee\s+(?:-a\s+)?" + target)
 assign = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=[\"']?\$\((.*)")
 remove = re.compile(r"(^|[;&|({]\s*|\s)rm\s")

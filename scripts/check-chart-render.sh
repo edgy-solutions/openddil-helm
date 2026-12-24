@@ -67,7 +67,10 @@ set -uo pipefail
 #   - A gzip file is unpacked and read, every gzip member of it. A tar file, packed or not, is read
 #     one file at a time, and one inside another the same way, and a hit is named as
 #     `archive :: file`. A tar file without the ustar mark is read when its header checksum is
-#     right. A gzip or tar file that cannot be unpacked fails the run as unreadable. A file in any
+#     right. A gzip or tar file that cannot be unpacked fails the run as unreadable. What one file
+#     unpacks to is bounded: past 64 MiB, all its gzip and tar layers together, the read stops and
+#     the file fails the run, named with the bound, so a small file that unpacks to a large one
+#     cannot exhaust memory instead of failing by name. A file in any
 #     other compressed or archive format that the end check knows by its first bytes (bzip2, xz,
 #     lzma, zstd, lz4, lzip, compress, zlib, zip, 7z, rar, ar, cpio, cab, xar) fails the run,
 #     named with its format; one in a format it does not know is read as plain bytes.
@@ -215,6 +218,17 @@ elif mode == "find":
     class Refused(Exception):
         pass
 
+    BOUND = 64 << 20  # the unpack bound
+
+    class TooBig(Exception):
+        pass
+
+    def take(budget, n, label):
+        # n more unpacked bytes of one file in the run folder; past the bound it is not read on
+        budget[0] -= n
+        if budget[0] < 0:
+            raise TooBig(label)
+
     def other_format(raw):
         # the name of a compressed or archive format the end check does not read, or ""
         if raw[:3] == b"BZh" and raw[3:4] in (b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9") \
@@ -237,18 +251,24 @@ elif mode == "find":
         h = raw[:148] + b" " * 8 + raw[156:512]
         return int(f, 8) in (sum(h), sum(c - 256 if c > 127 else c for c in h))
 
-    def leaves(raw, label, depth):
+    def leaves(raw, label, depth, budget):
         # (label, bytes) per file to read: a gzip file unpacked, a tar file one file at a time
         if depth > 8:
             raise ValueError("archives nested too deep")
         if raw[:2] == b"\x1f\x8b":
-            return leaves(gzip.decompress(raw), label, depth + 1)
+            parts = []
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+                for part in iter(lambda: gz.read(1 << 20), b""):  # a MiB at a time, counted as read
+                    take(budget, len(part), label)
+                    parts.append(part)
+            return leaves(b"".join(parts), label, depth + 1, budget)
         if tar_file(raw):
             out = []
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
                 for m in tf:
                     if m.isfile():
-                        out.extend(leaves(tf.extractfile(m).read(), label + " :: " + m.name, depth + 1))
+                        take(budget, m.size, label + " :: " + m.name)  # before the read
+                        out.extend(leaves(tf.extractfile(m).read(), label + " :: " + m.name, depth + 1, budget))
             return out
         fmt = other_format(raw)
         if fmt:  # refused by name
@@ -298,9 +318,12 @@ elif mode == "find":
             print(name + " (unreadable)")
             continue
         try:
-            hits = [(lab, b) for lab, b in leaves(raw, name, 0) if file_secret(b)]
+            hits = [(lab, b) for lab, b in leaves(raw, name, 0, [BOUND]) if file_secret(b)]
         except Refused as e:
             print(e.args[0] + " (refused: " + e.args[1] + ", a format the end check does not read)")
+            continue
+        except TooBig as e:
+            print(e.args[0] + " (unpacks past %d MiB, the bound of the end check: not read)" % (BOUND >> 20))
             continue
         except Exception:
             print(name + " (unreadable)")
