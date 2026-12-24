@@ -30,9 +30,10 @@
 #      exactly temp_c and load_pct is refused (only voltage, empty, band-only,
 #      a third value field); H7 the projector's VALUE_FIELDS line still reads
 #      temp_c, load_pct. H7 reads $PROJECTOR_REPO/src/handlers/
-#      asset_element_telemetry.py; when PROJECTOR_REPO or CI is set it never
-#      skips (a missing file or an unset PROJECTOR_REPO in CI is a FAIL). With
-#      both unset it reads the sibling checkout and skips when that is absent.
+#      asset_element_telemetry.py; when PROJECTOR_REPO is set or CI is true it
+#      never skips (a missing file, or an unset PROJECTOR_REPO with CI=true, is a
+#      FAIL). Otherwise (CI unset, false or any other value) it reads the sibling
+#      checkout and skips when that is absent.
 # Each refusal render must fail and its stderr must name the offender.
 # ===========================================================================
 set -u
@@ -421,8 +422,8 @@ expect_fail "H6 third value field" "$TMP/H6.values.yaml" 'elementState.kinds.any
 if [ -n "${PROJECTOR_REPO:-}" ]; then
   PROJ="$PROJECTOR_REPO/src/handlers/asset_element_telemetry.py"
   H7_MODE=run
-elif [ -n "${CI:-}" ]; then
-  echo "FAIL H7: PROJECTOR_REPO is not set; in CI the projector checkout must be named"; FAIL=1
+elif [ "${CI:-}" = true ]; then
+  echo "FAIL H7: PROJECTOR_REPO is not set; with CI=true the projector checkout must be named"; FAIL=1
   H7_MODE=none
 else
   PROJ="$HERE/../../../openddil-projector/src/handlers/asset_element_telemetry.py"
