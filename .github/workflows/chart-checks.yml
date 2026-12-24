@@ -43,6 +43,7 @@ on:
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "scripts/tests/test_bundle_mounts_read_only.sh"
+      - "scripts/tests/test_read_only_root_writes.sh"
       - "scripts/tests/test_bundle_loader_security_context.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
@@ -78,6 +79,7 @@ on:
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "scripts/tests/test_bundle_mounts_read_only.sh"
+      - "scripts/tests/test_read_only_root_writes.sh"
       - "scripts/tests/test_bundle_loader_security_context.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
@@ -339,6 +341,11 @@ jobs:
       # fails the step: a skip would read green.
       - name: Bundle mounts read-only test
         run: bash scripts/tests/test_bundle_mounts_read_only.sh
+
+      # Containers with a read-only root write only where a writable mount covers. Exit 2 (no python with
+      # PyYAML) fails the step: a skip would read green.
+      - name: Read-only root writes test
+        run: bash scripts/tests/test_read_only_root_writes.sh
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
