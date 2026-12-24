@@ -1,6 +1,7 @@
 """The chart checks' scratch-file steps each keep their files in a folder of
-their own. Each step named in STEPS must open with the folder line and then
-the exit trap that removes the folder, and hold no /tmp name of its own. No
+their own. Each step named in STEPS must open with the folder line, set the
+exit trap that removes the folder before any later line uses the folder (the
+trap may remove named files too), and hold no /tmp name of its own. No
 other step may hold a fixed /tmp name either, except those in EXCEPTIONS.
 The runner's temp folder counts as /tmp: RUNNER_TEMP is allowed only in a
 listed step's folder line, so a fixed file written under it fails too.
@@ -10,10 +11,12 @@ leftovers, or a stale file from an earlier run on the same runner, and pass
 on it. The folder from mktemp is fresh and the trap removes it, on failure
 too.
 
-The produces declarations red-check still writes fixed names. Its own folder
-is a separate change, so it is a declared exception here, printed on every
-run. An exception that no longer applies fails, so it is removed rather than
-left to hide a later regression in that step.
+A step that cannot take its own folder yet may be a declared exception,
+printed on every run. The list is empty: the produces declarations red-check,
+the last one, now takes its folder from the render library and names no /tmp.
+An exception that no longer applies fails, so it is removed rather than left
+to hide a later regression in that step. A plant hands the check a stale
+exception, so that path stays able to fail while the list is empty.
 
 The check also runs on copies of the workflow with one fault planted in
 each, held in memory. Each copy must fail with its own message, so a check
@@ -41,13 +44,19 @@ STEPS = [
     "Mirror coverage red-check",
     "Mirror coverage red-check, pass 4",
     "Mirror coverage red-check, pass 5",
+    "Render tests filter Secrets red-check",
+    "Render guard temp folder red-check",
+    "Render guard Secret filter red-check",
+    "Render guard URL count red-check",
+    "Broker kind entity operator red-check",
 ]
-EXCEPTIONS = {
-    "Produces declarations red-check":
-        "writes fixed /tmp names; its own folder is a separate change",
-}
+EXCEPTIONS = {}
 FOLDER = re.compile(r'^t="\$\(mktemp -d "\$\{RUNNER_TEMP:-/tmp\}/[a-z-]+\.XXXXXX"\)"$')
 TRAP = "trap 'rm -rf \"$t\"' EXIT"
+# The trap may remove other named files first, as long as the folder goes last.
+TRAP_LINE = re.compile(r"""^trap '(?:[^']*; )?rm -rf "\$t"' EXIT$""")
+USES_FOLDER = re.compile(r"\$\{?t(?![A-Za-z0-9_])")
+NO_TRAP = "sets no trap that removes the folder before the folder's first use"
 
 
 def steps_of(doc):
@@ -62,8 +71,10 @@ def fixed_name(run):
     return "/tmp" in run or "RUNNER_TEMP" in run
 
 
-def check(doc):
+def check(doc, exceptions=None):
     """Return (failures, exceptions) for a parsed workflow."""
+    if exceptions is None:
+        exceptions = EXCEPTIONS
     fails, noted = [], []
     steps = steps_of(doc)
     by_name = {s.get("name"): s for s in steps}
@@ -75,8 +86,11 @@ def check(doc):
         lines = step["run"].splitlines()
         if not lines or not FOLDER.match(lines[0]):
             fails.append("%s: does not open with its own mktemp folder line" % name)
-        if len(lines) < 2 or lines[1] != TRAP:
-            fails.append("%s: its second line is not the trap that removes the folder" % name)
+        trap_at = next((i for i, l in enumerate(lines) if i and TRAP_LINE.match(l)), None)
+        first_use = next((i for i, l in enumerate(lines)
+                          if i and not TRAP_LINE.match(l) and USES_FOLDER.search(l)), None)
+        if trap_at is None or (first_use is not None and first_use < trap_at):
+            fails.append("%s: %s" % (name, NO_TRAP))
         if fixed_name("\n".join(lines[1:])) or (
                 lines and not FOLDER.match(lines[0]) and fixed_name(lines[0])):
             fails.append("%s: holds a fixed /tmp name" % name)
@@ -84,9 +98,9 @@ def check(doc):
         name = step.get("name")
         if "run" not in step or name in STEPS:
             continue
-        if name in EXCEPTIONS:
+        if name in exceptions:
             if fixed_name(step["run"]):
-                noted.append("%s: %s" % (name, EXCEPTIONS[name]))
+                noted.append("%s: %s" % (name, exceptions[name]))
             else:
                 fails.append("%s: is an exception but holds no fixed /tmp name; remove it "
                              "from EXCEPTIONS" % name)
@@ -99,7 +113,7 @@ def check(doc):
                              "so its trap is checked" % (name or "(unnamed step)"))
             else:
                 fails.append("%s: holds a fixed /tmp name" % (name or "(unnamed step)"))
-    for name in EXCEPTIONS:
+    for name in exceptions:
         if name not in by_name:
             fails.append("%s: is an exception but there is no such step; remove it "
                          "from EXCEPTIONS" % name)
@@ -149,7 +163,15 @@ def main():
         ("the folder line removed", STEPS[0], drop_line(0),
          "%s: does not open with its own mktemp folder line" % STEPS[0]),
         ("the trap line removed", STEPS[0], drop_line(1),
-         "%s: its second line is not the trap that removes the folder" % STEPS[0]),
+         "%s: %s" % (STEPS[0], NO_TRAP)),
+        ("a trap that leaves the folder", STEPS[0],
+         lambda s: s.update(run="\n".join([("trap 'rm -f \"$t/x\"' EXIT" if TRAP_LINE.match(l) else l)
+                                           for l in s["run"].splitlines()]) + "\n"),
+         "%s: %s" % (STEPS[0], NO_TRAP)),
+        ("the trap moved below the folder's first use", STEPS[0],
+         lambda s: s.update(run="\n".join([l for l in s["run"].splitlines() if not TRAP_LINE.match(l)]
+                                          + [TRAP]) + "\n"),
+         "%s: %s" % (STEPS[0], NO_TRAP)),
         ("a fixed name in a listed step", STEPS[1],
          lambda s: s.update(run=s["run"] + "echo x > /tmp/planted.log\n"),
          "%s: holds a fixed /tmp name" % STEPS[1]),
@@ -172,10 +194,15 @@ def main():
         plants.append(("the exception's fixed names removed", name,
                        lambda s: s.update(run=s["run"].replace("/tmp", "$t")),
                        "%s: is an exception but holds no fixed /tmp name" % name))
+    # A stale exception: an unlisted step with no fixed name, declared anyway.
+    stale = {unlisted: "planted"}
+    plants.append(("a stale exception", unlisted, lambda s: None,
+                   "%s: is an exception but holds no fixed /tmp name" % unlisted))
     plant_fail = 0
     for label, step, edit, want in plants:
         try:
-            got, _ = check(planted(doc, step, edit))
+            got, _ = check(planted(doc, step, edit),
+                           stale if label == "a stale exception" else None)
         except LookupError:
             print("FAIL plant (%s): no step %r to plant in" % (label, step))
             plant_fail = 1
