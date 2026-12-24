@@ -1,7 +1,7 @@
 name: Script tests
 
-# Shell tests under scripts/tests that no other workflow runs. Each one here was run
-# behind the same stand-ins this job installs, passed, and called none.
+# Shell and Python tests under scripts/tests that no other workflow runs. Each one here
+# was run behind the same stand-ins this job installs, passed, and called none.
 #
 # These programs are stand-ins, first on PATH: the cluster, broker and database clients
 # (kubectl, rpk, psql), the container tools (docker, podman), the remote shell and copy
@@ -60,7 +60,11 @@ name: Script tests
 #     test_reset_restate_kill.sh (10), test_reset_writer_census.sh (10), and
 #     test_restart_exercise.sh (30, from its three knob cases, which source the script).
 #   test_reset_simulator_discovery.sh defines a kubectl function of its own first, calls
-#   no stand-in, and runs here.
+#   no stand-in, and runs here. With that change merged in, each of the fifteen passes
+#   behind these stand-ins and calls none, and is wired with that change.
+# - test_tier_feed_scope.py: fails on its own and calls nothing. Its real-file case expects
+#   only three topics to name tiers in scripts/declared-idle-topics.yaml; the expectation
+#   predates element-band-events naming its tiers.
 # - Render tests that write the whole chart render, Secret documents included, to a
 #   file of their own (the line of the first such write):
 #     test_electric_max_shapes_render.sh:45, test_element_state_render.sh:45,
@@ -280,16 +284,18 @@ jobs:
             not_ready "KUBECONFIG names $k/$c, which exists" env KUBECONFIG="$k/$c" bash "$ready" "$d"
           done
           rm -r "$k"
-          # The runner script passes a test that runs clean behind the stand-ins, its own stub
-          # in front of them, gives a failing test's code, and refuses or fails each way it
-          # names, each with its reason. A plant writes to a stand-in file for GITHUB_PATH, so
-          # the steps after this one are not changed.
+          # The runner script, for shell and Python tests, passes a test that runs clean behind
+          # the stand-ins, its own stub in front of them, gives a failing test's code, and
+          # refuses or fails each way it names, each with its reason. A plant writes to a
+          # stand-in file for GITHUB_PATH, so the steps after this one are not changed.
           w=scripts/tests/run-behind-stand-ins.sh pl="$(mktemp -d)"
           plant() { printf '%s\n' "$2" > "$pl/$1.sh"; }
+          plantpy() { printf '%s\n' "$2" > "$pl/$1.py"; }
           behind() { # <exit> <reason> <plant>
-            local want="$1" why="$2" out rc=0
+            local want="$1" why="$2" out rc=0 f="$pl/$3.sh"
+            [ -f "$f" ] || f="$pl/$3.py"
             out="$(GITHUB_PATH="$pl/later" PLANT_LOG="$log" PLANT_LATER="$pl/later" PLANT_DIR="$pl" \
-              bash "$w" "$d" "$log" "$pl/$3.sh" 2>&1 > /dev/null)" || rc=$?
+              bash "$w" "$d" "$log" "$f" 2>&1 > /dev/null)" || rc=$?
             [ -f "$log" ] || : > "$log"
             [ "$rc" = "$want" ] && printf '%s\n' "$out" | grep -qF -- "$why" \
               || fail "the runner script did not give $want with: $why, for the $3 plant (exit $rc: $out)"
@@ -352,6 +358,27 @@ jobs:
             behind 2 "takes PATH out" "$p"
           done
           behind 0 "" nearname
+          plantpy pyclean 'print("ok")'
+          plantpy pyfails 'import sys; sys.exit(3)'
+          plantpy pycall 'import os; os.system("kubectl get pods")'
+          plantpy pysubproc 'import subprocess; subprocess.run(["kubectl", "get", "pods"])'
+          plantpy pyfull 'import subprocess; subprocess.run(["/usr/local/bin/kubectl", "version"])'
+          plantpy pyenviron 'import os; os.environ["PATH"] = "/usr/bin"'
+          plantpy pypop 'import os; os.environ.pop("PATH")'
+          plantpy pyputenv 'import os; os.putenv("PATH", "/usr/bin")'
+          plantpy pyenvkw 'import subprocess; subprocess.run(["getent", "--version"], env={})'
+          plantpy pynear 'import os; print(os.environ.get("PATH_SAVED"))'
+          plantpy pynearpre 'import os; print(os.environ.get("PYTHONPATH"))'
+          behind 0 "" pyclean
+          behind 3 "" pyfails
+          behind 1 "1 call(s) reached a refusing stand-in" pycall
+          behind 1 "the refusal log and the step's own record differ" pysubproc
+          behind 2 "names a stand-in's program by a full path" pyfull
+          for p in pyenviron pypop pyputenv pyenvkw; do
+            behind 2 "changes the environment a program is looked for in" "$p"
+          done
+          behind 0 "" pynear
+          behind 0 "" pynearpre
           rm -r "$pl"
           : > "$log"
 
@@ -375,6 +402,8 @@ jobs:
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_require_cluster_incluster.sh
       - name: test_reset_simulator_discovery
         run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_reset_simulator_discovery.sh
+      - name: test_tier_feed_profiled
+        run: bash scripts/tests/run-behind-stand-ins.sh "$RUNNER_TEMP/refuse-bin" "$RUNNER_TEMP/refused.log" scripts/tests/test_tier_feed_profiled.py
 
       - name: No test called a stand-in
         if: always()

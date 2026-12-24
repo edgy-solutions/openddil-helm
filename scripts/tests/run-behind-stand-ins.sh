@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs one test behind the refusing stand-ins, and fails unless it ran clean behind them.
 # usage: run-behind-stand-ins.sh <stand-in folder> <refusal log> <test>
+# The test is a shell test, run under bash, or a Python test (.py), run under python3 -B.
 #
 # Before the test, exit 2, naming why, and the test is not run, unless:
 # - stand-ins-ready.sh passes: the folder is first on PATH, each program resolves to its
@@ -10,7 +11,11 @@
 #   declare or typeset +x, with other options or names before PATH, after --, or with
 #   PATH in quotes), names no stand-in's program by a full path, and runs no program under
 #   env -i or command -p. Each of those reaches the real program past the stand-ins: with
-#   PATH unset or out of the environment, a program is looked for on a default path.
+#   PATH unset or out of the environment, a program is looked for on a default path;
+# - for a Python test, no line outside its comments names PATH as a whole word on a line
+#   that also holds environ, putenv or unsetenv, or passes an env= argument. Each of those
+#   changes the environment a program is looked for in, so it may be looked for on a
+#   default path.
 #
 # The test runs with GITHUB_PATH, GITHUB_ENV, GITHUB_OUTPUT, GITHUB_STATE and
 # GITHUB_STEP_SUMMARY unset. A stand-in it reaches writes its line to the log and to
@@ -22,6 +27,8 @@
 #   means this is seen even when the log held nothing;
 # - the two records differ: a call reached a stand-in with descriptor 198 closed, or its
 #   line is missing from the log;
+#   Python's subprocess closes inherited descriptors by default, so a call a Python test
+#   makes through it is not in the step's own record and fails as the two records differing;
 # - the step's GITHUB_PATH or GITHUB_ENV file changed, which would change PATH or the
 #   environment of the steps after this one.
 # Otherwise it exits with the test's own code.
@@ -36,7 +43,9 @@
 # - PATH set by eval or by printf -v;
 # - PATH taken away with its name written with a backslash or built from parts, or held in
 #   a variable (unset "$name");
-# - a stand-in overwritten while the test runs.
+# - a stand-in overwritten while the test runs;
+# - for a Python test, a PATH or an environment built in a variable and passed later, or
+#   set through a module other than os.
 # A process the test leaves running with descriptor 198 open keeps this script waiting
 # until the job's time limit.
 set -u
@@ -75,13 +84,23 @@ m="$(printf '%s\n' "$code" | grep -n -m 1 -E "(^|[^-A-Za-z0-9_.\$}/])/([A-Za-z0-
 m="$(printf '%s\n' "$code" | grep -n -m 1 -E '(^|[^-A-Za-z0-9_])(env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[A-Za-z]*i[A-Za-z]*|--ignore-environment)|command[[:space:]]+-[A-Za-z]*p)([[:space:]]|$)')" \
   && no "$t:${m%%:*} runs a program under env -i or command -p: ${m#*:}"
 
+case "$t" in
+  *.py)
+    m="$(printf '%s\n' "$code" | grep -n -m 1 -E "((^|[^A-Za-z0-9_])$p.*(environ|putenv|unsetenv)|(environ|putenv|unsetenv).*[^A-Za-z0-9_]$p)")" \
+      && no "$t:${m%%:*} changes the environment a program is looked for in, so it may be looked for on a default path: ${m#*:}"
+    m="$(printf '%s\n' "$code" | grep -n -m 1 -E '(^|[^A-Za-z0-9_])env[[:space:]]*=[^=]')" \
+      && no "$t:${m%%:*} changes the environment a program is looked for in, so it may be looked for on a default path: ${m#*:}"
+    ;;
+esac
+
 printf -- '--- before %s\n' "$t" >> "$log"
 id0="$(stat -c %d:%i "$log")" size="$(stat -c %s "$log")" sum0="$(cksum < "$log")"
 fc() { local f; for f in "${GITHUB_PATH:-}" "${GITHUB_ENV:-}"; do [ -z "$f" ] || cksum "$f" 2>&1; done; }
 fc0="$(fc)"
 exec 3>&1 4>&2
+case "$t" in *.py) run=(python3 -B) ;; *) run=(bash) ;; esac
 rec="$(env -u GITHUB_PATH -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
-  bash "$t" 198>&1 1>&3 2>&4 3>&- 4>&-; echo "rc $?")"
+  "${run[@]}" "$t" 198>&1 1>&3 2>&4 3>&- 4>&-; echo "rc $?")"
 exec 3>&- 4>&-
 last="${rec##*$'\n'}" calls=
 [ "$last" = "$rec" ] || calls="${rec%$'\n'*}"
