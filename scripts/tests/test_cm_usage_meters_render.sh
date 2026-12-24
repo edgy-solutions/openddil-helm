@@ -12,7 +12,8 @@
 #      /usage-meters, and one /usage-meters mount (bundle-shared, subPath
 #      usage-meters, readOnly true).
 #   5. enabled: every pod with a cm-service container has one bundle-loader
-#      init step copying contracts/ontology to usage-meters, and still copies
+#      init step copying contracts/ontology to usage-meters, nothing else
+#      copied there (no deployment overlay), and still copies
 #      contracts/gen/python and contracts/baselines.
 #   6. enabled (also with the failure-episodes backfill on): no container not
 #      named cm-service has the env or a /usage-meters mount.
@@ -20,6 +21,12 @@
 #      Deployments holding a cm-service container.
 #   8. enabled: the /proto and /baselines mounts and CM_BASELINES_DIR of every
 #      cm-service container equal the default render's.
+#   9. the loader pin follows the folders a pod copies. With an earlier bundle
+#      listed whose proto and baselines equal today's and whose
+#      contracts/ontology differs: value off, every cm-service pod's loader
+#      stays at the earlier bundle; value on, it moves to the current one. With
+#      contracts/ontology equal as well, it stays at the earlier bundle with
+#      the value on.
 #
 # Secret documents are dropped before anything else. Output is object names,
 # counts and PASS/FAIL lines. Nothing rendered is written anywhere.
@@ -46,7 +53,7 @@ json.dump(docs, sys.stdout, sort_keys=True)
 '
 
 READER='
-import json, sys
+import json, re, sys
 def load(p):
     with open(p) as f:
         return json.load(f)
@@ -89,6 +96,10 @@ def cm_ctrs(docs):
 def cp_count(p, src, dst):
     needle = "cp -r " + chr(34) + "/bundle/" + src + chr(34) + " " + chr(34) + "/shared/" + dst + chr(34)
     return sum(" ".join(c.get("command", [])).count(needle) for c in ctrs(p) if c["name"] == "bundle-loader")
+def copied_to(p, dst):
+    txt = " ".join(" ".join(c.get("command", [])) for c in ctrs(p) if c["name"] == "bundle-loader")
+    q = chr(34)
+    return re.findall("cp -r " + q + "/bundle/([^" + q + "]+)" + q + " " + q + "/shared/" + dst + "/?" + q, txt)
 def loader_count(p):
     return sum(1 for c in ctrs(p) if c["name"] == "bundle-loader")
 
@@ -120,9 +131,10 @@ for k, (p, c) in sorted(ce.items()):
 # 5
 for k, (p, c) in sorted(ce.items()):
     ok = (loader_count(p) == 1 and cp_count(p, "contracts/ontology", "usage-meters") == 1
+          and copied_to(p, "usage-meters") == ["contracts/ontology"]
           and cp_count(p, "contracts/gen/python", "proto") == 1
           and cp_count(p, "contracts/baselines", "baselines") == 1)
-    check(ok, "5: " + k[1] + ": one bundle-loader copies ontology to usage-meters once, and still proto and baselines")
+    check(ok, "5: " + k[1] + ": one bundle-loader copies ontology to usage-meters once and nothing else there, and still proto and baselines")
 
 # 6
 for label, docs in (("enabled", enabled), ("enabled with backfill", backfill)):
@@ -176,5 +188,62 @@ done
 
 "$PY" -c "$READER" <(printf '%s' "$D_DEF") <(printf '%s' "$D_ON") <(printf '%s' "$D_BF") "default=$H_DEF" "false=$H_FALSE"
 rc=$?
+
+# 9. Pinned mode: the current bundle NOW, one earlier bundle THEN.
+NOW="sha256:$(printf 'b%.0s' $(seq 64))"
+THEN="sha256:$(printf 'a%.0s' $(seq 64))"
+# Every src any bundle-loader copies: pinned mode refuses a render whose content
+# digests miss one. The same list as test_bundle_loader_pinning.sh.
+SRCS="contracts/proto demo/cm-intake.yaml demo/declaration-intake.yaml demo/policy/.manifest demo/policy/releasability.rego demo/gateway contracts/ontology demo/ontology contracts/baselines demo/policy/realm-openddil.json demo/policy/users.yaml demo/policy/destinations.yaml agents/hub/restate_hub.py contracts/bootstrap contracts/gen/python contracts/gen/python/openddil demo/dynamic-mappings demo/exercise demo/openddil-base-connect.yaml stack/electric stack/schema agents/algorithms"
+paths_json() {  # <digest for contracts/ontology>: every other src gets one fixed digest
+  local out="" src h
+  for src in $SRCS; do
+    h="same"; [ "$src" = "contracts/ontology" ] && h="$1"
+    out="$out${out:+,}\"$src\":\"$h\""
+  done
+  printf '{%s}' "$out"
+}
+CUR="$(paths_json o2)"
+OLD_DIFF="$(paths_json o1)"
+OLD_SAME="$CUR"
+pinned() {  # <earlier bundle's paths> [more helm arguments]
+  local old="$1"; shift
+  render --set "bundle.image.digest=$NOW" --set "bundle.contentDigests.bundleDigest=$NOW" \
+    --set-json "bundle.contentDigests.paths=$CUR" \
+    --set-json "bundle.contentDigestHistory=[{\"bundleDigest\":\"$THEN\",\"paths\":$old}]" "$@" | "$PY" -c "$DUMP"
+}
+P_OFF="$(pinned "$OLD_DIFF")"
+P_ON="$(pinned "$OLD_DIFF" "${ON[@]}")"
+P_SAME="$(pinned "$OLD_SAME" "${ON[@]}")"
+for v in "$P_OFF" "$P_ON" "$P_SAME"; do
+  if [ -z "$v" ] || [ "$v" = "[]" ]; then echo "FAIL: a pinned render came back empty"; exit 1; fi
+done
+PINNED='
+import json, sys
+def load(p):
+    with open(p) as f:
+        return json.load(f)
+now, then = sys.argv[4], sys.argv[5]
+fail = 0
+def loaders(docs):
+    out = {}
+    for d in docs:
+        t = ((d.get("spec") or {}).get("template") or {}).get("spec")
+        if not isinstance(t, dict) or not any(c["name"] == "cm-service" for c in t.get("containers", [])):
+            continue
+        out[d["metadata"]["name"]] = [c["image"] for c in t.get("initContainers", []) if c["name"] == "bundle-loader"]
+    return out
+for label, path, want, other in (
+        ("ontology changed, value off: loader at the earlier bundle", sys.argv[1], then, now),
+        ("ontology changed, value on: loader at the current bundle", sys.argv[2], now, then),
+        ("ontology unchanged, value on: loader at the earlier bundle", sys.argv[3], then, now)):
+    got = loaders(load(path))
+    bad = sorted(n for n, imgs in got.items() if len(imgs) != 1 or want not in imgs[0] or other in imgs[0])
+    ok = len(got) >= 2 and not bad
+    print(("PASS " if ok else "FAIL ") + "9: " + label + ": " + str(len(got)) + " cm-service pods, " + str(len(bad)) + " elsewhere " + str(bad))
+    fail += not ok
+sys.exit(1 if fail else 0)
+'
+"$PY" -c "$PINNED" <(printf '%s' "$P_OFF") <(printf '%s' "$P_ON") <(printf '%s' "$P_SAME") "$NOW" "$THEN" || rc=1
 if [ "$rc" = 0 ]; then echo; echo "test_cm_usage_meters_render.sh: ALL PASS"; exit 0
 else echo; echo "test_cm_usage_meters_render.sh: SOME FAILED"; exit 1; fi

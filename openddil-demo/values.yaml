@@ -998,7 +998,9 @@ cmService:
   # read-only mount at /usage-meters and CM_USAGE_METERS_DIR names it;
   # cm-service then stops at start if that folder holds no readable
   # usage_meters.yaml, so turn it on only with a bundle that carries the file
-  # and a cm-service image that reads the variable.
+  # and a cm-service image that reads the variable. With a pinned bundle, the
+  # cm-service loader then follows that folder too: a bundle bump that changes
+  # any file in it restarts the cm-service pods.
   usageMeters:
     enabled: false
   # One-shot backfill of failure-episodes from AssetCM state and export files.
