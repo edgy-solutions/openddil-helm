@@ -31,16 +31,22 @@
 #   reasonless   an allow-list entry with no reason, or only blanks, must be refused;
 #                so must an entry that normalises to / (it would cover every path).
 #   volumes      a secret, configMap, projected and downwardAPI volume mounted
-#                readOnly: false must still be reported as read-only; an emptyDir
-#                control must report no write.
+#                readOnly: false must still be reported as read-only, and so must a
+#                persistentVolumeClaim or csi volume whose source says readOnly: true;
+#                an emptyDir control and a plain claim control must report no write.
 #   climb        a write to /shared/../outside/x must be judged as /outside/x.
 #   unrendered   a chart copy whose helper has a line that will not parse must be
 #                refused as "did not render", never counted as caught; the plants
 #                and empty-render checks refuse an unrendered copy the same way,
 #                and the form controls need the reader's READ line.
 #   ampersand    &> and &>> redirects must be caught; 2>&1 >&2 must not be.
+#   dup-redirect >& and >| redirects, and a write after a single & (background),
+#                must be caught.
+#   controls     each control is read in the main shell so a failure fails the run;
+#                a self-check proves the helper can fail, and the malformed-document
+#                check proves the reader ran (a stand-in reader must not pass it).
 #
-# Written paths are the target of: a redirect (> >> &> &>>), tee, mkdir, touch, install,
+# Written paths are the target of: a redirect (> >> >& >| &> &>>), tee, mkdir, touch, install,
 # ln -s, tar -C, --directory, and the last argument of cp, mv and rsync.
 # Whole-line shell comments are ignored. The allow list holds paths the image
 # provides writable, each with its reason, and must be empty unless a case
@@ -50,10 +56,15 @@
 # checks need live under this test's temp folder, removed on exit.
 # Override the chart with CHART=<dir>.
 #
-# Limits: not read: sed -i, dd of=, curl -o, cp -t, brace groups, and a script
-# given to sh -c with arguments after it. A path built at run time, or written inside a mounted script file,
+# Limits: not read: sed -i, dd of=, curl -o and curl --output, wget -O, truncate,
+# hard links (ln without -s), cp -t, brace groups, and a script
+# given to sh -c with arguments after it. A wrapper command (env, xargs, timeout,
+# nice, su -c, find -exec) is not looked through: its inner command is not read.
+# A mount with a subPath is taken to cover its whole folder. A path that holds a
+# variable is not judged; writes under /dev and /proc are skipped.
+# A path built at run time, or written inside a mounted script file,
 # is not read; a relative path is not judged; only the three values sets
-# above are rendered. Commands are split on ; | && || ( ) and backticks
+# above are rendered. Commands are split on ; | && || a single & ( ) and backticks
 # even inside quotes, so a quoted string that looks like a write (echo
 # "a; mkdir /x") is reported as one: a false failure, never a missed write.
 # Counts are per container in the render stream: an object rendered twice
@@ -182,8 +193,8 @@ def covering(path, mounts):
 
 SHELLS = ("sh", "bash", "ash", "dash", "zsh")
 PREFIX = ("sudo", "exec", "then", "do", "else", "if", "!", "time", "command", "nohup")
-REDIR = re.compile(r"(?:(?<![-=>&])\d*|&)>>?[ \t]*[\"\x27]?(/[^\s\"\x27|;&)<>]*)")
-REDIR_STRIP = re.compile(r"(?:(?<![-=>&])\d*|&)>>?[ \t]*&?\S+")
+REDIR = re.compile(r"(?:(?<![-=>&])\d*|&)(?:>>|>[&|]?)[ \t]*[\"\x27]?(/[^\s\"\x27|;&)<>]*)")
+REDIR_STRIP = re.compile(r"(?:(?<![-=>&])\d*|&)(?:>>|>[&|]?)[ \t]*\S+")
 DIRFLAG = re.compile(r"--directory(?:=|[ \t]+)[\"\x27]?(/[^\s\"\x27]+)")
 
 def words_of(seg):
@@ -203,7 +214,7 @@ def scan(text, writes, mk):
         writes.add(m.group(1))
     for line in text.splitlines():
         line = REDIR_STRIP.sub(" ", line)
-        for seg in re.split(r"&&|\|\||[;|()`]", line):
+        for seg in re.split(r"&&|\|\||(?<![&<>])&(?![&>])|[;|()`]", line):
             words = words_of(seg)
             while True:
                 while words and (re.match(r"^\w+=", words[0]) or words[0] in PREFIX):
@@ -278,8 +289,15 @@ for src, d in docs:
         # A secret, configMap, projected or downwardAPI volume is read-only whatever the
         # mount flag says; any other type, or a volume not found, follows the flag.
         vols = {v.get("name"): v for v in pod.get("volumes") or [] if isinstance(v, dict)}
+        def src_ro(v):
+            # the volume source: its one non-name key, when its value is a mapping with readOnly: true
+            for k, val in (v or {}).items():
+                if k != "name" and isinstance(val, dict) and val.get("readOnly") is True:
+                    return True
+            return False
         mounts = [(norm(m.get("mountPath", "")),
-                   m.get("readOnly") is True or any(k in (vols.get(m.get("name")) or {}) for k in RO_VOLUME_KEYS))
+                   m.get("readOnly") is True or any(k in (vols.get(m.get("name")) or {}) for k in RO_VOLUME_KEYS)
+                   or src_ro(vols.get(m.get("name"))))
                   for m in c.get("volumeMounts") or []]
         env = {e["name"]: e.get("value") for e in c.get("env") or [] if "value" in e}
         parts = [" ".join(str(a) for a in (c.get("command") or []) + (c.get("args") or []))]
@@ -491,6 +509,9 @@ FORMS=(
   'rsync|rsync -a /shared/a /outside/rsync'
   'amp-redirect|echo x &> /outside/amp-redirect'
   'amp-append|echo x &>> /outside/amp-append'
+  'dup-redirect|echo x >& /outside/dup-redirect'
+  'clobber|echo x >| /outside/clobber'
+  'background|cp /shared/a /outside/background & mkdir /shared/b'
 )
 for f in "${FORMS[@]}"; do
   n="${f%%|*}"; cmd="${f#*|}"
@@ -512,10 +533,32 @@ control_result() {  # $1 = label, $2 = READ case name, stdin = reader output (2>
     echo "PASS red $1: caught"
   fi
 }
-form_doc 'echo x > /outside/x' false /shared false | "$PY" -c "$READER" form-control 2>&1 | control_result "form control"
-form_doc 'echo x 2>&1 >&2' true /shared false | "$PY" -c "$READER" form-stderr-dup 2>&1 | control_result "form stderr-dup control"
-printf 'kind: [unclosed\n' | "$PY" -c "$READER" form-malformed 2>&1 | read_n | grep -q . && r=1 || r=0
-if [ "$r" = 0 ]; then echo "PASS red malformed form document: no READ line"; else echo "FAIL red malformed form document: read as a document"; FAIL=1; fi
+# each control is fed by a process substitution, so the helper runs in the main shell and its FAIL=1 survives
+control_result "form control" < <(form_doc 'echo x > /outside/x' false /shared false | "$PY" -c "$READER" form-control 2>&1)
+control_result "form stderr-dup control" < <(form_doc 'echo x 2>&1 >&2' true /shared false | "$PY" -c "$READER" form-stderr-dup 2>&1)
+# the helper must be able to fail the run: feed it a read workload that reports a write, and see FAIL set
+SAVED_FAIL="$FAIL"; FAIL=0
+control_result "control self-check" <<< $'READ x: 1 workload objects\nFAIL x: c writes /p, which no mount covers' >/dev/null
+[ "$FAIL" = 1 ]; r=$?
+FAIL="$SAVED_FAIL"
+red_result "control self-check" "$r"
+# a malformed document passes only when the reader ran: non-zero exit, a YAML parse error, no READ line
+malformed_result() {  # $1 = label, rest = the reader command
+  local label="$1" out rc; shift
+  out="$(printf 'kind: [unclosed\n' | "$@" 2>&1)"; rc=$?
+  if [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -qE 'yaml\.(scanner|parser)|ScannerError|ParserError' \
+     && [ -z "$(printf '%s\n' "$out" | read_n)" ]; then
+    echo "PASS red $label: refused"
+  else
+    echo "FAIL red $label: not refused"; FAIL=1
+  fi
+}
+malformed_result "malformed form document" "$PY" -c "$READER" form-malformed
+SAVED_FAIL="$FAIL"; FAIL=0
+malformed_result "malformed stand-in" "$PY" -c 'pass' >/dev/null
+[ "$FAIL" = 1 ]; r=$?
+FAIL="$SAVED_FAIL"
+red_result "malformed check needs the reader" "$r"
 
 # volume types: a secret, configMap, projected or downwardAPI volume is read-only whatever the mount's flag says
 for vf in 'secret|secret: {secretName: x}' 'configMap|configMap: {name: x}' \
@@ -525,7 +568,13 @@ for vf in 'secret|secret: {secretName: x}' 'configMap|configMap: {name: x}' \
   form_doc 'echo x > /cfg/f' true /cfg false "${vf#*|}" | "$PY" -c "$READER" "form-vol-$vn" 2>&1 | grep -qF 'writes /cfg/f under read-only mount /cfg'
   red_result "form volume $vn" $?
 done
-form_doc 'echo x > /cfg/f' true /cfg false 'emptyDir: {}' | "$PY" -c "$READER" form-vol-emptyDir 2>&1 | control_result "form volume emptyDir control"
+for vf in 'claim|persistentVolumeClaim: {claimName: x, readOnly: true}' 'csi|csi: {driver: x.example.invalid, readOnly: true}'; do
+  vn="${vf%%|*}"
+  form_doc 'echo x > /cfg/f' true /cfg false "${vf#*|}" | "$PY" -c "$READER" "form-vol-$vn" 2>&1 | grep -qF 'writes /cfg/f under read-only mount /cfg'
+  red_result "form volume $vn" $?
+done
+control_result "form volume emptyDir control" < <(form_doc 'echo x > /cfg/f' true /cfg false 'emptyDir: {}' | "$PY" -c "$READER" form-vol-emptyDir 2>&1)
+control_result "form volume claim control" < <(form_doc 'echo x > /cfg/f' true /cfg false 'persistentVolumeClaim: {claimName: x}' | "$PY" -c "$READER" form-vol-claim-control 2>&1)
 
 # normalised paths: a climb out of a writable mount is judged where it lands
 form_doc 'echo x > /shared/../outside/climb' true /shared false | "$PY" -c "$READER" form-climb 2>&1 | grep -qE 'writes /outside/climb .*which no mount covers'
