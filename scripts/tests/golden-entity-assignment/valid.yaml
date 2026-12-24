@@ -122,6 +122,9 @@ spec:
               mkdir -p "/shared/ontology"
               cp -r "/bundle/demo/ontology/." "/shared/ontology/"
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -202,9 +205,16 @@ spec:
             failureThreshold: 4
             timeoutSeconds: 5
           volumeMounts:
+            # Both bundle mounts are read-only. /proto is on the import path,
+            # and a writable one would let the process leave bytecode folders
+            # in the tree the bundle-loader replaces: the loader runs as its
+            # own user and cannot remove a folder another user filled, so its
+            # next run in this pod would fail. /ontology is only read; the
+            # appearance table below is mounted over a file the bundle ships.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             # The init container COPIES the ontology into the shared volume;
             # this is what makes it visible to the process. Both halves are
             # required and only one of them is obvious — adding the copy alone
@@ -213,6 +223,7 @@ spec:
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: ingest-spool
               mountPath: /var/spool/ingest
           resources:
@@ -353,6 +364,9 @@ spec:
               mkdir -p "/shared/ontology"
               cp -r "/bundle/demo/ontology/." "/shared/ontology/"
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -433,9 +447,16 @@ spec:
             failureThreshold: 4
             timeoutSeconds: 5
           volumeMounts:
+            # Both bundle mounts are read-only. /proto is on the import path,
+            # and a writable one would let the process leave bytecode folders
+            # in the tree the bundle-loader replaces: the loader runs as its
+            # own user and cannot remove a folder another user filled, so its
+            # next run in this pod would fail. /ontology is only read; the
+            # appearance table below is mounted over a file the bundle ships.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             # The init container COPIES the ontology into the shared volume;
             # this is what makes it visible to the process. Both halves are
             # required and only one of them is obvious — adding the copy alone
@@ -444,6 +465,7 @@ spec:
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: ingest-spool
               mountPath: /var/spool/ingest
           resources:
@@ -584,6 +606,9 @@ spec:
               mkdir -p "/shared/ontology"
               cp -r "/bundle/demo/ontology/." "/shared/ontology/"
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -664,9 +689,16 @@ spec:
             failureThreshold: 4
             timeoutSeconds: 5
           volumeMounts:
+            # Both bundle mounts are read-only. /proto is on the import path,
+            # and a writable one would let the process leave bytecode folders
+            # in the tree the bundle-loader replaces: the loader runs as its
+            # own user and cannot remove a folder another user filled, so its
+            # next run in this pod would fail. /ontology is only read; the
+            # appearance table below is mounted over a file the bundle ships.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             # The init container COPIES the ontology into the shared volume;
             # this is what makes it visible to the process. Both halves are
             # required and only one of them is obvious — adding the copy alone
@@ -675,6 +707,7 @@ spec:
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: ingest-spool
               mountPath: /var/spool/ingest
           resources:

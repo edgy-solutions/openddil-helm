@@ -154,9 +154,14 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/openddil/logistics-sim
+            # Both bundle mounts are read-only, as they are for every other
+            # reader of the volume: nothing here is known to write them, and
+            # a writable /proto on the import path would leave bytecode
+            # folders in the tree the bundle-loader replaces.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             # Mount ontology/ at /ontology so aliases.py finds
             # platform_variant_aliases.yaml at the default path. The
             # customer overlay's overlay file replaces the bundle's
@@ -166,6 +171,7 @@ spec:
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
           resources:
             {{- toYaml $cfg.resources | nindent 12 }}
       volumes:

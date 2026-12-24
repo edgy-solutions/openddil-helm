@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ===========================================================================
 # test_bundle_loader_security_context.sh -- offline render proof that every
-# bundle-loader init container (openddil.bundleInit) drops all capabilities,
-# allows no privilege escalation and has a read-only root filesystem.
+# bundle-loader init container (openddil.bundleInit) runs as user and group
+# 65534 and not as root, drops all capabilities, allows no privilege
+# escalation and has a read-only root filesystem.
 #
 # Four renders between them reach every pod that includes the helper:
 #   default  the chart's own values;
@@ -29,6 +30,11 @@
 #      with a comment line written before each site; a site whose comment
 #      never comes out is not reached. In each pod the number of loader
 #      comments equals the number of bundle-loaders.
+#   E. in each pod the bundle-loaders come before every other init container
+#      that mounts the volume they fill. The loader is not root, so it can
+#      write a destination only in a folder it made itself or in the
+#      volume's top folder; an earlier container that made a folder there
+#      as another user would stop it.
 #
 # helm's stdout goes straight through a Python filter that drops every
 # `kind: Secret` document. Nothing unfiltered is written to disk.
@@ -91,7 +97,8 @@ YAML
 echo "releasability: { enabled: true }" > "$TMP/hq.yaml"
 
 # helm stdout -> filter: JSON {"<Kind>/<name>": {"sc": [the loader's
-# securityContext, one per loader]}} for each pod
+# securityContext, one per loader], "order": [the name of each init container
+# that mounts the loader's volume, in the order they run]}} for each pod
 # template with a bundle-loader. Secrets are dropped in the pipe.
 FILTER="$TMP/filter.py"
 cat > "$FILTER" <<'PYEOF'
@@ -113,7 +120,11 @@ for doc in re.split(r"(?m)^---\s*$", text):
         # and case C can name it.
         while key in out:
             key += "#again"
-        out[key] = {"sc": [c.get("securityContext") for c in lds]}
+        vols = set(m.get("name") for c in lds for m in (c.get("volumeMounts") or [])
+                   if m.get("mountPath") == "/shared")
+        out[key] = {"sc": [c.get("securityContext") for c in lds],
+                    "order": [c.get("name") for c in t["spec"]["initContainers"]
+                              if any(m.get("name") in vols for m in (c.get("volumeMounts") or []))]}
 print(json.dumps(out, sort_keys=True))
 PYEOF
 
@@ -387,7 +398,8 @@ JSON
 "$PY" - "$TMP" <<'PYEOF'
 import sys, json, os, re
 tmp = sys.argv[1]
-want_sc = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+want_sc = {"runAsNonRoot": True, "runAsUser": 65534, "runAsGroup": 65534,
+           "allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
            "capabilities": {"drop": ["ALL"]}}
 want = json.load(open(os.path.join(tmp, "want.json")))
 fail = 0
@@ -402,11 +414,23 @@ for r in ("default", "hq", "wide", "tiers"):
     elif bad:
         print("FAIL: B: %s: %d loader(s) without the context: %s" % (r, len(bad), ", ".join(bad))); fail = 1
     else:
-        print("PASS: B: %s: all %d pods' bundle-loaders drop ALL, no escalation, read-only root" % (r, len(got)))
+        print("PASS: B: %s: all %d pods' bundle-loaders run as 65534, drop ALL, no escalation, read-only root" % (r, len(got)))
     if sorted(got) == sorted(want[r]):
         print("PASS: C: %s: the %d pods are the pinned list" % (r, len(got)))
     else:
         print("FAIL: C: %s: extra %s, missing %s" % (r, sorted(set(got) - set(want[r])), sorted(set(want[r]) - set(got)))); fail = 1
+    late = []
+    for k, v in sorted(got.items()):
+        order = v.get("order") or []
+        n = order.count("bundle-loader")
+        if n == 0 or order[:n] != ["bundle-loader"] * n:
+            late.append("%s (%s)" % (k, ", ".join(order) or "no loader mounts the volume"))
+    if not got:
+        pass
+    elif late:
+        print("FAIL: E: %s: %d pod(s) where a bundle-loader does not come first: %s" % (r, len(late), "; ".join(late))); fail = 1
+    else:
+        print("PASS: E: %s: in all %d pods the bundle-loaders mount the volume before any other init container" % (r, len(got)))
 sites = [l.split() for l in open(os.path.join(tmp, "sites.txt")).read().splitlines() if l.strip()]
 reached, mismatch, missing_json = set(), [], []
 for r in ("default", "hq", "wide", "tiers"):

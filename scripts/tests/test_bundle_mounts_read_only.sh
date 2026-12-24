@@ -109,12 +109,6 @@ import sys, re, yaml
 case = sys.argv[1]
 # (container name pattern, mountPath, reason). A pattern must match the whole name.
 ALLOW = [
-    (r"sensor-ingest",   "/proto",    "source not surveyed as read-only"),
-    (r"sensor-ingest",   "/ontology", "source not surveyed as read-only"),
-    (r"logistics-sim",   "/proto",    "source not available to check"),
-    (r"logistics-sim",   "/ontology", "source not available to check"),
-    (r"logistics-fusion", "/proto",    "source not available to check"),
-    (r"logistics-fusion", "/ontology", "source not available to check"),
     (r"policy-sync",     "/shared",   "writes policy data into the volume"),
 ]
 # Split the text into documents ourselves: safe_load_all drops the

@@ -250,8 +250,25 @@ subPath-mounts /shared/<dst> at the target absolute path.
      writes the shared emptyDir, so it needs no capability, no privilege
      escalation and no write to its own root. The bundle image's files are
      world-readable (bundle/Dockerfile), so dropping DAC_OVERRIDE costs no
-     read. Every pod that includes this helper gets the same context. */}}
+     read. Every pod that includes this helper gets the same context.
+
+     It runs as user and group 65534, not root, and the user is fixed here:
+     no value sets it. The first run needs nothing more, since the kubelet
+     makes an emptyDir's top folder writable by any user and the loader is
+     the first container to mount it. A rerun against the same emptyDir has
+     to remove what the first run copied, and a user that is not root can
+     remove a file another user left in its folder but not a folder another
+     user filled. So no other container may leave a filled folder of its own
+     inside a destination the loader replaces. The ones that write the
+     volume as root keep to that: the policy containers write under
+     policy/openddil and staging, which no destination names, and the realm
+     merge replaces one file. A root Python main that imports from a
+     writable /proto would break it with a bytecode folder, which is one
+     reason the mains mount the volume read-only. */}}
   securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
