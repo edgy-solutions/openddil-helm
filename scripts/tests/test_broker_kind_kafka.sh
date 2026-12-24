@@ -30,6 +30,11 @@
 #   H. kafka with brokerSecurity.uplinkTls.enabled fails the render, naming
 #      both settings: the Kafka broker has no TLS listener, so the switch
 #      would otherwise do nothing. Kafka with the switch false still renders.
+#   I. where the chart has an edgeTopicBudget: on every broker, the
+#      KafkaTopics carrying retention.bytes are the topic-init specs that carry
+#      it, with the same retention.bytes and segment.bytes, and each edge has
+#      at least one such topic. Without an edgeTopicBudget in the chart, I
+#      prints SKIP.
 # ===========================================================================
 set -u
 
@@ -49,7 +54,8 @@ R_KAF_L="$(helm template t "$CHART" "${BASE[@]}" --set linkControl.enabled=true 
 
 FAIL=0
 
-python3 -I - <(printf '%s' "$R_DEF") <(printf '%s' "$R_KAF") <(printf '%s' "$R_DEF_L") <(printf '%s' "$R_KAF_L") <<'PYEOF' || FAIL=1
+HAS_BUDGET=0; grep -q '^edgeTopicBudget:' "$CHART/values.yaml" && HAS_BUDGET=1
+HAS_BUDGET=$HAS_BUDGET python3 -I - <(printf '%s' "$R_DEF") <(printf '%s' "$R_KAF") <(printf '%s' "$R_DEF_L") <(printf '%s' "$R_KAF_L") <<'PYEOF' || FAIL=1
 import re, sys, yaml
 
 def load(path):
@@ -154,6 +160,23 @@ ok("B sampled topic telemetry-latest-state",
 names = [name(d) for d in kinds(kaf, "KafkaTopic")]
 ok("B KafkaTopic object names are unique", len(names) == len(set(names)))
 ok("B KafkaTopic object names are valid", all(re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", n) for n in names))
+
+# ---- I. the edge topic budget, where the chart has one --------------------
+import os
+if os.environ.get("HAS_BUDGET") == "1":
+    LIMITS = ("retention.bytes", "segment.bytes")
+    for i in ids:
+        want = init_specs(jobs_def["t-topic-init" if i == "hq" else "t-topic-init-%s" % i])
+        want_b = {t: {k: v for k, v in (c.split("=", 1) for c in re.findall(r"-c (\S+)", a)) if k in LIMITS}
+                  for t, a in want.items() if "retention.bytes=" in a}
+        got_b = {t: {k: str(v) for k, v in d["spec"].get("config", {}).items() if k in LIMITS}
+                 for t, d in topics.get("t-kafka-%s" % i, {}).items() if "retention.bytes" in d["spec"].get("config", {})}
+        edge = i.startswith("edge-")
+        ok("I %s: the KafkaTopics with byte limits are the topic-init specs with them, at the same limits%s"
+           % (i, " (at least one)" if edge else ""),
+           (bool(want_b) or not edge) and got_b == want_b, "spec=%s kafka=%s" % (sorted(want_b), sorted(got_b)))
+else:
+    print("SKIP I: this chart has no edgeTopicBudget, so no edge topic carries a byte limit")
 
 # ---- C. kafka with link control -----------------------------------------
 # Expected: each uplink_N listener of the default render's broker args.

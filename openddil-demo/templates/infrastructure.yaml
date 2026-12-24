@@ -154,7 +154,7 @@ spec:
 {{- $extraAdvertiseAddr = printf "%s,%s://%s-toxiproxy%s:%d" $extraAdvertiseAddr .listenerName $.Release.Name (include "openddil.svcDomain" $) (.port | int) -}}
 {{- end }}
 {{- if eq $brokerKind "kafka" }}
-{{ include "openddil.kafkaBroker" (dict "root" $ "id" $edge.id "serviceName" $name "port" $.Values.redpandaEdge.internalPort "links" $childLinks) }}
+{{ include "openddil.kafkaBroker" (dict "root" $ "id" $edge.id "edge" (eq $edge.kind "edge") "serviceName" $name "port" $.Values.redpandaEdge.internalPort "links" $childLinks) }}
 {{- else }}
 apiVersion: apps/v1
 kind: StatefulSet

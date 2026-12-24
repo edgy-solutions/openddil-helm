@@ -42,7 +42,16 @@ when releasability is on.
 openddil.topicSpecs -- every "name|args" topic spec one broker gets, as a JSON
 list: the fixed list (read back from openddil.topicSpecWords, the text the
 topic-init Job loops over), the region fan-in topics of that broker, and for
-hq the hq-only list. Takes (dict "brokerId" <id> "root" $).
+hq the hq-only list. Takes (dict "brokerId" <id> "root" $ "edge" <bool>).
+
+On an edge broker, when the chart has an edgeTopicBudget, the specs are read
+back from openddil.edgeTopicInitCreateLoop instead: the text the edge's
+topic-init Job would run, where each budgeted topic carries its
+retention.bytes and segment.bytes. So the KafkaTopics of an edge take the same
+budget as its Redpanda topics, and the budget's own refusals reach the kafka
+path. The Kafka storage is persistence.redpandaSize, the size the budget is
+cut from by default. A read-back that finds another number of specs than the
+list holds fails the render rather than dropping a topic.
 */ -}}
 {{- define "openddil.topicSpecs" -}}
 {{- $ctx := . -}}
@@ -50,8 +59,19 @@ hq the hq-only list. Takes (dict "brokerId" <id> "root" $).
 {{- range regexFindAll "\"[^\"|]+\\|[^\"]*\"" (include "openddil.topicSpecWords" $ctx.root) -1 -}}
 {{- $specs = append $specs (trimAll "\"" .) -}}
 {{- end -}}
-{{- range (include "openddil.regionFanInSpecs" $ctx | fromJsonArray) -}}
+{{- $fanIn := include "openddil.regionFanInSpecs" $ctx | fromJsonArray -}}
+{{- range $fanIn -}}
 {{- $specs = append $specs . -}}
+{{- end -}}
+{{- if and $ctx.edge (hasKey $ctx.root.Values "edgeTopicBudget") -}}
+{{- $budgeted := list -}}
+{{- range regexFindAll "\"[a-zA-Z0-9._-]+\\|-p [^\"]*\"" (include "openddil.edgeTopicInitCreateLoop" (dict "root" $ctx.root "broker" "kafka" "extra" $fanIn)) -1 -}}
+{{- $budgeted = append $budgeted (trimAll "\"" .) -}}
+{{- end -}}
+{{- if ne (len $budgeted) (len $specs) -}}
+{{- fail (printf "broker.kind kafka: the edge topic budget's topic list for broker %s holds %d specs, the chart's list %d" $ctx.brokerId (len $budgeted) (len $specs)) -}}
+{{- end -}}
+{{- $specs = $budgeted -}}
 {{- end -}}
 {{- if eq $ctx.brokerId "hq" -}}
 {{- range (include "openddil.hqOnlyTopicSpecs" $ctx.root | fromJsonArray) -}}
@@ -80,6 +100,7 @@ extra listeners are. Strimzi listener names are lowercase alphanumerics, so
 {{- $root := .root -}}
 {{- $k := $root.Values.broker.kafka -}}
 {{- $id := .id -}}
+{{- $edgeBroker := .edge | default false -}}
 {{- $isHq := eq $id "hq" -}}
 {{- $sizing := ternary $k.hq $k.edge $isHq -}}
 {{- $cluster := printf "%s-kafka-%s" $root.Release.Name $id -}}
@@ -189,7 +210,7 @@ spec:
       targetPort: {{ .port | int }}
     {{- end }}
 ---
-{{- range $spec := (include "openddil.topicSpecs" (dict "brokerId" $id "root" $root) | fromJsonArray) }}
+{{- range $spec := (include "openddil.topicSpecs" (dict "brokerId" $id "root" $root "edge" $edgeBroker) | fromJsonArray) }}
 {{- $parts := splitn "|" 2 $spec }}
 {{- $topic := $parts._0 }}
 {{- $args := $parts._1 | default "" }}
