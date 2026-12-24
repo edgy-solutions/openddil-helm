@@ -71,6 +71,16 @@
 #       episode: renders.
 #   AG. the entry's own kind, episode with no component: refused, naming
 #       the kind.
+#
+#   The one file an entry names, poll.auth.client_secret_file, must sit
+#   under the credentials mount, the only folder the intake pod holds
+#   credential files in:
+#   AH. a path under the mount: renders.
+#   AI. an entry whose poll has no auth: renders, untouched.
+#   AJ. a path outside the mount: refused, naming the entry and the field.
+#   AK. a sibling folder whose name begins with the mount's: refused.
+#   AL. a path under the mount that climbs out with "..": refused.
+#   AM. the mount folder itself: refused.
 # Exit 2 = SKIP (no helm).
 # ===========================================================================
 set -u
@@ -241,5 +251,32 @@ accepts "AF unnamed kind, owning_tier and a full episode" "$TMP/af.yaml"
 values ag "    Finding: {type: object, x-openddil: {key: /id, label: /label, episode: {asset: /a, fault_code: /f}}}
     Report: {type: object, $BLOCK}" true "$GOOD"
 refuses "AG entry's kind, episode with no component" "$TMP/ag.yaml" 'egress.kinds "Finding" has an x-openddil episode with no component'
+
+# poll <client_secret_file entry, or empty for a poll with no auth>
+poll() {
+  local auth=''
+  [ -n "$1" ] && auth=", auth: {token_url: 'https://idp.invalid/token', client_id: intake, client_secret_file: '$1'}"
+  printf '      - {name: in-a, kind: Finding, answers: {kind: Report, topic: reports}, onward_topic: findings, poll: {url: %s, interval_s: 30, items_pointer: ''%s}}' "'https://cases.invalid/open'" "$auth"
+}
+MOUNT=/etc/openddil/egress-credentials
+FIELD='egress.intake.config[0] (in-a): poll.auth.client_secret_file'
+
+values ah "$KINDS" true "$(poll "$MOUNT/intake-client")"
+accepts "AH credential file under the mount" "$TMP/ah.yaml"
+
+values ai "$KINDS" true "$(poll '')"
+accepts "AI poll with no auth, untouched" "$TMP/ai.yaml"
+
+values aj "$KINDS" true "$(poll /run/creds/elsewhere)"
+refuses "AJ credential file outside the mount" "$TMP/aj.yaml" "$FIELD \"/run/creds/elsewhere\" is not a file under the credentials mount $MOUNT/"
+
+values ak "$KINDS" true "$(poll "$MOUNT-old/intake-client")"
+refuses "AK sibling folder sharing the mount's prefix" "$TMP/ak.yaml" "$FIELD \"$MOUNT-old/intake-client\" is not a file under"
+
+values al "$KINDS" true "$(poll "$MOUNT/../egress-intake/config.json")"
+refuses "AL climbs out of the mount with .." "$TMP/al.yaml" "$FIELD \"$MOUNT/../egress-intake/config.json\" is not a file under"
+
+values am "$KINDS" true "$(poll "$MOUNT/")"
+refuses "AM the mount folder itself" "$TMP/am.yaml" "$FIELD \"$MOUNT/\" is not a file under"
 
 exit $fail
