@@ -70,13 +70,15 @@ fi
 # It is an INTERMEDIATE hanging off another intermediate — a depth this
 # deployment has never had — so nothing about it can be satisfied by the
 # two-level assumptions the rest of the system carries.
+# The tier with children is relay-east, not a default region's id, which the
+# chart would refuse as two tiers with one id.
 render() {
   helm template t "$CHART" \
     --set tierNode.enabled=true \
-    --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].udpPort=62040' \
-    --set 'edges[1].id=region-east' --set 'edges[1].region=hq' \
+    --set 'edges[0].id=edge-01' --set 'edges[0].region=relay-east' --set 'edges[0].udpPort=62040' \
+    --set 'edges[1].id=relay-east' --set 'edges[1].region=hq' \
     --set 'edges[1].hasChildren=true' \
-    --set 'edges[2].id=sector-7' --set 'edges[2].parent=region-east' \
+    --set 'edges[2].id=sector-7' --set 'edges[2].parent=relay-east' \
     --set 'edges[2].hasChildren=true' \
     2>/dev/null
 }
@@ -155,11 +157,11 @@ if "sector-7" not in seen:
     print("        no config it has no answer.")
     sys.exit(1)
 has_children, parent = seen["sector-7"]
-if not has_children or parent != "region-east":
+if not has_children or parent != "relay-east":
     print(f"  FAIL: fourth tier shape wrong: has_children={has_children!r} parent={parent!r}")
     sys.exit(1)
 print("  ok   the FOURTH TIER renders a well-formed config with no code change")
-print("       (sector-7: intermediate under region-east, a depth this")
+print("       (sector-7: intermediate under relay-east, a depth this")
 print("        deployment has never had)")
 
 # Distinctness. Two tiers whose shapes differ must produce configs that

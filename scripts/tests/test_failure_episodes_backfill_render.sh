@@ -194,13 +194,14 @@ printf '%s\n%s\n' '{"asset":"t-3","episode":{}}' '{"asset":"t-4","episode":{}}' 
 HUBP="$TMPD/hub.jsonl"; TIERP="$TMPD/tier.jsonl"
 if command -v cygpath >/dev/null 2>&1; then HUBP="$(cygpath -m "$HUBP")"; TIERP="$(cygpath -m "$TIERP")"; fi
 
-# A leaf tier (edge-01), a tier with children (region-east) and a tier under
-# it (sector-7, also with children).
+# A leaf tier (edge-01), a tier with children (relay-east) and a tier under
+# it (sector-7, also with children). The chart's default regions, region-east
+# and region-west, render beside them.
 TIERARGS=(
   --set tierNode.enabled=true
-  --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].udpPort=62040'
-  --set 'edges[1].id=region-east' --set 'edges[1].region=hq' --set 'edges[1].hasChildren=true'
-  --set 'edges[2].id=sector-7' --set 'edges[2].parent=region-east' --set 'edges[2].hasChildren=true'
+  --set 'edges[0].id=edge-01' --set 'edges[0].region=relay-east' --set 'edges[0].udpPort=62040'
+  --set 'edges[1].id=relay-east' --set 'edges[1].region=hq' --set 'edges[1].hasChildren=true'
+  --set 'edges[2].id=sector-7' --set 'edges[2].parent=relay-east' --set 'edges[2].hasChildren=true'
 )
 EN=(--set cmService.failureEpisodesBackfill.enabled=true)
 rc=0

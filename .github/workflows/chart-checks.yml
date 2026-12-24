@@ -39,6 +39,7 @@ on:
       - "scripts/tests/golden-entity-assignment/**"
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
+      - "scripts/tests/test_tier_id_collisions.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
@@ -70,6 +71,7 @@ on:
       - "scripts/tests/golden-entity-assignment/**"
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
+      - "scripts/tests/test_tier_id_collisions.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
@@ -382,6 +384,11 @@ jobs:
       # well-formed config with no code change.
       - name: Tier config contract
         run: ./scripts/check-tier-config.sh
+
+      # Two tiers with one id would render one object twice, and the apply keeps only the last copy. The
+      # chart refuses such a set by name; a set whose ids differ renders. The renders are piped, never saved.
+      - name: Tier id collision render test
+        run: bash scripts/tests/test_tier_id_collisions.sh
 
       # Does the runtime bundle carry every path a bundle-loader copies from it?
       # A missing COPY renders fine and fails every pod that loads it in Init.

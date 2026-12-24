@@ -1,0 +1,81 @@
+{{- /*
+openddil.validateTierIdCollisions -- fails the render when two tiers would
+render an object of the same kind and name.
+
+Every per-tier object is named from the tier's id, so two tiers collide
+exactly when one id is given twice where both entries render. Without this
+check the render succeeds with the object twice, and the apply keeps only
+the last copy: one tier silently has no pods of its own.
+
+Three places can hold an id twice:
+  * edges: every edge renders its own pods, so a repeated edge id always
+    collides (Deployment <release>-faust-edge-<id>).
+  * regions: every region renders its aggregator, so a repeated region id
+    always collides (Deployment <release>-faust-regional-<id>).
+  * the tier list (openddil.tierList: an explicit `tiers`, or edges then
+    regions): an entry renders a broker when it is an edge or a managed
+    tier node, so two entries with one id collide when both do
+    (StatefulSet <release>-redpanda-<id>). This is where an edge id equal
+    to a region id is caught, once tier nodes manage that id.
+
+Ids compare as exact strings: ids that differ only in case or in a suffix
+name different objects and pass. The message names both entries by their
+values path, the id, and one object both would render, as the chart's
+other duplicate-name refusals do.
+
+Called unconditionally from hub.yaml. Takes the chart root.
+*/ -}}
+{{- define "openddil.validateTierIdCollisions" -}}
+{{- $root := . -}}
+{{- $rel := $root.Release.Name -}}
+{{- $seen := dict -}}
+{{- range $i, $e := ($root.Values.edges | default list) -}}
+{{- if and (kindIs "map" $e) (not (empty $e.id)) -}}
+{{- $id := toString $e.id -}}
+{{- $here := printf "edges[%d]" $i -}}
+{{- if hasKey $seen $id -}}
+{{- fail (printf "%s and %s both have id %q: two tiers would render Deployment %s-faust-edge-%s" (get $seen $id) $here $id $rel $id) -}}
+{{- end -}}
+{{- $_ := set $seen $id $here -}}
+{{- end -}}
+{{- end -}}
+{{- $seen = dict -}}
+{{- range $i, $r := ($root.Values.regions | default list) -}}
+{{- if and (kindIs "map" $r) (not (empty $r.id)) -}}
+{{- $id := toString $r.id -}}
+{{- $here := printf "regions[%d]" $i -}}
+{{- if hasKey $seen $id -}}
+{{- fail (printf "%s and %s both have id %q: two tiers would render Deployment %s-faust-regional-%s" (get $seen $id) $here $id $rel $id) -}}
+{{- end -}}
+{{- $_ := set $seen $id $here -}}
+{{- end -}}
+{{- end -}}
+{{- /* The tier list, with each entry's values path. */ -}}
+{{- $paths := list -}}
+{{- if $root.Values.tiers -}}
+{{- range $i, $t := $root.Values.tiers -}}
+{{- $paths = append $paths (printf "tiers[%d]" $i) -}}
+{{- end -}}
+{{- else -}}
+{{- range $i, $e := ($root.Values.edges | default list) -}}
+{{- $paths = append $paths (printf "edges[%d]" $i) -}}
+{{- end -}}
+{{- range $i, $r := ($root.Values.regions | default list) -}}
+{{- $paths = append $paths (printf "regions[%d]" $i) -}}
+{{- end -}}
+{{- end -}}
+{{- $tiers := include "openddil.tierList" $root | fromYamlArray -}}
+{{- $seen = dict -}}
+{{- range $i, $t := $tiers -}}
+{{- if and (kindIs "map" $t) (not (empty $t.id)) -}}
+{{- $id := toString $t.id -}}
+{{- if or (eq (toString $t.kind) "edge") (include "openddil.isTierManaged" (dict "id" $t.id "root" $root)) -}}
+{{- $here := index $paths $i -}}
+{{- if hasKey $seen $id -}}
+{{- fail (printf "%s and %s both have id %q: two tiers would render StatefulSet %s-redpanda-%s" (get $seen $id) $here $id $rel $id) -}}
+{{- end -}}
+{{- $_ := set $seen $id $here -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}

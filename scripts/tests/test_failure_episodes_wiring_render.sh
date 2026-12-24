@@ -101,13 +101,14 @@ if tiers == 0:
 sys.exit(1 if fail else 0)
 '
 
-# A leaf tier (edge-01), a tier with children (region-east) and a tier under
-# it (sector-7, also with children).
+# A leaf tier (edge-01), a tier with children (relay-east) and a tier under
+# it (sector-7, also with children). The chart's default regions, region-east
+# and region-west, render beside them.
 if helm template t "$CHART" \
     --set tierNode.enabled=true \
-    --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].udpPort=62040' \
-    --set 'edges[1].id=region-east' --set 'edges[1].region=hq' --set 'edges[1].hasChildren=true' \
-    --set 'edges[2].id=sector-7' --set 'edges[2].parent=region-east' --set 'edges[2].hasChildren=true' \
+    --set 'edges[0].id=edge-01' --set 'edges[0].region=relay-east' --set 'edges[0].udpPort=62040' \
+    --set 'edges[1].id=relay-east' --set 'edges[1].region=hq' --set 'edges[1].hasChildren=true' \
+    --set 'edges[2].id=sector-7' --set 'edges[2].parent=relay-east' --set 'edges[2].hasChildren=true' \
     2>/dev/null | "$PY" -c "$READER"; then
   echo; echo "test_failure_episodes_wiring_render.sh: ALL PASS"; exit 0
 else

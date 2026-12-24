@@ -16,6 +16,7 @@
 {{- include "openddil.validateEdgeAttachment" . }}
 {{- include "openddil.validateLinkStatus" . }}
 {{- include "openddil.validateSiteTable" . }}
+{{- include "openddil.validateTierIdCollisions" . }}
 {{- $hqBroker := printf "%s-redpanda-hq%s:%d" .Release.Name (include "openddil.svcDomain" .) (int .Values.redpandaHq.kafkaPort) }}
 {{/*
 THE DETECTION CUTOVER — UD-10, and ADR-0026's "coupled interim mechanisms
