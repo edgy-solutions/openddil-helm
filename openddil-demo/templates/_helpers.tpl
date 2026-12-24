@@ -3785,9 +3785,10 @@ strategy:
 openddil.egressInterlocksCheck -- fail the render on a malformed
 egress.intake.interlocks (takes the root context). Prints nothing when all is
 well. Checks, per variant: the key is usable as a file name and ConfigMap key;
-the value is a map with a `rules` list; each rule is a map with a non-empty
-string `task_ref` and a non-empty `refuse_while` list drawn from the four
-names below, none repeated.
+the value is a map with a `rules` list and no other key; each rule is a map
+with a non-empty string `task_ref`, a non-empty `refuse_while` list drawn from
+the four names below, none repeated, and no other key. A key this check does
+not know is refused, so a misspelt key cannot pass as a rule with less in it.
 */}}
 {{- define "openddil.egressInterlocksCheck" -}}
 {{- $states := list "emitting" "launcher_raised" "round_in_flight" "round_unresolved" -}}
@@ -3801,9 +3802,19 @@ names below, none repeated.
 {{- if not (kindIs "slice" $v.rules) -}}
 {{- fail (printf "egress.intake.interlocks: variant %q: rules is missing or not a list" $variant) -}}
 {{- end -}}
+{{- range $k, $_ := $v -}}
+{{- if ne $k "rules" -}}
+{{- fail (printf "egress.intake.interlocks: variant %q: unexpected key %q (only rules is allowed)" $variant $k) -}}
+{{- end -}}
+{{- end -}}
 {{- range $i, $r := $v.rules -}}
 {{- if not (kindIs "map" $r) -}}
 {{- fail (printf "egress.intake.interlocks: variant %q rules[%d] must be a map" $variant $i) -}}
+{{- end -}}
+{{- range $k, $_ := $r -}}
+{{- if not (has $k (list "task_ref" "refuse_while")) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: unexpected key %q (only task_ref and refuse_while are allowed)" $variant $i $k) -}}
+{{- end -}}
 {{- end -}}
 {{- if not (and (kindIs "string" $r.task_ref) $r.task_ref) -}}
 {{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: task_ref must be a non-empty string" $variant $i) -}}

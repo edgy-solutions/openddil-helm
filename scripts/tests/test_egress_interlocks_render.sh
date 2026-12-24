@@ -201,6 +201,8 @@ refuse "missing refuse_while" 'egress: {intake: {interlocks: {variant-a: {rules:
 refuse "empty task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: "", refuse_while: [emitting]}]}}}}' variant-a ""
 refuse "rules missing" 'egress: {intake: {interlocks: {variant-a: {}}}}' variant-a ""
 refuse "variant value a string" 'egress: {intake: {interlocks: {variant-a: oops}}}' variant-a ""
+refuse "unexpected key on a variant" 'egress: {intake: {interlocks: {variant-a: {rules: [], rule: []}}}}' variant-a "unexpected key"
+refuse "unexpected key on a rule" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting], refuse_whlie: [round_in_flight]}]}}}}' variant-a refuse_whlie
 refuse "variant key with a space" 'egress: {intake: {interlocks: {"variant a": {rules: []}}}}' "variant a" ""
 refuse "variant key with a slash" 'egress: {intake: {interlocks: {"variant/a": {rules: []}}}}' "variant/a" ""
 
