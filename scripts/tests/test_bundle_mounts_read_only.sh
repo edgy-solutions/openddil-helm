@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# test_bundle_mounts_read_only.sh -- every main container that only reads its
-# copy of the runtime bundle mounts it read-only.
+# test_bundle_mounts_read_only.sh -- every container that only reads its copy
+# of the runtime bundle mounts it read-only, init containers included.
 #
 # An init container copies files from the bundle image into the emptyDir
-# volume `bundle-shared`. A main container that only reads its copy mounts it
-# readOnly: true, so a fault in that container cannot change files other code
-# trusts. Init containers are not checked.
+# volume `bundle-shared`. A container that only reads its copy, init or main,
+# mounts it readOnly: true, so a fault in that container cannot change files
+# other code trusts. The containers that write into the volume are on the
+# allow list below, each with its reason.
 #
 # Cases (each render is piped straight into the checker; nothing rendered is
 # written to disk -- the only files are the values set, which holds no render):
@@ -26,10 +27,14 @@
 #   6. the same for logisticsSim.bundleMountsReadOnly and the simulator.
 #   7, 8. either value set to something that is not true or false: the render
 #      is refused and the message names the value.
+#   9. the hub's Keycloak with a deployment-layer users overlay: the only way
+#      the merge-realm-users init container renders.
 #
 # For every Deployment, StatefulSet, DaemonSet, Job and CronJob, every
-# bundle-shared mount of every main container must be readOnly: true unless it
-# is on the allow list below. Also failing: an allow-list entry that matches no
+# bundle-shared mount of every init and main container must be readOnly: true
+# unless it is on the allow list below. An allow-list entry names init or main
+# and covers only that kind. The two values of cases 5 and 6 reach main
+# containers only. Also failing: an allow-list entry that matches no
 # mount in any case, and a case that renders no bundle-shared mount at all.
 # The test also fails on a template that names bundle-shared and that no case
 # renders; a template that gets its bundle mount only through an included
@@ -110,6 +115,19 @@ releasability:
     enabled: true
 YAML
 
+# Values for case 9. Holds no secret and no render: the one overlay user has
+# an id and a name, and nothing else.
+cat > "$TMP/users-overlay.yaml" <<'YAML'
+releasability:
+  enabled: true
+  keycloak:
+    enabled: true
+  oidc:
+    enabled: true
+  deploymentLayer:
+    realmUsersJson: '[{"id": "u-1", "username": "user-one"}]'
+YAML
+
 READER='
 import sys, re, yaml
 case = sys.argv[1]
@@ -118,9 +136,13 @@ case = sys.argv[1]
 OFF = sys.argv[2] if len(sys.argv) > 2 else None
 OFF_PATHS = ("/proto", "/ontology")
 off_seen = set()
-# (container name pattern, mountPath, reason). A pattern must match the whole name.
+# (init or main, container name pattern, mountPath, reason). A pattern must
+# match the whole name, and an entry covers only the kind it names.
 ALLOW = [
-    (r"policy-sync",     "/shared",   "writes policy data into the volume"),
+    ("main", r"policy-sync",       "/shared",       "writes policy data into the volume"),
+    ("init", r"bundle-loader",     "/shared",       "copies the bundle into the volume"),
+    ("init", r"policy-loader",     "/shared",       "writes policy data into the volume"),
+    ("init", r"merge-realm-users", "/bundle-realm", "replaces the staged realm copy with the merged one"),
 ]
 # Split the text into documents ourselves: safe_load_all drops the
 # "# Source:" comment that says which template a document came from.
@@ -152,31 +174,32 @@ for src, d in docs:
         continue
     if any(v.get("name") == "bundle-shared" for v in pod.get("volumes") or []):
         print("SRC %s" % (src or "").split("/templates/", 1)[-1])
-    for c in pod.get("containers") or []:
-        for m in c.get("volumeMounts") or []:
-            if m.get("name") != "bundle-shared":
-                continue
-            total += 1
-            if OFF and c["name"] == OFF and m["mountPath"] in OFF_PATHS:
-                if m.get("readOnly") is False:
-                    off_seen.add(m["mountPath"])
+    for role, key in (("init", "initContainers"), ("main", "containers")):
+        for c in pod.get(key) or []:
+            for m in c.get("volumeMounts") or []:
+                if m.get("name") != "bundle-shared":
+                    continue
+                total += 1
+                if OFF and role == "main" and c["name"] == OFF and m["mountPath"] in OFF_PATHS:
+                    if m.get("readOnly") is False:
+                        off_seen.add(m["mountPath"])
+                    else:
+                        bad += 1
+                        print("FAIL %s: %s/%s container %s still mounts bundle-shared at %s read-only"
+                              % (case, kind, d["metadata"]["name"], c["name"], m["mountPath"]))
+                    continue
+                if m.get("readOnly") is True:
+                    ro += 1
+                    continue
+                hit = [i for i, (r, pat, mp, _) in enumerate(ALLOW)
+                       if r == role and re.fullmatch(pat, c["name"]) and mp == m["mountPath"]]
+                if hit:
+                    for i in hit:
+                        print("USED %d" % i)
                 else:
                     bad += 1
-                    print("FAIL %s: %s/%s container %s still mounts bundle-shared at %s read-only"
-                          % (case, kind, d["metadata"]["name"], c["name"], m["mountPath"]))
-                continue
-            if m.get("readOnly") is True:
-                ro += 1
-                continue
-            hit = [i for i, (pat, mp, _) in enumerate(ALLOW)
-                   if re.fullmatch(pat, c["name"]) and mp == m["mountPath"]]
-            if hit:
-                for i in hit:
-                    print("USED %d" % i)
-            else:
-                bad += 1
-                print("FAIL %s: %s/%s container %s mounts bundle-shared at %s writable"
-                      % (case, kind, d["metadata"]["name"], c["name"], m["mountPath"]))
+                    print("FAIL %s: %s/%s %s container %s mounts bundle-shared at %s writable"
+                          % (case, kind, d["metadata"]["name"], role, c["name"], m["mountPath"]))
 if total == 0:
     print("FAIL %s: renders no bundle-shared mount" % case); bad += 1
 if OFF:
@@ -230,6 +253,7 @@ run_refused() {  # $1 = case name, $2 = value path, rest = helm flags
 }
 run_refused "7 sensor-ingest value not a boolean" sensorIngest.bundleMountsReadOnly --set-string sensorIngest.bundleMountsReadOnly=false
 run_refused "8 simulator value not a boolean" logisticsSim.bundleMountsReadOnly --set logisticsSim.bundleMountsReadOnly=sometimes
+run_case "9 hub Keycloak with a users overlay" -f "$TMP/users-overlay.yaml"
 
 i=0
 while [ "$i" -lt "${ALLOWN:-0}" ]; do
