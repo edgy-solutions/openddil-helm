@@ -24,6 +24,8 @@
 #   7. run Jobs: command has /dev/termination-log, `exit 0` and --admin; the
 #      pod label openddil.io/failure-episodes-backfill=run is on run pods only.
 #   8. every pre-* hook weight added by this template is below 49.
+#   9. enabled: the chart's default regions, region-east and region-west, each
+#      have a run Job and a check Job, so their coverage cannot quietly drop out.
 #
 # Renders are piped into the reader, which prints names and counts only.
 # Nothing rendered is written anywhere. The only files are the synthetic
@@ -132,6 +134,8 @@ if mode == "nofiles":
 else:
     check(sorted(cms) == sorted(want_files), f"3: ConfigMaps exist for exactly {sorted(want_files)}")
 check(len(jobs) > 0, "Jobs checked > 0")
+for want in ("region-east", "region-west"):
+    check(want in jobs and want in checks, f"9: default region {want}: run Job and check Job rendered")
 
 # Names the Job need not carry: the Deployment HTTP/log/staleness settings
 # and its database connection names.

@@ -17,6 +17,8 @@
 #   3. every tier-projector-config-<tier> ConfigMap holds exactly one mapping
 #      per topic, with the expected fields and no asset_ttl_hours.
 #   4. consumer groups are unique within each tier's config.
+#   5. the chart's default regions, region-east and region-west, each have a
+#      tier projector config, so their coverage cannot quietly drop out.
 #
 # The render is piped straight into the reader, which prints names and counts
 # only. No rendered manifest, and no extracted script, is written anywhere.
@@ -41,6 +43,7 @@ specs = ["\"" + t + SPEC_TAIL + "\"" for t in TOPICS]
 fail = 0
 jobs = 0
 tiers = 0
+seen = set()
 for d in yaml.safe_load_all(sys.stdin):
     if not d:
         continue
@@ -86,12 +89,17 @@ for d in yaml.safe_load_all(sys.stdin):
             if extra:
                 problems.append(f"{t}: unexpected keys {extra}")
         tiers += 1
+        seen.add(tier)
         print(("PASS" if not problems else "FAIL") + f" 3: tier {tier}: " + ("both mappings" if not problems else "; ".join(problems)))
         fail += bool(problems)
         groups = [x.get("consumer_group") for x in maps]
         dup = sorted(g for g, n in collections.Counter(groups).items() if n > 1)
         print(("PASS" if not dup else "FAIL") + f" 4: tier {tier}: {len(groups)} consumer groups, " + ("unique" if not dup else f"duplicated {dup}"))
         fail += bool(dup)
+for want in ("region-east", "region-west"):
+    ok = want in seen
+    print(("PASS" if ok else "FAIL") + f" 5: default region {want}: " + ("tier projector config rendered" if ok else "no tier projector config rendered"))
+    fail += not ok
 print(f"topic-init Jobs checked: {jobs}")
 print(f"tier configs checked: {tiers}")
 if jobs == 0:
