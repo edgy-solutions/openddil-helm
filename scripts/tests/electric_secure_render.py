@@ -333,11 +333,14 @@ def t6():
     case("T6 lockDownElectric alone", p)
 
 
-def pane_from_components(np):
-    """The component label of each pod selector the egress-pane policy admits."""
+def pane_selectors(np):
+    """The label map of each pod selector the egress-pane policy admits."""
     ing = np["spec"].get("ingress") or [{}]
-    return sorted(((f.get("podSelector") or {}).get("matchLabels") or {}).get("app.kubernetes.io/component", "")
-                  for f in ing[0].get("from") or [])
+    return [(f.get("podSelector") or {}).get("matchLabels") or {} for f in ing[0].get("from") or []]
+
+
+def labels_text(sel):
+    return ",".join("%s=%s" % kv for kv in sorted(sel.items()))
 
 
 def tier_peps(docs):
@@ -361,10 +364,24 @@ def t6_scoped(name, args, want_tiers):
     got_tiers = tier_peps(docs)
     if got_tiers != sorted(want_tiers):
         p.append("tier PEPs rendered: %s, want %s" % (got_tiers, sorted(want_tiers)))
-    want_from = sorted(["pep"] + ["tier-pep-" + t for t in got_tiers])
-    got_from = pane_from_components(np)
+    # Every label in each selector is compared, not only the component: a
+    # selector whose other labels (the chart name, or an instance label if
+    # one is added) match no pod admits nothing. The wanted maps are written
+    # here, not taken from the template.
+    sels = pane_selectors(np)
+    want_from = sorted(labels_text({"app.kubernetes.io/name": "openddil-demo",
+                                    "app.kubernetes.io/component": c})
+                       for c in ["pep"] + ["tier-pep-" + t for t in got_tiers])
+    got_from = sorted(labels_text(s) for s in sels)
     if got_from != want_from:
         p.append("egress-pane policy admits %s, want %s" % (got_from, want_from))
+    pod_labels = {d["metadata"]["name"]: d["spec"]["template"]["metadata"]["labels"]
+                  for d in docs if d.get("kind") == "Deployment"}
+    for s in sels:
+        comp = s.get("app.kubernetes.io/component", "")
+        n = REL + "-" + comp
+        if n not in pod_labels or not matches(pod_labels[n], s):
+            p.append("egress-pane policy: the selector %s does not match the pods of %s" % (labels_text(s), n))
     callers = sorted(n for n, (_, c) in peps(docs).items() if "OPENDDIL_EGRESS_PANE_URL" in envmap(c))
     want_callers = sorted([REL + "-pep"] + [REL + "-tier-pep-" + t for t in got_tiers])
     if callers != want_callers:
