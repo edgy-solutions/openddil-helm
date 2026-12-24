@@ -38,6 +38,8 @@
 #      listener renders; the TLS link listeners are all the link listeners.
 #   L. with cert-manager on: PKCS #8 on every kafka server Certificate and on
 #      no redpanda one; the client Certificates are the same on both kinds.
+#   N. with the switch on, the in-tier plain listener of every Kafka stays
+#      plain (no tls, no authentication, no certificate), in both link modes.
 #   M. the Secret names under the release's two uplink TLS prefixes are the
 #      same set on both kinds, in both link modes.
 #   I. where the chart has an edgeTopicBudget: on every broker, the
@@ -522,6 +524,15 @@ def secrets(docs):
 for label, kd, rd in (("link off", kt, rt), ("link on", kt_l, rt_l)):
     a, b = secrets(kd), secrets(rd)
     ok("M %s: %d Secret names, the same set on both kinds" % (label, len(a)), len(a) > 0 and a == b, "kafka-only=%s redpanda-only=%s" % (sorted(a - b), sorted(b - a)))
+
+# ---- N. the in-tier listener stays plain ---------------------------------
+for label, docs in (("link off", kt), ("link on", kt_l), ("flat, link off", kt_f), ("flat, link on", kt_fl)):
+    ks = kinds(docs, "Kafka")
+    pl = [(name(k), l) for k in ks for l in k["spec"]["kafka"]["listeners"] if l["name"] == "plain"]
+    ok("N %s: the in-tier listener stays plain by design, pending a ruling (%d Kafkas)" % (label, len(ks)),
+       len(ks) > 0 and len(pl) == len(ks)
+       and all(l.get("tls") is False and "authentication" not in l and "brokerCertChainAndKey" not in l.get("configuration", {}) for _, l in pl),
+       str([n for n, l in pl if l.get("tls") is not False or "authentication" in l or "brokerCertChainAndKey" in l.get("configuration", {})]))
 
 sys.exit(1 if bad else 0)
 PYEOF
