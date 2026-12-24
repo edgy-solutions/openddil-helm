@@ -25,11 +25,18 @@
 #   S5  the sweep catches a raw write, an EXIT trap after the source line, a missing source line,
 #       and a script the reader ends inside a heredoc, on copies of a converted test
 #   S6  copy_chart: a copy of the chart in the run's folder runs clean and leaves out exactly the
-#       files that name the Secret kind; a plain copy fails the run, naming each of them; a target
-#       outside the run's folder, or through `..`, is refused; and with its leave-out line removed,
-#       copy_chart fails on its own second read
+#       files that name the Secret kind, and names them; a plain copy fails the run, naming each of
+#       them; a target outside the run's folder, or through `..`, is refused; with its leave-out
+#       line removed, copy_chart fails on its own second read; a target in a folder that is a link
+#       out of the run's folder is refused and nothing is made there; a chart that holds a link is
+#       refused; and a chart with a sixth template that names the kind, or with one of the five
+#       gone, is refused against the pinned list
+#   S7  S1 fails on each of its three pinned-list faults, each on a copy of this folder, by running
+#       this test on the copy: a script with no render write that is not in EXCEPTIONS, a listed
+#       script that now writes a render, and a listed name that is not in the folder. Each copy
+#       must fail S1 alone, naming that script. S7 runs only on this folder, not on a SWEEP_DIR.
 #
-# SWEEP_DIR=<folder> sweeps another folder of tests (a plant uses it).
+# SWEEP_DIR=<folder> sweeps another folder of tests (a plant uses it, and S7).
 # Exit 0 = every case ok. Exit 1 = a case failed.
 set -uo pipefail
 
@@ -227,7 +234,7 @@ if [ -z "$s5_bad" ]; then
 else bad "S5$s5_bad"; fi
 
 # S6: copy_chart, on the chart's own files (nothing is rendered).
-CHART_SRC="$(cd "$here/../../openddil-demo" && pwd)"
+CHART_SRC="$(cd "$here/../../openddil-demo" && pwd -P)"  # resolved: a copy below is of the files, never of a link to the chart
 q=$(printf '%q' "$CHART_SRC")
 want6=$(cd "$CHART_SRC" && grep -rlE "kind:[[:space:]]*[\"']?$SK(List)?[\"']?([^A-Za-z0-9_]|\$)" . | sort)
 n6=$(printf '%s\n' "$want6" | grep -c .)
@@ -237,6 +244,8 @@ s6_bad=""
 s2_run "$GUARD" "copy_chart $q \"\$RUN_TMP/c\" || exit 4; diff <(cd $q && find . -type f | sort) <(cd \"\$RUN_TMP/c\" && find . -type f | sort) | sed -n 's/^< //p'"
 out6=$(printf '%s\n' "$s2_out" | grep -v '^drop_secrets: ')  # the end check's count line
 { [ "$s2_rc" = 0 ] && [ "$out6" = "$want6" ]; } || s6_bad="$s6_bad (a) rc=$s2_rc, left out '$(printf '%s' "$out6" | tr '\n' ' ')', want rc 0 and '$(printf '%s' "$want6" | tr '\n' ' ')';"
+named6="copy_chart: left out $n6 template(s) that name the kind: $(printf '%s\n' $want6 | sed 's|^\./||' | tr '\n' ' ' | sed 's/ $//')"
+printf '%s\n' "$s2_err" | grep -q -x -F -- "$named6" || s6_bad="$s6_bad (a) the names were not printed as '$named6';"
 # (b) a plain copy fails the run, and the end check names each file that names the kind
 s2_run "$GUARD" "cp -r $q \"\$RUN_TMP/c\""
 miss6=""
@@ -257,9 +266,74 @@ else
   { [ "$s2_rc" = 4 ] && printf '%s' "$s2_err" | grep -q 'the copy still holds'; } \
     || s6_bad="$s6_bad (d) with no leave-out, rc=$s2_rc, want 4 and 'the copy still holds';"
 fi
+# (e) a target in a folder of the run's folder that is a link to a folder outside it is refused,
+#     and nothing is made outside
+mkdir -p "$WORK/s6/outside"
+qo=$(printf '%q' "$WORK/s6/outside")
+s2_run "$GUARD" "ln -s $qo \"\$RUN_TMP/out\"; copy_chart $q \"\$RUN_TMP/out/c\"; echo \"rc=\$?\""
+out6=$(printf '%s\n' "$s2_out" | grep -v '^drop_secrets: ')
+{ [ "$s2_rc" = 0 ] && [ "$out6" = rc=1 ] && printf '%s' "$s2_err" | grep -q 'leaves the run.s folder through a link' \
+  && [ -z "$(ls -A "$WORK/s6/outside")" ]; } \
+  || s6_bad="$s6_bad (e) through a link: out '$out6', rc=$s2_rc, made outside: '$(ls -A "$WORK/s6/outside" | tr '\n' ' ')';"
+# (f) a chart that holds a link is refused, naming it, and the copy is removed
+# s6_src <name>: a copy of the chart's files in this test's own folder, refused unless it is a real folder
+s6_src() { cp -r -- "$CHART_SRC/." "$WORK/s6/$1" && [ -d "$WORK/s6/$1" ] && [ ! -L "$WORK/s6/$1" ] \
+  || { echo "  FAIL S6 the chart could not be copied to a folder of this test's own"; exit 1; }; }
+s6_src linked
+ln -s ../Chart.yaml "$WORK/s6/linked/templates/linked.yaml"
+ql=$(printf '%q' "$WORK/s6/linked")
+s2_run "$GUARD" "copy_chart $ql \"\$RUN_TMP/c\"; echo \"rc=\$?\"; [ -e \"\$RUN_TMP/c\" ] && echo kept; true"
+out6=$(printf '%s\n' "$s2_out" | grep -v '^drop_secrets: ')
+{ [ "$s2_rc" = 0 ] && [ "$out6" = rc=1 ] && printf '%s' "$s2_err" | grep -q 'the chart holds a link.*\./templates/linked\.yaml'; } \
+  || s6_bad="$s6_bad (f) a chart with a link: out '$(printf '%s' "$out6" | tr '\n' ' ')', rc=$s2_rc;"
+# (g) the pinned list: a sixth template that names the kind, then one of the five gone
+s6_src sixth
+printf 'apiVersion: v1\nkind: %s\nmetadata:\n  name: sixth\n' "$SK" > "$WORK/s6/sixth/templates/sixth.yaml"
+s6_src four
+rm -f "$WORK/s6/four/templates/tier-identity.yaml"
+for v in sixth four; do
+  qv=$(printf '%q' "$WORK/s6/$v")
+  s2_run "$GUARD" "copy_chart $qv \"\$RUN_TMP/c\"; echo \"rc=\$?\"; [ -e \"\$RUN_TMP/c\" ] && echo kept; true"
+  out6=$(printf '%s\n' "$s2_out" | grep -v '^drop_secrets: ')
+  { [ "$s2_rc" = 0 ] && [ "$out6" = rc=1 ] && printf '%s' "$s2_err" | grep -q 'but COPY_CHART_LEAVES_OUT is'; } \
+    || s6_bad="$s6_bad (g) $v: out '$(printf '%s' "$out6" | tr '\n' ' ')', rc=$s2_rc, no pinned-list refusal;"
+done
 if [ -z "$s6_bad" ]; then
-  ok "S6 copy_chart leaves out the $n6 chart file(s) that name the kind and the run ends clean (a), a plain copy fails naming each (b), a target outside the run's folder or through .. is refused (c), and its second read fails a copy it did not clean (d)"
+  ok "S6 copy_chart leaves out the $n6 chart file(s) that name the kind, names them, and the run ends clean (a), a plain copy fails naming each (b), a target outside the run's folder or through .. is refused (c), its second read fails a copy it did not clean (d), a target through a link out of the run's folder is refused and nothing is made there (e), a chart holding a link is refused (f), and a sixth template or a missing one fails the pinned list (g)"
 else bad "S6$s6_bad"; fi
+
+# S7: S1's three pinned-list faults, each planted in a copy of this folder, each failing S1 alone.
+if [ "$SWEEP_DIR" != "$here" ]; then
+  echo "  --   S7 not run: this run sweeps a SWEEP_DIR, not this folder"
+else
+  s7_bad=""
+  s7_listed=$(for n in $EXCEPTIONS; do [ -f "$here/$n" ] && { echo "$n"; break; }; done)
+  [ -n "$s7_listed" ] || s7_bad="$s7_bad no listed script is in the folder, so two plants have no target;"
+  # s7_case <name> <the S1 line the run must print>: runs this test on $WORK/s7/<name>
+  s7_case() {
+    local log="$WORK/s7/$1.log" rc nf
+    SWEEP_DIR="$WORK/s7/$1" bash "$here/$(basename "$0")" > "$log" 2>&1; rc=$?
+    nf=$(grep -c '^  FAIL ' "$log")
+    { [ "$rc" = 1 ] && [ "$nf" = 1 ] && grep -q '^  FAIL S1 ' "$log" && grep -q -x -F -- "    $2" "$log"; } \
+      || s7_bad="$s7_bad $1: exit $rc, $nf failed case(s), want exit 1, S1 alone, and the line '$2';"
+  }
+  # s7_src <name>: a copy of this folder's files, refused unless it is a real folder of this test's own
+  s7_src() { cp -r -- "$here/." "$WORK/s7/$1" && [ -d "$WORK/s7/$1" ] && [ ! -L "$WORK/s7/$1" ] \
+    || { echo "  FAIL S7 this folder could not be copied to a folder of this test's own"; exit 1; }; }
+  if [ -n "$s7_listed" ]; then
+    mkdir -p "$WORK/s7"
+    s7_src unlisted; printf '%s\n' '#!/usr/bin/env bash' 'echo "no render here"' > "$WORK/s7/unlisted/test_s7_planted.sh"
+    s7_case unlisted "test_s7_planted.sh: no render write, and not in EXCEPTIONS;"
+    s7_src writes; printf '%s\n' 'helm template t "$CHART" > "$TMP/planted.yaml"' >> "$WORK/s7/writes/$s7_listed"
+    v7=$(sweep "$WORK/s7/writes/$s7_listed")
+    s7_case writes "$s7_listed: in EXCEPTIONS, but the reader read: ${v7%;};"
+    s7_src gone; rm -f "$WORK/s7/gone/$s7_listed"
+    s7_case gone "$s7_listed: in EXCEPTIONS, but not in the folder;"
+  fi
+  if [ -z "$s7_bad" ]; then
+    ok "S7 S1 fails alone, naming the script, on a copy with an unlisted script with no render write, a listed script that writes one ($s7_listed), and a listed name taken out of the folder"
+  else bad "S7$s7_bad"; fi
+fi
 
 echo
 [ "$fail" -eq 0 ] && echo "render tests filter secrets: clean" || echo "render tests filter secrets: FAILED"

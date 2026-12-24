@@ -59,9 +59,16 @@ set -uo pipefail
 #     program. The run fails, exit 1, naming the file and never printing its text, when a file
 #     holds a Secret or cannot be read, a folder cannot be listed, there is no Python or no yaml
 #     module, a refusal or a failed removal record was written, the drop count cannot be read, the
-#     run's folder is gone, or the folder cannot be removed. The two bookkeeping files are skipped
-#     at the top of the folder only. A packaged chart (a gzip file) is not read. A guard that
-#     already failed keeps its own exit code.
+#     run's folder is gone, or the folder cannot be removed. The three bookkeeping files are
+#     skipped at the top of the folder only. A guard that already failed keeps its own exit code.
+#   - A gzip file is unpacked and read, every gzip member of it. A tar file, packed or not, is read
+#     one file at a time, and one inside another the same way, and a hit is named as
+#     `archive :: file`. A gzip or tar file that cannot be unpacked fails the run as unreadable.
+#     One exception: a file inside an archive whose bytes are a blob this repository holds is a
+#     committed file (a chart's template source), not a render. It is not named, it does not fail
+#     the run, and the run prints each archive that held one, with the count, as declared. A
+#     packaged chart and a `git archive` of the chart are such archives. With no repository (no git,
+#     or a copy of these lines outside one) nothing is excepted, and such an archive fails the run.
 #   - scripts/tests/test_render_guard_temp_folder.sh fails when a render is written without the
 #     filter (redirect, tee, or a render held in a variable), when a removal does not go through
 #     `gone`, when the end check misses a Secret left in the folder, when the filter keeps a Secret
@@ -181,7 +188,44 @@ elif mode == "find":
     if yaml is None:
         print("(the YAML reader has no yaml module: nothing was read)")
         sys.exit(0)
+    import gzip, hashlib, io, subprocess, tarfile
     root = sys.argv[2].rstrip("/") + "/"
+    repo = sys.argv[3] if len(sys.argv) > 3 else ""
+    declared = sys.argv[4] if len(sys.argv) > 4 else ""
+
+    def leaves(raw, label, depth):
+        # (label, bytes) per file to read: a gzip file unpacked, a tar file one file at a time
+        if depth > 8:
+            raise ValueError("archives nested too deep")
+        if raw[:2] == b"\x1f\x8b":
+            return leaves(gzip.decompress(raw), label, depth + 1)
+        if len(raw) >= 262 and raw[257:262] == b"ustar":
+            out = []
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+                for m in tf:
+                    if m.isfile():
+                        out.extend(leaves(tf.extractfile(m).read(), label + " :: " + m.name, depth + 1))
+            return out
+        return [(label, raw)]
+
+    def committed(blobs):
+        # the blob ids, of those given, that the repository holds; none without one
+        if not repo or not blobs:
+            return set()
+        try:
+            r = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], input=("\n".join(blobs) + "\n").encode("ascii"),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+        except Exception:
+            return set()
+        if r.returncode != 0:
+            return set()
+        have = set()
+        for ln in r.stdout.decode("ascii", "replace").splitlines():
+            f = ln.split()
+            if len(f) == 3 and f[1] == "blob":
+                have.add(f[0])
+        return have
+
     for p in data.decode("utf-8", "replace").split("\n"):
         if not p:
             continue
@@ -192,20 +236,32 @@ elif mode == "find":
         except OSError:
             print(name + " (unreadable)")
             continue
-        if raw[:2] == b"\x1f\x8b":
-            continue
         try:
-            hit = file_secret(raw)
+            hits = [(lab, b) for lab, b in leaves(raw, name, 0) if file_secret(b)]
         except Exception:
             print(name + " (unreadable)")
             continue
-        if hit:
-            print(name)
+        inner = [(lab, b) for lab, b in hits if lab != name]  # files inside an archive
+        ids = {lab: hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest() for lab, b in inner}
+        have = committed(sorted(set(ids.values())))
+        kept = 0
+        for lab, _ in hits:
+            if lab in ids and ids[lab] in have:
+                kept += 1  # a committed file, not a render
+            else:
+                print(lab)
+        if kept:
+            try:
+                with open(declared, "a", encoding="utf-8") as fh:
+                    fh.write("%s: %d file(s) in it name the kind and are committed files of this repository\n" % (name, kept))
+            except Exception:
+                print(name + " (the declared record could not be written)")
 else:
     sys.stderr.write("unknown mode\n")
     sys.exit(2)
 '
 _SECRET_PY=$(command -v python3 || command -v python || true)
+_SECRET_REPO=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null || true)  # the repository whose blobs an archive may hold
 _GONE_FAILED=0
 _drop_secrets_run() {
   if [ -z "$_SECRET_PY" ]; then
@@ -222,11 +278,12 @@ secret_left() { # $@ = files or folders in the run's folder -> one line, names o
   local p files
   for p in "$@"; do
     [ -e "$p" ] || continue
-    files=$(find "$p" -type f ! -path "$RUN_TMP/.secret-drops" ! -path "$RUN_TMP/.secret-left" -print 2>/dev/null) \
+    files=$(find "$p" -type f ! -path "$RUN_TMP/.secret-drops" ! -path "$RUN_TMP/.secret-left" ! -path "$RUN_TMP/.secret-declared" -print 2>/dev/null) \
       || printf '%s (could not be listed)\n' "${p#"$RUN_TMP"/}"
     [ -n "$files" ] || continue
     if [ -z "$_SECRET_PY" ]; then echo "(no Python for the YAML reader: nothing was read)"; continue; fi
-    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" find "$RUN_TMP" 2>/dev/null || echo "(the YAML reader failed: nothing was read)"
+    printf '%s\n' "$files" | "$_SECRET_PY" -I -c "$_SECRET_DOC_PY" find "$RUN_TMP" "$_SECRET_REPO" "$RUN_TMP/.secret-declared" 2>/dev/null \
+      || echo "(the YAML reader failed: nothing was read)"
   done | sort -u
 }
 secret_left_run() { { cat "$1/.secret-left" 2>/dev/null; secret_left "$1"; } | sort -u; }
@@ -239,8 +296,12 @@ gone() { # $@ = files or folders in the run's folder: read for a Secret as the e
   rm -rf -- "$@"
 }
 run_tmp_end() { # $1 = the run's folder
-  local rc=$? left total
+  local rc=$? left total declared
   left=$(secret_left_run "$1")
+  declared=""
+  if [ -e "$1/.secret-declared" ]; then  # a test, not a bare read: the trap runs under set -e too
+    declared=$(sort -u "$1/.secret-declared" 2>/dev/null) || left="${left:+$left$'\n'}(the declared record could not be read)"
+  fi
   [ -d "$1" ] || left="${left:+$left$'\n'}(the run's folder is gone: nothing was read)"
   [ "$_GONE_FAILED" != 1 ] || left="${left:+$left$'\n'}(a removal record could not be written)"
   if [ ! -e "$1/.secret-drops" ]; then
@@ -253,6 +314,7 @@ run_tmp_end() { # $1 = the run's folder
   fi
   rm -rf "$1" || :  # the removal: under set -e a failure here would stop this function unsaid
   echo "drop_secrets: $total"
+  [ -z "$declared" ] || printf '%s\n' "$declared" | sed 's/^/drop_secrets: declared, not a render: /'
   if [ -e "$1" ]; then
     echo "FAIL: this run's temp folder could not be removed" >&2
     [ "$rc" -ne 0 ] || rc=1

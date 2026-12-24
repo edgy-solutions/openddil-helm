@@ -33,8 +33,9 @@ TMP="$RUN_TMP"
 FAIL=0
 
 # The base chart stays a gzip archive, which helm renders as it is. Its templates that name the
-# Secret kind are needed (they also hold Deployments that A and C compare), and the end check
-# reads no gzip file, so their source is never read as a Secret.
+# Secret kind are needed (they also hold Deployments that A and C compare). The end check reads
+# the archive's files, and declares those templates: they are committed files of this repository
+# (BASE_REF's), not renders.
 ( cd "$HERE/../.." && git archive --format=tar.gz "$BASE_REF" openddil-demo 2>/dev/null ) > "$TMP/base.tgz"
 tar -tzf "$TMP/base.tgz" openddil-demo/Chart.yaml >/dev/null 2>&1 || { echo "SKIP: no $BASE_REF to compare against"; exit 2; }
 BASE="$TMP/base.tgz"

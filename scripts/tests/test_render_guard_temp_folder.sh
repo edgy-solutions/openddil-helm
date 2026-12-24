@@ -54,6 +54,15 @@
 #      set -e (U9: the failed removal does not stop the end function)
 #   U10 under set -e, a run that made no removal record still ends clean: the end function's read
 #      of the missing record does not stop it, the total line prints and the folder goes
+#   Z1 to Z8  the end check reads gzip and tar files: a gzipped Secret render (Z1), a Secret in the
+#      second of two gzip members (Z2), a Secret in a tar.gz and in a gzip file inside a tar (Z3)
+#      each fail the run by name; a gzip file cut short fails it as unreadable (Z4); a `git archive`
+#      of the chart's templates passes only with the repository known, and is printed as declared,
+#      left in the folder or removed with gone (Z5); with no repository it fails, naming each
+#      template (Z6); in an archive that holds both, only the file that is not committed is named
+#      (Z7); and a chart packaged by helm into the run's folder, as guard 18 does, is declared, left
+#      in the folder or removed with gone (Z8: needs helm; a template changed and not committed
+#      fails it, since its bytes are then no blob of the repository)
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -723,6 +732,75 @@ if [ "$RC" = 0 ] && [ "$(cat "$WORK/U10/seen/record" 2>/dev/null)" = missing ] \
    && [ "$(left U10)" = 0 ]; then
   ok "U10 under set -e, a run with no removal record ends with 0, prints its total and removes its folder"
 else bad "U10 exit $RC, under set -e with no removal record: record $(cat "$WORK/U10/seen/record" 2>/dev/null || echo present), total line $(grep -c -F 'drop_secrets: ' "$WORK/U10/out"), left behind: $(left U10)"; fi
+
+# Z1 to Z7: gzip and tar files. Each Secret is built from $SK by docs_secret and packed in the case's run.
+z_repo=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
+z_q=$(printf '%q' "$z_repo")
+z_case() { # <case> <body>: a run of the guard's lines, then the body, with docs_secret defined
+  make_case "$1" "$SAY"
+  { declare -f docs_secret docs_keep; printf '%s\n' "$2"; } >> "$WORK/$1/run.sh"
+  run_case "$1"
+}
+z_fail=""
+z_named() { # <case> <name the end check must print>...: exit 1, every name printed, no value, folder gone
+  local c="$1" n; shift
+  [ "$RC" = 1 ] && grep -q "FAIL: this run's temp folder held a Secret object" "$WORK/$c/out" || { z_fail="$z_fail $c(exit $RC)"; return; }
+  for n in "$@"; do grep -q -F -x -- "  $n" "$WORK/$c/out" || { z_fail="$z_fail $c(not named: $n)"; return; }; done
+  ! grep -q 'guard-test-fake-value' "$WORK/$c/out" && [ "$(left "$c")" = 0 ] || z_fail="$z_fail $c(a value printed, or left behind $(left "$c"))"
+}
+z_case Z1 "docs_secret $SK | gzip > \"\$RUN_TMP/r.yaml.gz\""
+z_named Z1 r.yaml.gz
+z_case Z2 "{ docs_keep | gzip; docs_secret $SK | gzip; } > \"\$RUN_TMP/two.gz\""
+z_named Z2 two.gz
+z_case Z3 "mkdir -p \"\$RUN_TMP/d/sub\"; docs_secret $SK > \"\$RUN_TMP/d/sub/s.yaml\"; docs_keep > \"\$RUN_TMP/d/keep.yaml\"
+tar -czf \"\$RUN_TMP/a.tgz\" -C \"\$RUN_TMP/d\" sub keep.yaml
+docs_secret $SK | gzip > \"\$RUN_TMP/d/inner.yaml.gz\"; tar -cf \"\$RUN_TMP/n.tar\" -C \"\$RUN_TMP/d\" inner.yaml.gz keep.yaml
+rm -r \"\$RUN_TMP/d\""
+z_named Z3 "a.tgz :: sub/s.yaml" "n.tar :: inner.yaml.gz"
+grep -q -F 'keep.yaml' "$WORK/Z3/out" && z_fail="$z_fail Z3(keep.yaml named)"
+z_case Z4 "docs_secret $SK | gzip | head -c 30 > \"\$RUN_TMP/cut.gz\""
+[ "$RC" = 1 ] && grep -q -F -x -- '  cut.gz (unreadable)' "$WORK/Z4/out" && [ "$(left Z4)" = 0 ] || z_fail="$z_fail Z4(exit $RC)"
+if [ -z "$z_repo" ] || ! git -C "$z_repo" cat-file -e HEAD:openddil-demo/templates 2>/dev/null; then
+  z_note=" (Z5 to Z7 not run: no repository with the chart's templates at HEAD)"
+else
+  z_note=""
+  z_ntpl=$(git -C "$z_repo" archive --format=tar HEAD openddil-demo/templates | "$PY" -I -c 'import io, re, sys, tarfile
+t = tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()))
+pat = re.compile(r"kind:[ \t]*[\x22\x27]?" + sys.argv[1] + r"(List)?[\x22\x27]?([^A-Za-z0-9_]|$)", re.M)
+print(sum(1 for m in t if m.isfile() and pat.search(t.extractfile(m).read().decode("utf-8", "replace"))))' "$SK")
+  z_case Z5 "_SECRET_REPO=$z_q
+git -C \"\$_SECRET_REPO\" archive --format=tar.gz HEAD openddil-demo/templates > \"\$RUN_TMP/base.tgz\"
+git -C \"\$_SECRET_REPO\" archive --format=tar.gz HEAD openddil-demo/templates > \"\$RUN_TMP/gone.tgz\"
+gone \"\$RUN_TMP/gone.tgz\""
+  { [ "$RC" = 0 ] && [ "${z_ntpl:-0}" -gt 0 ] \
+    && grep -q -F -x -- "drop_secrets: declared, not a render: base.tgz: $z_ntpl file(s) in it name the kind and are committed files of this repository" "$WORK/Z5/out" \
+    && grep -q -F -x -- "drop_secrets: declared, not a render: gone.tgz: $z_ntpl file(s) in it name the kind and are committed files of this repository" "$WORK/Z5/out" \
+    && ! grep -q FAIL "$WORK/Z5/out" && [ "$(left Z5)" = 0 ]; } || z_fail="$z_fail Z5(exit $RC, $z_ntpl template(s) that name the kind)"
+  z_case Z6 "_SECRET_REPO=
+git -C $z_q archive --format=tar.gz HEAD openddil-demo/templates > \"\$RUN_TMP/base.tgz\""
+  z_named Z6 "base.tgz :: openddil-demo/templates/tier-node.yaml"
+  [ "$(grep -c '^  base\.tgz :: openddil-demo/templates/' "$WORK/Z6/out")" = "$z_ntpl" ] || z_fail="$z_fail Z6(not each of the $z_ntpl named)"
+  z_case Z7 "_SECRET_REPO=$z_q
+mkdir \"\$RUN_TMP/d\"; docs_secret $SK > \"\$RUN_TMP/d/s.yaml\"
+tar -czf \"\$RUN_TMP/mix.tgz\" -C \"\$_SECRET_REPO\" openddil-demo/templates/tier-node.yaml -C \"\$RUN_TMP/d\" s.yaml
+rm -r \"\$RUN_TMP/d\""
+  z_named Z7 "mix.tgz :: s.yaml"
+  { grep -q -F -x -- "drop_secrets: declared, not a render: mix.tgz: 1 file(s) in it name the kind and are committed files of this repository" "$WORK/Z7/out" \
+    && ! grep -q -F 'mix.tgz :: openddil-demo' "$WORK/Z7/out"; } || z_fail="$z_fail Z7(the committed template named, or not declared)"
+  if command -v helm >/dev/null 2>&1; then
+    z_chart=$(printf '%q' "$here/../../openddil-demo")
+    z_case Z8 "_SECRET_REPO=$z_q
+helm package $z_chart --version 0.0.1 -d \"\$RUN_TMP/pkg\" > /dev/null || exit 9
+helm package $z_chart --version 0.0.2 -d \"\$RUN_TMP/pkg\" > /dev/null || exit 9
+gone \"\$RUN_TMP/pkg/openddil-demo-0.0.2.tgz\""
+    { [ "$RC" = 0 ] \
+      && grep -q -F -x -- "drop_secrets: declared, not a render: pkg/openddil-demo-0.0.1.tgz: $z_ntpl file(s) in it name the kind and are committed files of this repository" "$WORK/Z8/out" \
+      && grep -q -F -x -- "drop_secrets: declared, not a render: pkg/openddil-demo-0.0.2.tgz: $z_ntpl file(s) in it name the kind and are committed files of this repository" "$WORK/Z8/out" \
+      && [ "$(left Z8)" = 0 ]; } || z_fail="$z_fail Z8(exit $RC: a packaged chart was not declared)"
+  else z_note=" (Z8 not run: no helm)"; fi
+fi
+if [ -z "$z_fail" ]; then ok "Z gzip and tar files are read: each Secret in one fails the run by name, a cut gzip fails as unreadable, and committed templates in a chart archive are declared, not passed silently$z_note"
+else bad "Z failed for:$z_fail"; fi
 
 # R: the chart's own Secrets. Rendered with every template that can emit a Secret turned on, held
 # in a variable and piped, never written. The oracle (not the guard's matcher) counts the Secrets
