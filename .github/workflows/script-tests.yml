@@ -12,6 +12,12 @@ name: Script tests
 # transfer client reaches loopback and nothing else. A test's own stubs go in front of
 # the stand-ins, as they do locally.
 #
+# Each test step first runs scripts/tests/stand-ins-ready.sh, which stops the step unless
+# the stand-in folder exists, holds every stand-in, each refusing, is first on PATH, and
+# each program resolves to its stand-in, and unless KUBECONFIG names one path that holds
+# nothing, so no call can read the default config. The step before the tests shows that
+# the check passes here and refuses each of those ways, each with its reason.
+#
 # Left out, each with its reason:
 # - Waiting for scripts/reset-scenario.sh to make no cluster call when it is sourced.
 #   With RESET_SCENARIO_SOURCE_ONLY=1 it skips the check of which cluster it is on but
@@ -42,6 +48,7 @@ name: Script tests
 #   test_pep_handle_state_render.sh:58, test_relay_gate.sh:109. None of the four has
 #   been run behind these stand-ins yet.
 # - compose-kubectl-shim.sh: a helper the compose tests source, not a test.
+# - stand-ins-ready.sh: the check each test step runs first, not a test.
 
 on:
   push:
@@ -126,6 +133,9 @@ jobs:
           EOF
           chmod +x "$d/curl"
           echo "$d" >> "$GITHUB_PATH"
+          # The cluster client's config names a path that does not exist, so a call that got past
+          # a stand-in could not read the default config either.
+          echo "KUBECONFIG=$RUNNER_TEMP/no-kubeconfig" >> "$GITHUB_ENV"
 
       - name: The stand-ins refuse and log, and the transfer client reaches loopback only
         run: |
@@ -153,28 +163,74 @@ jobs:
           pinned="$(curl -s -m 5 "probe.invalid:$port/probe" || true)"
           [ "$got" = served ] || fail "the transfer client did not reach a loopback server"
           [ "$pinned" = served ] || fail "a host given without a scheme was not pinned to loopback"
+          # The check each test step runs first passes here, and refuses each way the stand-ins
+          # can be not ready, with its reason. Each refusal is exit 2 and names why.
+          d="$RUNNER_TEMP/refuse-bin" ready=scripts/tests/stand-ins-ready.sh
+          bash "$ready" "$d" || fail "the stand-ins were not ready before the tests"
+          not_ready() { # <reason> <command...>
+            local why="$1" out rc=0; shift
+            out="$("$@" 2>&1 > /dev/null)" || rc=$?
+            [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -qF -- "$why" \
+              || fail "the readiness check did not refuse with: $why (exit $rc: $out)"
+          }
+          k="$(mktemp -d)"; cp -p "$d"/* "$k/"
+          not_ready "no stand-in folder named" bash "$ready"
+          not_ready "refuse-bin is not an absolute path" bash "$ready" refuse-bin
+          not_ready "no folder $k/none" env PATH="$k/none:$PATH" bash "$ready" "$k/none"
+          not_ready "$d is not first on PATH" env PATH="/usr/bin:$PATH" bash "$ready" "$d"
+          rm "$k/ssh"
+          not_ready "no stand-in for ssh in $k" env PATH="$k:$PATH" bash "$ready" "$k"
+          cp -p "$d/ssh" "$k/ssh"; printf '#!/bin/sh\nexit 0\n' > "$k/gh"
+          not_ready "the stand-in for gh does not refuse" env PATH="$k:$PATH" bash "$ready" "$k"
+          not_ready "kubectl resolves to a function" \
+            bash -c 'kubectl() { :; }; export -f kubectl; exec bash "$0" "$1"' "$ready" "$d"
+          not_ready "KUBECONFIG is unset" env -u KUBECONFIG bash "$ready" "$d"
+          not_ready "KUBECONFIG names more than one path" env KUBECONFIG="$k/a:$k/b" bash "$ready" "$d"
+          printf 'apiVersion: v1\n' > "$k/config"
+          not_ready "which holds a config" env KUBECONFIG="$k/config" bash "$ready" "$d"
+          rm -r "$k"
           : > "$log"
 
       - name: electric_secret_scripts
-        run: bash scripts/tests/electric_secret_scripts.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/electric_secret_scripts.sh
       - name: test-completeness-declaration-state
-        run: bash scripts/tests/test-completeness-declaration-state.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test-completeness-declaration-state.sh
       - name: test-completeness-declared-extra
-        run: bash scripts/tests/test-completeness-declared-extra.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test-completeness-declared-extra.sh
       - name: test-completeness-sparse-producer
-        run: bash scripts/tests/test-completeness-sparse-producer.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test-completeness-sparse-producer.sh
       - name: test-effector-consumer-parse
-        run: bash scripts/tests/test-effector-consumer-parse.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test-effector-consumer-parse.sh
       - name: test-subscription-liveness
-        run: bash scripts/tests/test-subscription-liveness.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test-subscription-liveness.sh
       - name: test_exercise_restart_env
-        run: bash scripts/tests/test_exercise_restart_env.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test_exercise_restart_env.sh
       - name: test_require_cluster_allowlist
-        run: bash scripts/tests/test_require_cluster_allowlist.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test_require_cluster_allowlist.sh
       - name: test_require_cluster_incluster
-        run: bash scripts/tests/test_require_cluster_incluster.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test_require_cluster_incluster.sh
       - name: test_reset_simulator_discovery
-        run: bash scripts/tests/test_reset_simulator_discovery.sh
+        run: |
+          bash scripts/tests/stand-ins-ready.sh "$RUNNER_TEMP/refuse-bin"
+          bash scripts/tests/test_reset_simulator_discovery.sh
 
       - name: No test called a stand-in
         if: always()
