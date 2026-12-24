@@ -46,8 +46,8 @@
 #   Y1 a `set -e` failure inside a function ends the run with its code; the end check runs once
 #   Y2 an `exit` inside a command substitution does not end the run: as in X, the render is still
 #      there after it, the end check runs once, the run keeps the substitution's code
-#   Y3 a quit signal does not end the run: bash ignores it, so the body goes on to its end and the
-#      end check runs once there
+#   Y3 a quit signal sent to the shell that runs the body does not end the run: that shell ignores
+#      it, so the body goes on to its end and the end check runs once there
 #   U1 to U8  the end check and the filter fail closed: no Python, no yaml module, a folder that
 #      cannot be listed or removed, an unwritable removal record, a gone run folder, a Secret named
 #      like a bookkeeping file, an unreadable drop count
@@ -529,8 +529,10 @@ make_case Y2 "$SAY"
 run_case Y2
 y_ended Y2 5 "an exit inside a command substitution is not the run's end: the render is there after it, one end check (3 from 1), exit 5, and the folder goes"
 
-# Y3: a quit signal while the body waits. bash ignores it in every case (its manual says so), so it
-# ends nothing: the body goes on and exits 6 at its own end, where the end check runs once. A job
+# Y3: a quit signal sent to the shell that runs the body, while the body waits. That shell ignores
+# it, so it ends nothing: the body goes on and exits 6 at its own end, where the end check runs
+# once. A forked subshell does not ignore it: it puts back the disposition the shell started with,
+# and dies on it (exit 131), so the signal goes to the shell itself, not to a subshell. A job
 # started with & ignores the signal before bash sees it, which would pass the case whatever bash
 # did, so the run is started through a launcher that puts the signal back to its default, and the
 # body records what a child of it inherits (bash hands its children the disposition it started

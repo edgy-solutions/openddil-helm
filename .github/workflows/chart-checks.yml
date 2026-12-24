@@ -184,9 +184,12 @@ jobs:
       - name: Render guard temp folder test
         run: bash scripts/tests/test_render_guard_temp_folder.sh
 
-      # Two plants on a copy of the guard. (1) The run's trap taken out: every way out leaves the folder, so
-      # the test must exit non-zero AND print the A line and the H line. (2) A second trap put back where one
-      # used to be: it would replace the run's, so the test must exit non-zero AND print the H line.
+      # Three plants on a copy of the guard and one on a copy of the test. (1) The run's trap taken out: every
+      # way out leaves the folder, so the test must exit non-zero, print each case's own failure line, and
+      # print no "not run" line. (2) A second trap put back where one used to be: it would replace the
+      # run's, so the test must exit non-zero AND print the H line. (3) A bare assignment from a failing
+      # command at the top of the end function: under set -e it stops the end function there, so Y1 must
+      # fail. (4) The test's launcher leaving the quit signal ignored: Y3 must report itself not run.
       # The check of the first plant's log reads `grep A && grep B || { ...; exit 1; }` on purpose: the step
       # goes red unless both lines are found, and the block after `||` always ends in exit 1.
       - name: Render guard temp folder red-check
@@ -194,19 +197,35 @@ jobs:
           t="${RUNNER_TEMP:-/tmp}"
           sed '/^trap .*RUN_TMP.* EXIT$/d' scripts/check-chart-render.sh > "$t/guard-no-trap.sh"
           sed "/^g18_vals=\$(mktemp)\$/a trap 'rm -f \"\$g18_vals\"' EXIT" scripts/check-chart-render.sh > "$t/guard-two-traps.sh"
-          for p in no-trap two-traps; do
+          sed '/^run_tmp_end() {/,/^}/{/^  local rc=/a\
+            _plant=$(false)
+          }' scripts/check-chart-render.sh > "$t/guard-end-stops.sh"
+          for p in no-trap two-traps end-stops; do
             cmp -s scripts/check-chart-render.sh "$t/guard-$p.sh" \
               && { echo "plant target not found ($p): the red-check would test nothing"; exit 1; }
             if GUARD="$t/guard-$p.sh" bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-$p.log" 2>&1; then
               cat "$t/guard-$p.log"; echo "RED CHECK FAILED: the plant passed ($p)"; exit 1; fi
           done
-          for c in "FAIL A " "FAIL H the guard holds 0 trap line(s)" "FAIL W " "FAIL X " "FAIL Y1 " "FAIL Y2 " "FAIL Y3 "; do
+          for c in "FAIL A exit " "FAIL H the guard holds 0 trap line(s)" "FAIL W exit " "FAIL X exit " "FAIL Y1 exit " "FAIL Y2 exit " "FAIL Y3 exit "; do
             grep -qF -- "$c" "$t/guard-no-trap.log" \
               || { cat "$t/guard-no-trap.log"; echo "RED CHECK FAILED: failed, but without the line: $c"; exit 1; }
           done
+          if grep -F -- 'not run' "$t/guard-no-trap.log"; then
+            echo "RED CHECK FAILED: a case did not run, so its line proves nothing"; exit 1; fi
           grep -qF -- "FAIL H the guard holds 2 trap line(s)" "$t/guard-two-traps.log" \
             || { cat "$t/guard-two-traps.log"; echo "RED CHECK FAILED: failed, but without the H line"; exit 1; }
-          echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 (no trap); FAIL H (two traps)"
+          grep -qF -- "FAIL Y1 exit " "$t/guard-end-stops.log" \
+            || { cat "$t/guard-end-stops.log"; echo "RED CHECK FAILED: failed, but without the Y1 line (end-stops)"; exit 1; }
+          sed 's/signal\.SIGQUIT, signal\.SIG_DFL)/signal.SIGQUIT, signal.SIG_IGN)/' \
+            scripts/tests/test_render_guard_temp_folder.sh > "$t/test-quit-ignored.sh"
+          cmp -s scripts/tests/test_render_guard_temp_folder.sh "$t/test-quit-ignored.sh" \
+            && { echo "plant target not found (quit-ignored): the red-check would test nothing"; exit 1; }
+          if GUARD="$PWD/scripts/check-chart-render.sh" CHART="$PWD/openddil-demo" \
+               bash "$t/test-quit-ignored.sh" > "$t/test-quit-ignored.log" 2>&1; then
+            cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: the plant passed (quit-ignored)"; exit 1; fi
+          grep -qF -- "FAIL Y3 not run: the quit signal was still ignored" "$t/test-quit-ignored.log" \
+            || { cat "$t/test-quit-ignored.log"; echo "RED CHECK FAILED: failed, but without the Y3 not-run line"; exit 1; }
+          echo "red-check green: FAIL A, H, W, X, Y1, Y2 and Y3 and no case not run (no trap); FAIL H (two traps); FAIL Y1 (end stops); Y3 not run (quit ignored)"
 
       # Nine plants on the Secret filter and its end check, each of which must exit non-zero AND print its
       # case's line: (1) one written render without drop_secrets: K; (2) one removal by rm, not gone: K;
