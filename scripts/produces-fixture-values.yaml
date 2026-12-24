@@ -15,10 +15,11 @@ egress:
       - {name: g13-a1, trigger_topic: g13-t1, output_topic: g13-out}
       - {name: g13-a2, trigger_topic: g13-t2, output_topic: g13-out}
   # The intake refuses an entry whose kind or answers.kind is not a key of
-  # egress.kinds, so the fixture declares both. They add no topic.
+  # egress.kinds, or whose schema has no x-openddil block with key and
+  # label, so the fixture declares both with the block. They add no topic.
   kinds:
-    G13Artifact: {type: object}
-    G13Record: {type: object}
+    G13Artifact: {type: object, x-openddil: {key: /id, label: /label}}
+    G13Record: {type: object, x-openddil: {key: /id, label: /label}}
   intake:
     enabled: true
     config:

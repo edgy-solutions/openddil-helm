@@ -409,7 +409,12 @@ spec:
      whose kind and answers.kind are keys of egress.kinds. intake.py refuses
      at start an entry whose answers is not an object, or whose kind or
      answers.kind it holds no declaration for; this refuses the same at
-     render, so its rule is the program's, not a stricter one. */}}
+     render, so its rule is the program's, not a stricter one. A kind's
+     declaration is its schema's x-openddil block: kinds.py skips a schema
+     with none (so the intake holds no declaration for that kind), and
+     refuses a block that is not an object or whose key or label is missing
+     or not a string. The two kinds each entry names are checked here; a
+     kind no entry names is left to the program. */}}
 {{- $intakeKinds := .Values.egress.kinds | default dict }}
 {{- if not $intakeKinds }}
 {{- fail "egress.intake.enabled is true but egress.kinds is empty: the intake reads its kinds from the folder OPENDDIL_EGRESS_KINDS_DIR names, which holds only egress.kinds and is mounted only when it is set" }}
@@ -436,6 +441,23 @@ spec:
 {{- $answersKind := get $answers "kind" }}
 {{- if not (and (kindIs "string" $answersKind) (hasKey $intakeKinds $answersKind)) }}
 {{- fail (printf "%s: answers.kind %s is not a key of egress.kinds, so the kinds folder the intake reads holds no declaration for it" $label (toJson $answersKind)) }}
+{{- end }}
+{{- range $pair := list (list "kind" $kind) (list "answers.kind" $answersKind) }}
+{{- $field := index $pair 0 }}
+{{- $name := index $pair 1 }}
+{{- $schema := get $intakeKinds $name }}
+{{- if not (and (kindIs "map" $schema) (hasKey $schema "x-openddil")) }}
+{{- fail (printf "%s: %s %s is in egress.kinds with no x-openddil block, so the intake holds no declaration for it" $label $field (toJson $name)) }}
+{{- end }}
+{{- $block := get $schema "x-openddil" }}
+{{- if not (kindIs "map" $block) }}
+{{- fail (printf "%s: %s %s has an x-openddil block that is not an object" $label $field (toJson $name)) }}
+{{- end }}
+{{- range $pointer := list "key" "label" }}
+{{- if not (and (hasKey $block $pointer) (kindIs "string" (get $block $pointer))) }}
+{{- fail (printf "%s: %s %s has no x-openddil.%s (a JSON pointer string), which the intake requires" $label $field (toJson $name) $pointer) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 ---
