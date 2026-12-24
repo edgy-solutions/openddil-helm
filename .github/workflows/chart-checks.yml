@@ -43,6 +43,7 @@ on:
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "scripts/tests/test_bundle_mounts_read_only.sh"
+      - "scripts/tests/test_bundle_loader_security_context.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -77,6 +78,7 @@ on:
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
       - "scripts/tests/test_bundle_mounts_read_only.sh"
+      - "scripts/tests/test_bundle_loader_security_context.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -353,6 +355,81 @@ jobs:
             cat /tmp/alg-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qF -- "FAIL C1 " /tmp/alg-red.log             || { cat /tmp/alg-red.log; echo "RED CHECK FAILED: failed, but without the C1 line"; exit 1; }
           echo "red-check green: FAIL C1 prognosticsEnv present"
+
+      # Every pod's bundle-loader init container: all capabilities dropped, no
+      # privilege escalation, a read-only root, over four renders, with the pod
+      # list pinned. Exit 2 (no python with PyYAML) fails the step.
+      - name: Bundle loader security context render test
+        run: bash scripts/tests/test_bundle_loader_security_context.sh
+
+      # One plant: the context removed from the helper. Case B must turn red.
+      - name: Bundle loader security context red-check
+        run: |
+          cp -r openddil-demo /tmp/bl-nosc
+          sed -i '/^  securityContext:$/,/^        - ALL$/d' /tmp/bl-nosc/templates/_helpers.tpl
+          if CHART=/tmp/bl-nosc bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-red.log 2>&1; then
+            cat /tmp/bl-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: B: default:" /tmp/bl-red.log || { cat /tmp/bl-red.log; echo "RED CHECK FAILED: failed, but without the B line"; exit 1; }
+          echo "red-check green: FAIL B on the default render"
+
+      # A second plant: a loader call site that no value set reaches, in a
+      # template whose other site every render reaches. Case D must turn
+      # red and name the site, not only the template.
+      - name: Bundle loader call-site red-check
+        run: |
+          cp -r openddil-demo /tmp/bl-site
+          cat >> /tmp/bl-site/templates/regional.yaml <<'EOF'
+          {{- if .Values.redCheckNeverSet }}
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata: { name: red-check }
+          spec:
+            initContainers:
+              {{- include "openddil.bundleInit" (dict "paths" (list (dict "src" "contracts/gen/python" "dst" "proto")) "root" .) | nindent 4 }}
+            containers: [{ name: c, image: busybox }]
+          {{- end }}
+          EOF
+          if CHART=/tmp/bl-site bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-site.log 2>&1; then
+            cat /tmp/bl-site.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: call sites no render reaches: regional.yaml:" /tmp/bl-site.log || { cat /tmp/bl-site.log; echo "RED CHECK FAILED: failed, but without the D line"; exit 1; }
+          echo "red-check green: FAIL D names the unreached site"
+
+      # Two more plants for case D, each on its own copy. The first joins
+      # a loader include onto the line before it, so the marking cannot
+      # place a comment there and must refuse by name. The second makes the
+      # loader helper emit two loaders per include, so a pod holds more
+      # loaders than site comments.
+      - name: Bundle loader marking and per-pod count red-checks
+        run: |
+          cp -r openddil-demo /tmp/bl-line
+          cp -r openddil-demo /tmp/bl-two
+          python3 - /tmp/bl-line/templates/regional.yaml <<'PY'
+          import re, sys
+          p = sys.argv[1]; s = open(p).read()
+          new, n = re.subn(r'initContainers:\n[ ]+\{\{- include "openddil\.bundleInit"',
+                           'initContainers: {{- include "openddil.bundleInit"', s, count=1)
+          assert n == 1, "no loader include to join"
+          open(p, "w").write(new)
+          PY
+          python3 - /tmp/bl-two/templates/_helpers.tpl <<'PY'
+          import sys
+          p = sys.argv[1]; s = open(p).read()
+          old = '{{- define "openddil.bundleInit" -}}\n'
+          assert s.count(old) == 1, "loader define not found once"
+          s = s.replace(old, old + '{{ include "openddil.bundleInitOne" . }}\n'
+                        '{{ include "openddil.bundleInitOne" . }}\n{{- end -}}\n'
+                        '{{- define "openddil.bundleInitOne" -}}\n')
+          open(p, "w").write(s)
+          PY
+          if CHART=/tmp/bl-line bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-line.log 2>&1; then
+            cat /tmp/bl-line.log; echo "RED CHECK FAILED: the mid-line plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: cannot mark: regional.yaml:" /tmp/bl-line.log || { cat /tmp/bl-line.log; echo "RED CHECK FAILED: failed, but without the cannot-mark line"; exit 1; }
+          echo "red-check green: FAIL D names the include it cannot mark"
+          if CHART=/tmp/bl-two bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-two.log 2>&1; then
+            cat /tmp/bl-two.log; echo "RED CHECK FAILED: the two-loader plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: pods whose loaders and site comments differ:" /tmp/bl-two.log || { cat /tmp/bl-two.log; echo "RED CHECK FAILED: failed, but without the per-pod line"; exit 1; }
+          echo "red-check green: FAIL D names the pods with more loaders than sites"
 
       # Does the render actually carry the DIS entity allow-list that
       # sensorIngest.entityAssignment (values.yaml) declares?
