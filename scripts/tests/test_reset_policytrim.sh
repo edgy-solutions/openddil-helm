@@ -27,6 +27,9 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 
 NS="openddil"
@@ -211,5 +214,7 @@ grep -q "OVERALL_FAIL=1" <<<"$out" && pass "4c: a missing check script sets OVER
   || fail "4c: a missing check script was silently skipped"
 
 echo
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 if [ "$FAIL" -eq 0 ]; then echo "test_reset_policytrim: ALL PASS"; exit 0; fi
 echo "test_reset_policytrim: FAILED"; exit 1

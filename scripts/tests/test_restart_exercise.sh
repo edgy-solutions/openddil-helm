@@ -23,6 +23,9 @@
 # ===========================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 WRAPPER="${WRAPPER:-$HERE/../restart-exercise.sh}"
 RESET="$HERE/../reset-scenario.sh"
 
@@ -137,7 +140,8 @@ pf_gone && pass "T5 port-forward gone after T4" || fail "T5 after T4"
 
 # T7: in-cluster mode. The stub server is started by hand; kubectl must not be
 # asked for the service port or for a port-forward.
-IPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' | tr -d '')"
+IPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' | tr -d '
+')"
 rm -f "$TMP/req.log" "$TMP/kubectl.log"; : > "$TMP/req.log"; : > "$TMP/kubectl.log"
 STUB_REQ_LOG="$TMP/req.log" STUB_SEES_ZERO="$ZERO" "$PY" "$TMP/srv.py" "$IPORT" &
 SRV_PID=$!
@@ -179,4 +183,6 @@ if [ "$RC" = 0 ] && grep -q PHASE-2-MARKER "$TMP/knob.out"; then pass "K unset i
 knob 3
 if [ "$RC" = 0 ] && grep -q PHASE-2-MARKER "$TMP/knob.out"; then pass "K other phase is a no-op"; else fail "K other (rc=$RC)"; fi
 
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 exit "$FAIL"

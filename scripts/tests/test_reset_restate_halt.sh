@@ -26,6 +26,9 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 
 NS="openddil"
@@ -273,5 +276,7 @@ grep -q "restate sql error: error: connection refused" <<<"$out" && pass "F: pri
 grep -q "PHASE-4-RAN" <<<"$out" && fail "F: a later phase ran" || pass "F: no later phase ran"
 
 echo
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 if [ "$FAIL" -eq 0 ]; then echo "test_reset_restate_halt: ALL PASS"; exit 0; fi
 echo "test_reset_restate_halt: FAILED"; exit 1

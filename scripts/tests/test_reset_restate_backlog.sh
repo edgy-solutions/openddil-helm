@@ -29,6 +29,9 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 
 NS="openddil"
@@ -332,5 +335,7 @@ out="$(run_seq)"
   && pass "f: no bulk call, no prompt, per-id loop as before" || fail "f: behaviour changed at or below the limit"
 
 echo
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 if [ "$FAIL" -eq 0 ]; then echo "test_reset_restate_backlog: ALL PASS"; exit 0; fi
 echo "test_reset_restate_backlog: FAILED"; exit 1

@@ -7,6 +7,9 @@
 # ===========================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 
 export NS=openddil RELEASE=openddil RESET_SCENARIO_SOURCE_ONLY=1
@@ -75,4 +78,6 @@ trim_topic_to_hw redpanda-0 t-same >/dev/null
 if [ "${TRIM_MARK[redpanda-0|t-trim|0]:-}" = 9 ] && [ "${TRIM_MARK[redpanda-0|t-same|0]:-}" = 7 ]; then
   pass "i: trim marks recorded"; else fail "i: trim marks recorded"; declare -p TRIM_MARK; fi
 
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 [ "$FAIL" = 0 ] && echo "test_reset_heartbeat_topics: ALL PASS" || { echo "test_reset_heartbeat_topics: FAILED"; exit 1; }

@@ -22,6 +22,9 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 PY="${PY:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY="py -3"
@@ -301,6 +304,8 @@ else
 fi
 
 echo
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 if [ "$FAIL" -eq 0 ]; then
   echo "test_reset_electric_clear: ALL PASS"
   exit 0

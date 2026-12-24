@@ -23,6 +23,9 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 FAIL=0
 pass() { echo "PASS: $1"; }
@@ -155,4 +158,6 @@ o="$(run_case 1 'kubectl() { case "$*" in *"get deploy"*) return 0 ;; *"create c
 echo "$o" | grep -q '"clear_exercise_declarations": true' && echo "$o" | grep -q '^clear_exercise_declarations: true$' \
   && pass "6: record and banner state clear_exercise_declarations: true" || fail "6: record clear: $o"
 
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 if [ "$FAIL" -eq 0 ]; then echo "test_reset_clear_declarations: ALL PASS"; else echo "test_reset_clear_declarations: FAILED"; exit 1; fi

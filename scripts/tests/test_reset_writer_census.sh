@@ -27,6 +27,9 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A refusing kubectl goes first on PATH before anything is sourced: a call
+# that no fake below answers is counted, not sent (cluster-client-refused.sh).
+. "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 
 NS="openddil"
@@ -548,6 +551,8 @@ grep -q "openddil-redpanda-a-0/bare-topic has 2 undeclared local write(s)" <<<"$
   && pass "8b: both bare-tab records counted" || fail "8b: bare-tab records not counted as 2"
 
 echo
+# No call may have reached the refusing kubectl put first on PATH above.
+cluster_client_refused_check || FAIL=$((FAIL + 1))
 if [ "$FAIL" -eq 0 ]; then
   echo "test_reset_writer_census.sh: ALL PASS"
 else

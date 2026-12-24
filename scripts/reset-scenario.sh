@@ -116,7 +116,8 @@ trap 'exit 130' INT
 # near the "main" dispatch below): skips the cluster assertion when this file
 # is sourced for its function definitions instead of run — the guard itself
 # calls `exit`, not `return`, so left unguarded it would kill the sourcing
-# shell (the test harness), not just this script.
+# shell (the test harness), not just this script. It also skips the workload
+# discovery (discover_workloads, below), so sourcing makes no cluster call.
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" != 1 ]; then
   . "$(dirname "$0")/lib/require-cluster.sh"
 fi
@@ -480,9 +481,6 @@ discover_restate_runtimes() {
     2>/dev/null | grep -E $'\t(.*,)?restate,' | cut -f1 || true
 }
 
-mapfile -t POSTGRES_PODS < <(discover pods "^${RELEASE}-(postgres-hq|tier-pg-)")
-mapfile -t RESTATE_PODS  < <(discover_restate_runtimes)
-mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-" | grep -v -- '-connect-' || true)
 # F-1020-6d: only a Running pod that is not terminating is an Electric pod for
 # this reset. A Completed, Evicted or Terminating pod never serves a shape and
 # would fail the handle verify on its own.
@@ -493,12 +491,9 @@ discover_electric_pods() {
 # The Electric instance is the Deployment. Tier ids carry dashes (edge-01), so
 # the tier arm accepts a DNS-label tail rather than a single dash-free token.
 ELECTRIC_DEPLOY_REGEX="^${RELEASE}-(electric-sync|tier-electric-[a-z0-9]([a-z0-9-]*[a-z0-9])?)\$"
-mapfile -t ELECTRIC_PODS < <(discover_electric_pods)
-mapfile -t ELECTRIC_DEPLOYS < <(discover deploy "$ELECTRIC_DEPLOY_REGEX")
 # F-1020-6e: asset-registry-service is a Faust app, so it is restarted with the
 # faust-* family (anchored: no other name matches).
 FAUST_DEPLOY_REGEX="^${RELEASE}-(faust-|asset-registry-service\$)"
-mapfile -t FAUST_DEPLOYS < <(discover deploy "$FAUST_DEPLOY_REGEX")
 # egress-intake is a producer for this purpose: it writes intake_records from
 # a destination's returned artifacts over HTTP, and it reads its answers topic
 # by assignment with no committed group, so the census can never derive it.
@@ -519,14 +514,6 @@ discover_simulators() {
   kubectl get deploy -n "$NS" -l "$SIMULATOR_SELECTOR" -o name 2>/dev/null \
     | sed 's#^[^/]*/##' || true
 }
-# Release-owned producers by name, then declared simulators; deduped, stable.
-mapfile -t PRODUCER_DEPLOYS < <(
-  {
-    discover deploy \
-      "^${RELEASE}-logistics-sim\$|^${RELEASE}-sensor-ingest-edge-|^${RELEASE}-egress-intake\$"
-    discover_simulators
-  } | awk 'NF && !seen[$0]++'
-)
 
 # JUDGMENT CALL 10 — SUPERSEDED. This used to be a hand-written name-pattern
 # list of state consumers to quiesce around phase 4's delete-and-recreate of
@@ -552,19 +539,48 @@ mapfile -t PRODUCER_DEPLOYS < <(
 # of a hand-kept regex. See derive_quiesce_set — kept and exercised
 # today by --census-only and --red-check-quiesce; policy-trim (below) no
 # longer deletes anything, so phase4_topics itself no longer calls it.
-echo "discovered: postgres=${#POSTGRES_PODS[@]} restate=${#RESTATE_PODS[@]}" \
-     "redpanda=${#REDPANDA_PODS[@]} electric=${#ELECTRIC_PODS[@]}" \
-     "faust=${#FAUST_DEPLOYS[@]} producers=${#PRODUCER_DEPLOYS[@]}"
-# Declared exception, never a silent pass: a simulator Deployment that does
-# not carry the simulator label is not touched by this reset, so say so here.
-mapfile -t _SIM_DECLARED < <(discover_simulators)
-while IFS= read -r _dsim; do
-  [ -n "$_dsim" ] || continue
-  _is_declared=false
-  for _s in "${_SIM_DECLARED[@]:-}"; do [ "$_s" = "$_dsim" ] && _is_declared=true; done
-  $_is_declared || echo "   NOT A PRODUCER: ${_dsim} (no openddil.io/role=simulator label; reset leaves it running)"
-done < <(kubectl get deploy -n "$NS" -l app.kubernetes.io/name=dis-sim -o name 2>/dev/null \
-           | sed 's#^[^/]*/##' || true)
+
+# discover_workloads: ask the cluster which instances of each family exist.
+# It sets the seven workload lists and names a simulator that the reset leaves
+# running. Kept in one function so that source-only mode can skip it: a test
+# sources this file for its functions, before its own stand-ins exist, and a
+# discovery call made then would go to whatever cluster the default
+# configuration names. In source-only mode the seven lists start empty and a
+# test that wants discovery calls this function itself, behind its own fakes.
+discover_workloads() {
+  mapfile -t POSTGRES_PODS < <(discover pods "^${RELEASE}-(postgres-hq|tier-pg-)")
+  mapfile -t RESTATE_PODS  < <(discover_restate_runtimes)
+  mapfile -t REDPANDA_PODS < <(discover pods "^${RELEASE}-redpanda-" | grep -v -- '-connect-' || true)
+  mapfile -t ELECTRIC_PODS < <(discover_electric_pods)
+  mapfile -t ELECTRIC_DEPLOYS < <(discover deploy "$ELECTRIC_DEPLOY_REGEX")
+  mapfile -t FAUST_DEPLOYS < <(discover deploy "$FAUST_DEPLOY_REGEX")
+  # Release-owned producers by name, then declared simulators; deduped, stable.
+  mapfile -t PRODUCER_DEPLOYS < <(
+    {
+      discover deploy \
+        "^${RELEASE}-logistics-sim\$|^${RELEASE}-sensor-ingest-edge-|^${RELEASE}-egress-intake\$"
+      discover_simulators
+    } | awk 'NF && !seen[$0]++'
+  )
+  echo "discovered: postgres=${#POSTGRES_PODS[@]} restate=${#RESTATE_PODS[@]}" \
+       "redpanda=${#REDPANDA_PODS[@]} electric=${#ELECTRIC_PODS[@]}" \
+       "faust=${#FAUST_DEPLOYS[@]} producers=${#PRODUCER_DEPLOYS[@]}"
+  # Declared exception, never a silent pass: a simulator Deployment that does
+  # not carry the simulator label is not touched by this reset, so say so here.
+  mapfile -t _SIM_DECLARED < <(discover_simulators)
+  while IFS= read -r _dsim; do
+    [ -n "$_dsim" ] || continue
+    _is_declared=false
+    for _s in "${_SIM_DECLARED[@]:-}"; do [ "$_s" = "$_dsim" ] && _is_declared=true; done
+    $_is_declared || echo "   NOT A PRODUCER: ${_dsim} (no openddil.io/role=simulator label; reset leaves it running)"
+  done < <(kubectl get deploy -n "$NS" -l app.kubernetes.io/name=dis-sim -o name 2>/dev/null \
+             | sed 's#^[^/]*/##' || true)
+}
+POSTGRES_PODS=(); RESTATE_PODS=(); REDPANDA_PODS=(); ELECTRIC_PODS=()
+ELECTRIC_DEPLOYS=(); FAUST_DEPLOYS=(); PRODUCER_DEPLOYS=()
+if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" != 1 ]; then
+  discover_workloads
+fi
 
 # ===========================================================================
 # CENSUS — derive the quiesce set for phase 4 from measured reality instead
@@ -5829,10 +5845,10 @@ run_reset_sequence() {
 # file to reuse its function definitions against stubbed kubectl/census_groups/
 # restate_subscriptions output). RESET_SCENARIO_SOURCE_ONLY is never set by
 # this script itself, only by a test harness that sets it before sourcing —
-# a normal invocation never reaches this branch. Stops before the cluster
-# guard has any effect on the outcome (it already ran, harmlessly, above:
-# see the matching guard around the require-cluster.sh source line) and
-# before main ever calls a phase.
+# a normal invocation never reaches this branch. The cluster assertion and
+# the workload discovery were both skipped above (see the guard around the
+# require-cluster.sh source line and the one after discover_workloads), and
+# this stops before main ever calls a phase.
 if [ "${RESET_SCENARIO_SOURCE_ONLY:-}" = 1 ]; then
   return 0
 fi
