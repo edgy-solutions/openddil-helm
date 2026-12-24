@@ -28,6 +28,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/cluster-client-refused.sh"
 SCRIPT="${SCRIPT:-$HERE/../reset-scenario.sh}"
 FAIL=0
+# Each case's capture folder goes under one folder of the test's own, removed on exit, so a
+# passing run leaves nothing in the temp folder.
+CAP="$(mktemp -d)"
+trap 'rm -rf -- "$CAP"' EXIT
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
 
@@ -72,7 +76,7 @@ run_case() {
     topic_policy() { echo compact; }
     topic_shape() { echo "p=1 r=1"; }
     topic_dynamic_config() { echo "cleanup.policy=compact"; }
-    TOPIC_CAPTURE_DIR="$(mktemp -d)"
+    TOPIC_CAPTURE_DIR="$(mktemp -d "$CAP/capture.XXXXXX")"
     PRODUCER_DEPLOYS=()
     eval "$body"
   )

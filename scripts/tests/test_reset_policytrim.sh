@@ -48,6 +48,9 @@ fail() { echo "FAIL: $1"; FAIL=1; }
 
 M="$(mktemp -d)"
 trap 'rm -rf "$M"' EXIT
+# The reset script puts its capture folder straight in the temp folder and keeps it as evidence;
+# here it goes inside this test's own folder, so a passing run leaves nothing behind.
+TOPIC_CAPTURE_DIR="$M/capture"
 
 # --- the broker model -------------------------------------------------------
 # $M/<topic>.policy        current cleanup.policy

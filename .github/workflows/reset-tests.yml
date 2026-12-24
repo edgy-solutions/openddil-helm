@@ -1,0 +1,66 @@
+name: Reset script tests
+
+# The reset script's offline tests: every scripts/tests/test_reset_*.sh and the
+# restart exercise test. Each sources the reset script in source-only mode behind
+# the refusing cluster client (scripts/tests/cluster-client-refused.sh), so a call
+# that reaches the cluster client fails the test instead of being sent.
+#
+# Each test runs with a temp folder of its own. A test fails this job when it exits
+# non-zero (a SKIP's exit 2 included), and when it passes but leaves anything in
+# that folder, because a passing test is expected to clean up after itself.
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "scripts/reset-scenario.sh"
+      - "scripts/restart-exercise.sh"
+      - "scripts/tests/test_reset_*.sh"
+      - "scripts/tests/test_restart_exercise.sh"
+      - "scripts/tests/cluster-client-refused.sh"
+      - ".github/workflows/reset-tests.yml"
+  pull_request:
+    paths:
+      - "scripts/reset-scenario.sh"
+      - "scripts/restart-exercise.sh"
+      - "scripts/tests/test_reset_*.sh"
+      - "scripts/tests/test_restart_exercise.sh"
+      - "scripts/tests/cluster-client-refused.sh"
+      - ".github/workflows/reset-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reset-tests:
+    runs-on: ubuntu-latest
+    # The tests take seconds; a hung one stops the job, not the runner.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reset tests, each in a temp folder of its own
+        run: |
+          root="$(mktemp -d "${RUNNER_TEMP:?}/reset-tests.XXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          bad=0 n=0
+          for t in scripts/tests/test_reset_*.sh scripts/tests/test_restart_exercise.sh; do
+            n=$((n + 1)) name="$(basename "$t" .sh)"
+            d="$root/tmp-$name" log="$root/$name.log"
+            mkdir "$d"
+            rc=0; TMPDIR="$d" bash "$t" < /dev/null > "$log" 2>&1 || rc=$?
+            left="$(find "$d" -mindepth 1 -maxdepth 1 | wc -l)"
+            if [ "$rc" != 0 ]; then
+              cat "$log"; echo "FAIL $name: exited $rc"; bad=1
+            elif [ "$left" != 0 ]; then
+              echo "FAIL $name: passed, and left $left entries in its temp folder:"
+              ls -A "$d" | head -5; bad=1
+            else
+              echo "PASS $name"
+            fi
+          done
+          echo "$n reset tests run"
+          exit "$bad"
