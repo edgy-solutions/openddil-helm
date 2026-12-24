@@ -22,6 +22,13 @@ The same pass refuses a broker-rendering entry whose id is "hq": its broker
 would be <release>-redpanda-hq, which the hub always renders as its own. A
 region with id "hq" that no tier node manages renders no broker and passes.
 
+It also refuses a managed tier node whose id is "hub" while the
+failure-episodes backfill is on: the backfill hook renders its run and check
+Jobs for the hub under the key "hub" and for each managed tier under the
+tier's id, so that tier's Jobs would be <release>-failure-episodes-backfill-hub
+and -check-hub, the hub's own. With the backfill off, or a tier no tier node
+manages, nothing is rendered under that key and the id passes.
+
 Ids compare as exact strings: ids that differ only in case or in a suffix
 name different objects and pass. The message names both entries by their
 values path, the id, and one object both would render, as the chart's
@@ -77,6 +84,9 @@ Called unconditionally from hub.yaml. Takes the chart root.
 {{- $here := index $paths $i -}}
 {{- if eq $id "hq" -}}
 {{- fail (printf "%s has id \"hq\": its broker would render StatefulSet %s-redpanda-hq, the hub's own" $here $rel) -}}
+{{- end -}}
+{{- if and (eq $id "hub") $root.Values.cmService.failureEpisodesBackfill.enabled (include "openddil.isTierManaged" (dict "id" $t.id "root" $root)) -}}
+{{- fail (printf "%s has id \"hub\": with the failure-episodes backfill on, it would render Job %s-failure-episodes-backfill-hub, the hub's own" $here $rel) -}}
 {{- end -}}
 {{- if hasKey $seen $id -}}
 {{- fail (printf "%s and %s both have id %q: two tiers would render StatefulSet %s-redpanda-%s" (get $seen $id) $here $id $rel $id) -}}
