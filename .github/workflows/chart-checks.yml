@@ -316,12 +316,14 @@ jobs:
         run: bash scripts/tests/test_element_band_events_render.sh
 
       # Mutual TLS on the broker uplink listeners, off by default: default render, link control off and on,
-      # cert-manager Certificates, and the empty-issuer failure. Exit 2 (no python with PyYAML) fails the step.
+      # cert-manager Certificates, and the empty-issuer failure. Exit 2 (no python with PyYAML, or a case not run
+      # as root) fails the step.
       - name: Broker uplink TLS render test
         run: bash scripts/tests/test_broker_uplink_tls.sh
 
       # The pre-flight check that the uplink TLS Secrets exist, against a stand-in kubectl: switch off, present,
-      # absent, key missing, unreachable, guard refusals, cert-manager exceptions. Exit 2 (no helm) fails the step.
+      # absent, key missing, unreachable, guard refusals, cert-manager exceptions, the key-name mode refused without
+      # a terminal. Exit 2 (no helm, or no script(1) to give the key-name cases a terminal) fails the step.
       - name: Uplink TLS Secrets check test
         run: bash scripts/tests/test_check_uplink_tls_secrets.sh
 

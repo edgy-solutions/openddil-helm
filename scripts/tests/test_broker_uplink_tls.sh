@@ -55,15 +55,17 @@
 #      overwritten (a read-only file) stops the start with the message, the
 #      relay NOT started and the old record unchanged: without the gate
 #      nothing empties it first, so the comparison is the only stop. (Root
-#      writes through a read-only file, so as root this one prints NOT RUN.)
+#      writes through a read-only file, so as root this one is not run: J's
+#      one line is then NOT RUN, and the run ends with exit 2.)
 #   K. relayFsGroup rule: 0, empty, negative and a word fail the render with
 #      the message; 2000 and 3000 render. With the switch on, every Deployment
 #      has the uplink-tls volume if and only if its pod fsGroup equals the
 #      value, and has no pod securityContext with the switch off.
 #
 # Renders are held in memory (a shell variable and a pipe), never written to a
-# file: a render may hold Secret documents. Exit 2 = skipped (no python with
-# PyYAML, or no helm).
+# file: a render may hold Secret documents. Exit 0 = ALL PASS, 1 = FAILED,
+# 2 = skipped (no python with PyYAML, or no helm) or, as root, every case run
+# passed but one J case was not run.
 # ===========================================================================
 set -u
 
@@ -658,8 +660,11 @@ for sh_ in sh bash; do
     done
   done
 done
-[ "$JBAD" = 0 ] && echo "PASS J the rendered liveness and start scripts run under sh and bash"
-[ "${JROOT:-0}" = 1 ] && echo "NOT RUN J an old record that cannot be overwritten: running as root, which writes through a read-only file"
+if [ "${JROOT:-0}" = 1 ]; then
+  echo "NOT RUN J an old record that cannot be overwritten: running as root, which writes through a read-only file; the other J cases $([ "$JBAD" = 0 ] && echo passed || echo 'have FAIL lines above')"
+elif [ "$JBAD" = 0 ]; then
+  echo "PASS J the rendered liveness and start scripts run under sh and bash"
+fi
 
 # ---- K -------------------------------------------------------------------
 for bad in 0 "" -3 abc; do
@@ -691,5 +696,7 @@ else
   echo "FAIL E empty issuer name: message missing"; FAIL=1
 fi
 
-[ "$FAIL" = 0 ] && echo "ALL PASS" || echo "FAILED"
-exit "$FAIL"
+if [ "$FAIL" != 0 ]; then echo "FAILED"; exit 1; fi
+if [ "${JROOT:-0}" = 1 ]; then echo "NOT ALL RUN: one J case not run as root, every case run passed"; exit 2; fi
+echo "ALL PASS"
+exit 0

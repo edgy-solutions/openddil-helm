@@ -16,13 +16,17 @@
 #   1. switch off: exit 0, nothing to check, no cluster call at all.
 #   2. default mode, all 6 Secrets present: exit 0, 6 PRESENT, the summary
 #      says the keys were not checked; every Secret read is the table read
-#      (no -o, no go-template, no --server-print=false), and the table row the
-#      stand-in prints is in no output.
+#      (no -o, no go-template, no --server-print=false), each read's output
+#      went to the null device (the stand-in records where its output went),
+#      and the table row the stand-in prints is in no output.
 #   3. one client Secret absent (default mode): exit 1, ABSENT.
 #   4. --key-names, one server Secret without ca.crt: exit 1, KEY MISSING.
 #  17. --key-names, all present with three keys: exit 0, 6 PRESENT, the key
-#      summary exact; every Secret read is the key-name read, and no value
-#      (the stand-in's canary) is in the output.
+#      summary exact; every Secret read is the key-name read, and neither the
+#      value line nor the canary row the stand-in sends after the key names
+#      is in the output.
+#      The key-name cases (4, 10, 17) run under script(1), so the script has
+#      a terminal for input and output.
 #   5. namespace read fails: exit 3.
 #   6. one Secret read fails with a connection error: exit 3.
 #   7. no declared cluster: exit 78, no get call.
@@ -38,17 +42,21 @@
 #      render's own error named, no cluster call.
 #  16. one Secret read refused (Forbidden): exit 3, the refusal named, not
 #      read as absent.
+#  18. --key-names with no terminal, with a terminal for input only (output
+#      piped), and with one for output only (input from /dev/null): each
+#      exit 3 with the refusal line, and no cluster call.
 #  11. over all cases: only the four permitted calls were made, the canary
 #      printed by any other call appears in no output, and no file holds a
 #      rendered document.
 #
-# Exit 0 = ALL PASS, 1 = FAILED, 2 = skipped (no helm).
+# Exit 0 = ALL PASS, 1 = FAILED, 2 = skipped (no helm, or no script(1)).
 # ===========================================================================
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/../check-uplink-tls-secrets.sh"
 command -v helm >/dev/null 2>&1 || { echo "SKIP: no helm"; exit 2; }
+command -v script >/dev/null 2>&1 || { echo "SKIP: no script (util-linux), which gives the key-name cases their terminal"; exit 2; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 FAIL=0
@@ -105,10 +113,19 @@ case "$1 $2" in
     if [ "$#" -eq 7 ] && [ "$4" = "-n" ] && [ "$6" = "-o" ] && [ "$7" = "go-template=$TEMPLATE" ]; then shape=keys; fi
     if [ "$#" -eq 7 ] && [ "$4" = "-n" ] && [ "$6" = "--server-print=true" ] && [ "$7" = "--no-headers" ]; then shape=table; fi
     if [ -n "$shape" ]; then
+      # Where the table read's output goes: "null" when the caller sent it to
+      # the null device (a character device that is not a terminal), "kept"
+      # otherwise.
+      if [ "$shape" = table ] && [ -n "${KOUT:-}" ]; then
+        if [ -c /dev/stdout ] && [ ! -t 1 ]; then echo null >> "$KOUT"; else echo kept >> "$KOUT"; fi
+      fi
       if [ "$3" = "${FAIL_SECRET:-}" ]; then echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; exit 1; fi
       if [ "$3" = "${DENY_SECRET:-}" ]; then echo "Error from server (Forbidden): secrets \"$3\" is forbidden: User \"u\" cannot get resource \"secrets\" in API group \"\" in the namespace \"ns\"" >&2; exit 1; fi
       if [ -f "$SECRET_DIR/$3" ]; then
-        if [ "$shape" = keys ]; then cat "$SECRET_DIR/$3"; else echo "$3   kubernetes.io/tls   TABLE-ROW-not-for-output   1d"; fi
+        # The key read's answer carries, after the key names, a value line and
+        # a canary row the script must never print.
+        if [ "$shape" = keys ]; then cat "$SECRET_DIR/$3"; printf '%s\n' VALUE-not-for-output CANARY-row-not-for-output
+        else echo "$3   kubernetes.io/tls   TABLE-ROW-not-for-output   1d"; fi
         exit 0
       fi
       echo "Error from server (NotFound): secrets \"$3\" not found" >&2; exit 1
@@ -135,17 +152,34 @@ fill_secrets() {
 
 # run <env assignments...> -- <helm args>: runs the script with the stand-in
 # first on PATH, with the mode flags in MODE (empty: the default mode). Output
-# in OUT, status in RC; the call log is KLOG.
+# in OUT, status in RC; the call log is KLOG, the table reads' output log KOUT.
+# TTY: empty runs it with no terminal; "both" runs it under script(1), which
+# gives it a terminal for input and output; "in" the same with its output
+# piped through cat; "out" the same with its input from /dev/null.
 MODE=()
+TTY=""
 run() {
   local envs=()
   while [ "$1" != "--" ]; do envs+=("$1"); shift; done
   shift
-  rm -f "$TMP/klog"
-  OUT="$(env PATH="$TMP/bin:$PATH" KUBECONFIG=/dev/null TMPDIR="$TMP/tmpdir" OPENDDIL_EXPECT_CONTEXT=test-context \
-        OPENDDIL_RELEASE=t KLOG="$TMP/klog" SECRET_DIR="$TMP/secrets" ${envs[@]+"${envs[@]}"} \
-        bash "$SCRIPT" ${MODE[@]+"${MODE[@]}"} ns -- -f "$TMP/values.yaml" "$@" 2>&1)"
-  RC=$?
+  rm -f "$TMP/klog" "$TMP/kout"
+  local E=(PATH="$TMP/bin:$PATH" KUBECONFIG=/dev/null TMPDIR="$TMP/tmpdir" OPENDDIL_EXPECT_CONTEXT=test-context
+           OPENDDIL_RELEASE=t KLOG="$TMP/klog" KOUT="$TMP/kout" SECRET_DIR="$TMP/secrets" ${envs[@]+"${envs[@]}"})
+  local cmd=(bash "$SCRIPT" ${MODE[@]+"${MODE[@]}"} ns -- -f "$TMP/values.yaml" "$@")
+  if [ -z "$TTY" ]; then
+    OUT="$(env "${E[@]}" "${cmd[@]}" 2>&1)"
+    RC=$?
+  else
+    local line
+    line="$(printf '%q ' "${cmd[@]}")"
+    case "$TTY" in
+      in) line="set -o pipefail; $line | cat";;
+      out) line="$line < /dev/null";;
+    esac
+    OUT="$(env "${E[@]}" SHELL=/bin/bash script -qec "$line" /dev/null < /dev/null 2>&1)"
+    RC=$?
+    OUT="${OUT//$'\r'/}"
+  fi
   ALLOUT="$ALLOUT"$'\n'"$OUT"
   [ -f "$TMP/klog" ] && ALLLOG="$ALLLOG"$'\n'"$(cat "$TMP/klog")"
 }
@@ -202,6 +236,9 @@ if grep -qE '^get secret .*( -o |--output|go-template|jsonpath|server-print=fals
   echo "FAIL 2 default mode: a read asked for the contents"; FAIL=1
 else echo "PASS 2 default mode: no read asked for the contents"; fi
 case "$OUT" in *TABLE-ROW*) echo "FAIL 2 default mode: the table row reached the output"; FAIL=1;; *) echo "PASS 2 default mode: the table row is in no output";; esac
+c="$(grep -cx null "$TMP/kout" 2>/dev/null)"; k="$(grep -cvx null "$TMP/kout" 2>/dev/null)"
+if [ "$c" = 6 ] && [ "$k" = 0 ]; then echo "PASS 2 default mode: each table read's output went to the null device"
+else echo "FAIL 2 default mode: ${c:-0} of 6 table reads sent their output to the null device, ${k:-?} kept it"; FAIL=1; fi
 
 # ---- 3 -------------------------------------------------------------------
 fill_secrets; rm -f "$TMP/secrets/t-uplink-client-tls-edge-a1"
@@ -210,21 +247,21 @@ expect "3 one client Secret absent" 1 "ABSENT t-uplink-client-tls-edge-a1" "upli
 
 # ---- 4 -------------------------------------------------------------------
 fill_secrets; printf 'tls.crt\ntls.key\n' > "$TMP/secrets/t-broker-uplink-tls-hq"
-MODE=(--key-names)
+MODE=(--key-names); TTY=both
 run -- "${ON[@]}"
-MODE=()
+MODE=(); TTY=""
 expect "4 key-name mode, one server Secret without ca.crt" 1 "KEY MISSING t-broker-uplink-tls-hq: ca.crt" "uplink TLS Secrets: 6 needed, 5 present with all keys, 0 absent, 1 with a key missing, 0 exceptions"
 
 # ---- 17 ------------------------------------------------------------------
 fill_secrets
-MODE=(--key-names)
+MODE=(--key-names); TTY=both
 run -- "${ON[@]}"
-MODE=()
+MODE=(); TTY=""
 lines=()
 for n in "${NAMES[@]}"; do lines+=("PRESENT $n"); done
 expect "17 key-name mode, all present" 0 "${lines[@]}" "uplink TLS Secrets: 6 needed, 6 present with all keys, 0 absent, 0 with a key missing, 0 exceptions"
 secret_reads keys "17 key-name mode"
-case "$OUT" in *CANARY*|*TABLE-ROW*) echo "FAIL 17 key-name mode: a value reached the output"; FAIL=1;; *) echo "PASS 17 key-name mode: no value in the output";; esac
+case "$OUT" in *VALUE-not-for-output*|*CANARY*|*TABLE-ROW*) echo "FAIL 17 key-name mode: a value or the canary row reached the output"; FAIL=1;; *) echo "PASS 17 key-name mode: no value and no canary row in the output";; esac
 if printf '%s\n' "$OUT" | grep -qxE 'tls\.crt|tls\.key|ca\.crt'; then
   echo "FAIL 17 key-name mode: a bare key name was printed"; FAIL=1
 else echo "PASS 17 key-name mode: no bare key name printed"; fi
@@ -265,9 +302,9 @@ expect "9 certManager on, nothing present" 0 "${lines[@]}" "uplink TLS Secrets: 
 
 # ---- 10 ------------------------------------------------------------------
 fill_secrets; printf 'tls.crt\ntls.key\n' > "$TMP/secrets/t-uplink-client-tls-edge-d"
-MODE=(--key-names)
+MODE=(--key-names); TTY=both
 run -- "${ON[@]}" "${CM[@]}"
-MODE=()
+MODE=(); TTY=""
 expect "10 key-name mode, certManager on, one Secret without ca.crt" 1 "KEY MISSING t-uplink-client-tls-edge-d: ca.crt"
 
 no_call() {
@@ -344,6 +381,20 @@ case "$OUT" in
 esac
 expect "16 refused read" 3
 case "$OUT" in *"ABSENT t-uplink-client-tls-edge-a2"*) echo "FAIL 16 refused read taken as absent"; FAIL=1;; *) echo "PASS 16 refused read not taken as absent";; esac
+
+# ---- 18 ------------------------------------------------------------------
+# --key-names without a terminal on both sides: refused before any render or
+# cluster call. No terminal at all; a terminal for input only (output piped);
+# a terminal for output only (input from /dev/null).
+fill_secrets
+MODE=(--key-names)
+for TTY in "" in out; do
+  case "$TTY" in "") t="no terminal";; in) t="input only a terminal";; out) t="output only a terminal";; esac
+  run -- "${ON[@]}"
+  expect "18 key-name mode, $t: refused" 3 "--key-names runs only at a terminal (input and output both): GATE NOT RUN"
+  no_call "18 key-name mode, $t"
+done
+MODE=(); TTY=""
 
 # ---- 11 ------------------------------------------------------------------
 TEMPLATE='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'

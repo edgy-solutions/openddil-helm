@@ -12,7 +12,13 @@
 #   --key-names  also checks that each Secret holds the three keys. This read
 #                fetches the whole Secret into kubectl, so it is turned on by
 #                hand only, by the operator who holds that right. It prints key
-#                names only, never a value, and writes nothing to disk.
+#                names only, never a value, and writes nothing to disk. It
+#                refuses (exit 3, before any render or cluster call) unless
+#                its input and its output are both a terminal, so a session
+#                with no terminal (an automated job, a pipe) cannot start it
+#                by accident. That stops an accident, not a person: anyone at
+#                a terminal can run it, and what limits the read is the
+#                account's right to get Secrets.
 #
 # WHAT IT CHECKS. With brokerSecurity.uplinkTls.enabled=true every parent
 # broker mounts a server Secret and every uplink relay mounts a client Secret,
@@ -39,11 +45,18 @@
 # WHAT IT READS. One `kubectl get secret` per name.
 #   default: `kubectl get secret <name> -n <ns> --server-print=true
 #   --no-headers`, its output thrown away; only the exit code and the error
-#   text are used. kubectl asks the API server for a table (Accept
-#   as=Table, no includeObject parameter), and the server's table answer
-#   carries the row's metadata, not .data. A server that cannot answer with a
-#   table falls back to the whole object; every supported Kubernetes server
-#   answers with a table. The account still needs the right to get Secrets.
+#   text are used. kubectl (1.36, at -v=8) sends this read as
+#     Accept: application/json;as=Table;v=v1;g=meta.k8s.io,
+#             application/json;as=Table;v=v1beta1;g=meta.k8s.io,
+#             application/json
+#   with no includeObject parameter: a table first, and plain JSON, the
+#   whole object, as its last choice. The Kubernetes API documents that a
+#   server without the table form answers a table-only Accept with 406, and
+#   answers the whole object when the client lists application/json too, as
+#   kubectl does here. So this read never asks for the contents, but it does
+#   not refuse them: whatever the server sends reaches the kubectl process
+#   and is thrown away there. The account still needs the right to get
+#   Secrets.
 #   --key-names: `-o go-template` asks for the whole object (plain JSON), so
 #   the whole Secret, values included, reaches the kubectl process; the
 #   go-template prints the key names of .data and nothing else, the output is
@@ -59,7 +72,8 @@
 # EXIT CODES. 0 pass, or the switch off as above (in the default mode a pass
 # says the keys were not checked); 1 fail (a Secret is absent with no
 # Certificate making it, or, in the key-name mode, lacks a key); 3 not run
-# (helm or kubectl missing, the render failed, the render names uplink TLS but
+# (--key-names without a terminal on input and output, helm or kubectl
+# missing, the render failed, the render names uplink TLS but
 # mounts no Secret by the expected names, the namespace unreadable, a read
 # failed for a reason other than NotFound, a refused read included); 78 the
 # cluster guard refused.
@@ -78,6 +92,11 @@ if [ "$#" -lt 2 ] || [ "${2:-}" != "--" ]; then
 fi
 NS="$1"; shift 2
 HELM_ARGS=("$@")
+
+if [ "$KEYS" = 1 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+  echo "--key-names runs only at a terminal (input and output both): GATE NOT RUN"
+  exit 3
+fi
 
 command -v helm >/dev/null 2>&1 || { echo "helm not found: GATE NOT RUN"; exit 3; }
 
