@@ -13,15 +13,22 @@
 #            releasability with keycloak and OIDC, exercise control with
 #            the stub adapter;
 #   tiers    a leaf tier, a tier with children and a tier under it, with
-#            the failure-episodes backfill on.
+#            the failure-episodes backfill on. No edge takes a region's id,
+#            so no resource renders twice.
 #
 # Cases:
 #   A. each render succeeds.
 #   B. every bundle-loader in every render has exactly the context below.
 #   C. the pods with a bundle-loader are exactly the pinned list per render,
 #      so a pod that gains or loses the loader is seen here.
-#   D. every template that includes openddil.bundleInit renders at least one
-#      bundle-loader in some render.
+#   D. every call site renders in some render: each include of
+#      openddil.bundleInit, and each include of a define that holds one
+#      (the declaration intake and the failure-episodes backfill job), so
+#      a second site in a template that one render already reaches is
+#      still seen. The four renders are repeated on a copy of the chart
+#      with a comment line written before each site; a site whose comment
+#      never comes out is not reached. In each pod the number of loader
+#      comments equals the number of bundle-loaders.
 #
 # helm's stdout goes straight through a Python filter that drops every
 # `kind: Secret` document. Nothing unfiltered is written to disk.
@@ -74,9 +81,6 @@ edges:
   - id: edge-01
     region: region-east
     udpPort: 62040
-  - id: region-east
-    region: hq
-    hasChildren: true
   - id: sector-7
     parent: region-east
     hasChildren: true
@@ -86,8 +90,8 @@ YAML
 : > "$TMP/default.yaml"
 echo "releasability: { enabled: true }" > "$TMP/hq.yaml"
 
-# helm stdout -> filter: JSON {"<Kind>/<name>": {"src": template file,
-# "sc": [the loader's securityContext, one per loader]}} for each pod
+# helm stdout -> filter: JSON {"<Kind>/<name>": {"sc": [the loader's
+# securityContext, one per loader]}} for each pod
 # template with a bundle-loader. Secrets are dropped in the pipe.
 FILTER="$TMP/filter.py"
 cat > "$FILTER" <<'PYEOF'
@@ -95,7 +99,6 @@ import sys, json, re, yaml
 text = sys.stdin.read()
 out = {}
 for doc in re.split(r"(?m)^---\s*$", text):
-    m = re.search(r"(?m)^# Source: \S+?/templates/(\S+)$", doc)
     d = yaml.safe_load(doc)
     if not isinstance(d, dict) or d.get("kind") == "Secret":
         continue
@@ -105,8 +108,12 @@ for doc in re.split(r"(?m)^---\s*$", text):
         continue
     lds = [c for c in (t["spec"].get("initContainers") or []) if c.get("name") == "bundle-loader"]
     if lds:
-        out["%s/%s" % (d["kind"], d["metadata"]["name"])] = {
-            "src": m.group(1) if m else "", "sc": [c.get("securityContext") for c in lds]}
+        key = "%s/%s" % (d["kind"], d["metadata"]["name"])
+        # A name rendered twice is kept twice, so case B checks each copy
+        # and case C can name it.
+        while key in out:
+            key += "#again"
+        out[key] = {"sc": [c.get("securityContext") for c in lds]}
 print(json.dumps(out, sort_keys=True))
 PYEOF
 
@@ -116,6 +123,119 @@ for r in default hq wide tiers; do
   if [ "${rc[0]}" -eq 0 ] && [ "${rc[1]}" -eq 0 ]; then pass "A: $r renders"
   else fail "A: $r render rc=${rc[*]} -- $(tail -3 "$TMP/$r.err")"; fi
 done
+
+# D: a copy of the chart with a comment before each call site, rendered
+# with the same four value sets. The site filter reads the comments of
+# pod documents and of documents that hold only comments, never of a
+# Secret.
+MARK="$TMP/mark.py"
+cat > "$MARK" <<'PYEOF'
+# Mark every loader call site in a copy of the chart's templates.
+# argv: source templates dir, destination templates dir. Prints one line
+# per site, "<kind> <file>:<line>", kind "loader" (an include of
+# openddil.bundleInit) or "caller" (an include of a define that holds a
+# site). Exits 3 if an include of either cannot be marked, naming it.
+import os, re, sys
+src, dst = sys.argv[1], sys.argv[2]
+texts = {f: open(os.path.join(src, f)).read()
+         for f in sorted(os.listdir(src)) if f.endswith((".yaml", ".tpl"))}
+COMMENT = re.compile(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}", re.S)
+ACTION = re.compile(r"\{\{-?\s*(if|range|with|define|block|end)\b(?:\s+\"([^\"]+)\")?")
+
+def comments(text):
+    return [(m.start(), m.end()) for m in COMMENT.finditer(text)]
+
+def in_spans(pos, spans):
+    return any(a <= pos < b for a, b in spans)
+
+def defines(text, spans):
+    # [(name, start, end)] for each define, by matching block actions.
+    out, stack = [], []
+    for m in ACTION.finditer(text):
+        if in_spans(m.start(), spans):
+            continue
+        if m.group(1) == "end":
+            if stack:
+                kind, name, start = stack.pop()
+                if kind == "define":
+                    out.append((name, start, m.end()))
+        else:
+            stack.append((m.group(1), m.group(2), m.start()))
+    return out
+
+names, holders = {"openddil.bundleInit"}, set()
+while True:
+    grown = False
+    for f, text in texts.items():
+        spans = comments(text)
+        for name, a, b in defines(text, spans):
+            if name in names:
+                continue
+            body = text[a:b]
+            if any(re.search(r'include "%s"' % re.escape(n), body) for n in names):
+                names.add(name); holders.add(name); grown = True
+    if not grown:
+        break
+
+bad, sites = [], []
+for f, text in texts.items():
+    spans = comments(text)
+    out, pos = [], 0
+    calls = [m for m in re.finditer(r'include "([^"]+)"', text)
+             if m.group(1) in names and not in_spans(m.start(), spans)]
+    for c in calls:
+        line_start = text.rfind("\n", 0, c.start()) + 1
+        lm = re.match(r'([ \t]*)\{\{-?\s*$', text[line_start:c.start()])
+        line = text.count("\n", 0, c.start()) + 1
+        site = "%s:%d" % (f, line)
+        if not lm:
+            bad.append(site); continue
+        kind = "loader" if c.group(1) == "openddil.bundleInit" else "caller"
+        sites.append("%s %s" % (kind, site))
+        out.append(text[pos:line_start])
+        out.append('%s{{- "\\n%s# bundle-site: %s" }}\n' % (lm.group(1), lm.group(1), site))
+        pos = line_start
+    out.append(text[pos:])
+    open(os.path.join(dst, f), "w").write("".join(out))
+print("\n".join(sites))
+if bad:
+    sys.stderr.write("cannot mark: %s\n" % ", ".join(bad)); sys.exit(3)
+PYEOF
+SITEFILTER="$TMP/sitefilter.py"
+cat > "$SITEFILTER" <<'PYEOF'
+import sys, json, re, yaml
+seen, mismatch = set(), []
+for doc in re.split(r"(?m)^---\s*$", sys.stdin.read()):
+    d = yaml.safe_load(doc)
+    if isinstance(d, dict) and d.get("kind") == "Secret":
+        continue
+    if d is not None and not isinstance(d, dict):
+        continue
+    marks = re.findall(r"(?m)^\s*# bundle-site: (\S+)$", doc)
+    seen.update(marks)
+    if not isinstance(d, dict):
+        continue
+    spec = d.get("spec") or {}
+    t = spec.get("template") or ((spec.get("jobTemplate") or {}).get("spec") or {}).get("template")
+    lds = [c for c in ((t or {}).get("spec") or {}).get("initContainers") or [] if c.get("name") == "bundle-loader"]
+    n_marks = len([m for m in marks if m in sys.argv[1:]])
+    if n_marks != len(lds):
+        mismatch.append("%s/%s: %d loader(s), %d site comment(s)" % (d.get("kind"), (d.get("metadata") or {}).get("name"), len(lds), n_marks))
+print(json.dumps({"seen": sorted(seen), "mismatch": mismatch}))
+PYEOF
+mkdir -p "$TMP/marked"
+cp -R "$CHART/." "$TMP/marked/"
+if "$PY" "$MARK" "$CHART/templates" "$TMP/marked/templates" > "$TMP/sites.txt" 2> "$TMP/mark.err"; then
+  LOADER_SITES=$(awk '$1 == "loader" {print $2}' "$TMP/sites.txt")
+  for r in default hq wide tiers; do
+    # shellcheck disable=SC2086
+    helm template t "$TMP/marked" -f "$TMP/$r.yaml" 2> "$TMP/$r.site.err" | "$PY" "$SITEFILTER" $LOADER_SITES > "$TMP/$r.sites.json" 2>> "$TMP/$r.site.err"
+    rc=("${PIPESTATUS[@]}")
+    [ "${rc[0]}" -eq 0 ] && [ "${rc[1]}" -eq 0 ] || fail "D: $r marked render rc=${rc[*]} -- $(tail -n 3 "$TMP/$r.site.err")"
+  done
+else
+  fail "D: $(cat "$TMP/mark.err")"
+fi
 
 # The pinned pods, per render.
 cat > "$TMP/want.json" <<'JSON'
@@ -216,7 +336,6 @@ cat > "$TMP/want.json" <<'JSON'
     "Deployment/t-asset-registry-service",
     "Deployment/t-cm-service",
     "Deployment/t-faust-edge-edge-01",
-    "Deployment/t-faust-edge-region-east",
     "Deployment/t-faust-edge-sector-7",
     "Deployment/t-faust-regional-region-east",
     "Deployment/t-faust-regional-region-west",
@@ -224,11 +343,9 @@ cat > "$TMP/want.json" <<'JSON'
     "Deployment/t-logistics-sim",
     "Deployment/t-projector-hq",
     "Deployment/t-redpanda-connect-edge-01",
-    "Deployment/t-redpanda-connect-region-east",
     "Deployment/t-redpanda-connect-sector-7",
     "Deployment/t-restate-hub",
     "Deployment/t-sensor-ingest-edge-01",
-    "Deployment/t-sensor-ingest-region-east",
     "Deployment/t-sensor-ingest-sector-7",
     "Deployment/t-tier-cm-edge-01",
     "Deployment/t-tier-cm-region-east",
@@ -267,14 +384,13 @@ cat > "$TMP/want.json" <<'JSON'
 }
 JSON
 
-"$PY" - "$TMP" "$CHART/templates" <<'PYEOF'
+"$PY" - "$TMP" <<'PYEOF'
 import sys, json, os, re
-tmp, tdir = sys.argv[1], sys.argv[2]
+tmp = sys.argv[1]
 want_sc = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
            "capabilities": {"drop": ["ALL"]}}
 want = json.load(open(os.path.join(tmp, "want.json")))
 fail = 0
-seen_src = set()
 for r in ("default", "hq", "wide", "tiers"):
     try:
         got = json.load(open(os.path.join(tmp, r + ".json")))
@@ -291,17 +407,28 @@ for r in ("default", "hq", "wide", "tiers"):
         print("PASS: C: %s: the %d pods are the pinned list" % (r, len(got)))
     else:
         print("FAIL: C: %s: extra %s, missing %s" % (r, sorted(set(got) - set(want[r])), sorted(set(want[r]) - set(got)))); fail = 1
-    seen_src.update(v["src"] for v in got.values())
-callers = set()
-for f in sorted(os.listdir(tdir)):
-    if f.endswith((".yaml", ".tpl")) and f != "_helpers.tpl":
-        if re.search(r'include "openddil\.bundleInit"', open(os.path.join(tdir, f)).read()):
-            callers.add(f)
-missing = sorted(callers - seen_src)
-if missing:
-    print("FAIL: D: templates that include the loader but rendered none: %s" % ", ".join(missing)); fail = 1
+sites = [l.split() for l in open(os.path.join(tmp, "sites.txt")).read().splitlines() if l.strip()]
+reached, mismatch, missing_json = set(), [], []
+for r in ("default", "hq", "wide", "tiers"):
+    try:
+        got = json.load(open(os.path.join(tmp, r + ".sites.json")))
+    except Exception:
+        missing_json.append(r); continue
+    reached.update(got["seen"])
+    mismatch += ["%s: %s" % (r, m) for m in got["mismatch"]]
+if not sites or missing_json:
+    print("FAIL: D: no site list or no marked render for %s" % (", ".join(missing_json) or "any")); fail = 1
 else:
-    print("PASS: D: each of the %d templates that include the loader renders one" % len(callers))
+    unreached = sorted(s for _, s in sites if s not in reached)
+    if unreached:
+        print("FAIL: D: call sites no render reaches: %s" % ", ".join(unreached)); fail = 1
+    else:
+        print("PASS: D: each of the %d call sites (%d loader, %d caller) renders in some render" % (
+            len(sites), sum(k == "loader" for k, _ in sites), sum(k == "caller" for k, _ in sites)))
+    if mismatch:
+        print("FAIL: D: pods whose loaders and site comments differ: %s" % "; ".join(mismatch)); fail = 1
+    else:
+        print("PASS: D: in each pod, one site comment per bundle-loader")
 sys.exit(fail)
 PYEOF
 [ $? -eq 0 ] || FAIL=1
