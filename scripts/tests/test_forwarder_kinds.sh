@@ -9,12 +9,20 @@
 #
 # The base is built from the chart under test: a copy whose forwarder
 # Deployment has its four blocks on `.Values.egress.kinds` taken out (the
-# checksum/kinds annotation, the env, the mount and the volume). Exactly four
-# must be found there, or the test fails and says how many it found, so it
-# never compares the chart with itself.
+# checksum/kinds annotation, the env, the mount and the volume). A block is
+# an `if` whose condition names `.Values.egress.kinds`, so an `or` of another
+# key and kinds is taken whole. Exactly four must be found there, or the test
+# fails and says how many it found, so it never compares the chart with
+# itself. Each block must hold no other action (`if`, `else`, `range`,
+# `with`) and end on a line holding only `{{- end }}`; otherwise the test fails before
+# any render, naming the block's line in templates/egress.yaml and what it
+# found there.
+#
+# There is no defaults case. The default render leaves the whole egress file
+# off (releasability.enabled), and with the forwarder off the cut lies inside
+# the forwarder's own gate, so neither render could differ from the base's.
 #
 # Cases:
-#   A. defaults: the render equals the base's.
 #   B. egress.kinds set + forwarder enabled with a route: the forwarder has
 #      the env, a mount at that path, a volume naming <release>-egress-kinds,
 #      the checksum/kinds annotation, and that ConfigMap is in the render.
@@ -23,8 +31,7 @@
 #      and nothing else. A change outside them is in the base too, so C
 #      does not see it.
 #   D. forwarder enabled with a route, egress.kinds unset: the render equals
-#      the base's, so every block is gated on egress.kinds (the forwarder is
-#      off by default, so A alone cannot see it).
+#      the base's, so every block is gated on egress.kinds.
 # Renders are held in memory and never written to disk.
 # Exit 2 = SKIP (no helm / python+PyYAML).
 # ===========================================================================
@@ -86,13 +93,37 @@ stop = text.find("{{- if .Values.egress.stubSink.enabled }}", start)
 if start < 0 or stop < 0:
     print("FAIL base: the forwarder Deployment was not found in templates/egress.yaml")
     sys.exit(1)
-block = re.compile(r"^ *\{\{- if [^}]*\.Values\.egress\.kinds[^}]*\}\}\n.*?^ *\{\{- end \}\}\n", re.M | re.S)
-part = text[start:stop]
-found = len(block.findall(part))
-if found != 4:
-    print("FAIL base: %d kinds blocks in the forwarder Deployment, want 4" % found)
+opener = re.compile(r"^ *\{\{-? *if [^}]*\.Values\.egress\.kinds[^}]*\}\}\n", re.M)
+action = re.compile(r"\{\{-? *(if|else|range|with|end)\b[^}]*\}\}")
+plain_end = re.compile(r" *\{\{- end \}\}\n")
+def line_of(pos):
+    return text.count("\n", 0, pos) + 1
+spans, bad = [], []
+for m in opener.finditer(text, start, stop):
+    a = action.search(text, m.end(), stop)
+    if a is None:
+        bad.append("the kinds block at templates/egress.yaml:%d has no end before the next section" % line_of(m.start()))
+        continue
+    bol = text.rfind("\n", 0, a.start()) + 1
+    eol = text.find("\n", a.start()) + 1
+    if a.group(1) != "end":
+        bad.append("the kinds block at templates/egress.yaml:%d holds `%s` at :%d, and this test cuts only a block with no other action inside"
+                   % (line_of(m.start()), a.group(1), line_of(a.start())))
+    elif not plain_end.fullmatch(text[bol:eol]):
+        bad.append("the kinds block at templates/egress.yaml:%d ends at :%d with `%s`, and this test cuts only a block ending on a line holding `{{- end }}`"
+                   % (line_of(m.start()), line_of(a.start()), text[bol:eol].strip()))
+    else:
+        spans.append((m.start(), eol))
+if bad:
+    for b in bad:
+        print("FAIL base: " + b)
     sys.exit(1)
-open(egress, "w", encoding="utf-8").write(text[:start] + block.sub("", part) + text[stop:])
+if len(spans) != 4:
+    print("FAIL base: %d kinds blocks in the forwarder Deployment, want 4" % len(spans))
+    sys.exit(1)
+for a, b in reversed(spans):
+    text = text[:a] + text[b:]
+open(egress, "w", encoding="utf-8").write(text)
 
 def render(c, *args):
     p = subprocess.run(["helm", "template", "t", c] + list(args),
@@ -106,12 +137,6 @@ def load(t):
     return [d for d in yaml.safe_load_all(t) if d]
 
 fail = 0
-
-# A: default renders equal.
-if render(base) == render(chart):
-    print("PASS A defaults: render identical to the base")
-else:
-    print("FAIL A defaults: render differs from the base"); fail = 1
 
 b_base, new = load(render(base, "-f", bvals)), load(render(chart, "-f", bvals))
 
