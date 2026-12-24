@@ -29,7 +29,10 @@
 #      kinds entry is refused; H3-H6 a layer whose value fields are not
 #      exactly temp_c and load_pct is refused (only voltage, empty, band-only,
 #      a third value field); H7 the projector's VALUE_FIELDS line still reads
-#      temp_c, load_pct (skipped when the sibling repo is absent).
+#      temp_c, load_pct. H7 reads $PROJECTOR_REPO/src/handlers/
+#      asset_element_telemetry.py; when PROJECTOR_REPO or CI is set it never
+#      skips (a missing file or an unset PROJECTOR_REPO in CI is a FAIL). With
+#      both unset it reads the sibling checkout and skips when that is absent.
 # Each refusal render must fail and its stderr must name the offender.
 # ===========================================================================
 set -u
@@ -148,7 +151,10 @@ PYEOF
 
 val() { printf '%s\n' "$1" | sed -n "s/^$2=//p"; }
 
-render "$TMP/default.yaml" || { echo "render failed:"; cat "$TMP/default.yaml.err"; exit 1; }
+render "$TMP/default.yaml"; rc=$?
+if [ "$rc" != 0 ]; then
+  echo "FAIL default render: helm template exited $rc"; tail -n 3 "$TMP/default.yaml.err"; exit 1
+fi
 [ -n "${KEEP_A:-}" ] && cp "$TMP/default.yaml" "$KEEP_A"
 got="$(inspect "$TMP/default.yaml")"
 echo "$got" | sed 's/^/  /'
@@ -324,7 +330,8 @@ elementState:
         health: { class: band }
         tx_active: { class: transition }
 Y
-if render "$TMP/H1.yaml" -f "$TMP/H1.values.yaml"; then
+render "$TMP/H1.yaml" -f "$TMP/H1.values.yaml"; rc=$?
+if [ "$rc" = 0 ]; then
   h1="$("$PY" - "$TMP/H1.yaml" <<'PYEOF' | tr -d '\r'
 import sys, json, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
@@ -360,7 +367,7 @@ PYEOF
     echo "FAIL H1 declared kinds: $h1"; FAIL=1
   fi
 else
-  echo "FAIL H1: a declared kind with a schema did not render:"; tail -2 "$TMP/H1.yaml.err"; FAIL=1
+  echo "FAIL H1: helm template exited $rc"; tail -n 3 "$TMP/H1.yaml.err"; exit 1
 fi
 
 # H2: that kind's profile with no kinds entry
@@ -411,13 +418,26 @@ Y
 expect_fail "H6 third value field" "$TMP/H6.values.yaml" 'elementState.kinds.anykind."ANY LAYER": value fields must be exactly temp_c and load_pct (got "load_pct,temp_c,voltage")'
 
 # H7: the projector still demands exactly these two value fields
-PROJ="$HERE/../../../openddil-projector/src/handlers/asset_element_telemetry.py"
-if [ -f "$PROJ" ]; then
+if [ -n "${PROJECTOR_REPO:-}" ]; then
+  PROJ="$PROJECTOR_REPO/src/handlers/asset_element_telemetry.py"
+  H7_MODE=run
+elif [ -n "${CI:-}" ]; then
+  echo "FAIL H7: PROJECTOR_REPO is not set; in CI the projector checkout must be named"; FAIL=1
+  H7_MODE=none
+else
+  PROJ="$HERE/../../../openddil-projector/src/handlers/asset_element_telemetry.py"
+  H7_MODE=local
+fi
+if [ "$H7_MODE" = none ]; then
+  :
+elif [ -f "$PROJ" ]; then
   if grep -qxF 'VALUE_FIELDS = ("temp_c", "load_pct")' <(tr -d '\r' < "$PROJ"); then
     echo "PASS H7 projector VALUE_FIELDS is (\"temp_c\", \"load_pct\")"
   else
     echo "FAIL H7: VALUE_FIELDS in $PROJ no longer reads exactly (\"temp_c\", \"load_pct\"); update openddil-demo/templates/_element_state.tpl Refusal 7 to match"; FAIL=1
   fi
+elif [ "$H7_MODE" = run ]; then
+  echo "FAIL H7: no projector handler at $PROJ (PROJECTOR_REPO)"; FAIL=1
 else
   echo "SKIP H7"
 fi

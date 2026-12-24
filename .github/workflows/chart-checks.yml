@@ -48,6 +48,7 @@ on:
       - "scripts/tests/test_relay_gate.sh"
       - "scripts/tests/test_restate_journal_retention.sh"
       - "scripts/tests/test_topic_init_partition_drift.sh"
+      - "scripts/tests/test_element_state_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -99,6 +100,7 @@ on:
       - "scripts/tests/test_relay_gate.sh"
       - "scripts/tests/test_restate_journal_retention.sh"
       - "scripts/tests/test_topic_init_partition_drift.sh"
+      - "scripts/tests/test_element_state_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -657,6 +659,13 @@ jobs:
       # owning leaf tier projector, on no bridge or uplink list. Exit 2 (no python with PyYAML) fails the step.
       - name: Element band events render test
         run: bash scripts/tests/test_element_band_events_render.sh
+
+      # The element state declarations render and refuse by name, and H7 matches the projector's value fields to
+      # the chart's. Exit 2 (no python with PyYAML) fails the step, and H7 never skips here.
+      - name: Element state render test
+        env:
+          PROJECTOR_REPO: ${{ github.workspace }}/produces-repos/openddil-projector
+        run: bash scripts/tests/test_element_state_render.sh
 
       # One plant: the tier tree helper with every parent forced to root (the declared tree, not the uplink
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.
