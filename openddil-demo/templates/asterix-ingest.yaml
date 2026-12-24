@@ -1,0 +1,126 @@
+{{- /*
+   asterix-ingest.yaml -- optional per-edge ASTERIX decoder (asterixIngest in
+   values.yaml). Renders nothing unless asterixIngest.enabled. Runs
+   asterix_ingestor.py from the sensor-ingest image; it publishes JSON, so no
+   /proto or /ontology bundle and no init container.
+
+   Named asterix-ingest-<edge>, NOT sensor-ingest-...: the produces-topics
+   declaration check maps names by pattern.
+*/}}
+{{- $root := . }}
+{{- $ai := $root.Values.asterixIngest }}
+{{- if $ai.enabled }}
+{{- /* Validate before anything renders. */ -}}
+{{- range $k := list "udpPort" "metricsPort" }}
+{{- $v := get $ai $k }}
+{{- if not (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) }}
+{{- fail (printf "asterixIngest.%s must be an integer 1-65535, got %v" $k $v) }}
+{{- end }}
+{{- if or (ne (float64 $v) (floor (float64 $v))) (lt (float64 $v) 1.0) (gt (float64 $v) 65535.0) }}
+{{- fail (printf "asterixIngest.%s must be an integer 1-65535, got %v" $k $v) }}
+{{- end }}
+{{- end }}
+{{- if eq (int $ai.udpPort) (int $ai.metricsPort) }}
+{{- fail (printf "asterixIngest.udpPort and asterixIngest.metricsPort must differ, both are %v" $ai.udpPort) }}
+{{- end }}
+{{- $mcast := $ai.multicastGroup | default "" | toString }}
+{{- if $mcast }}
+{{- if not (regexMatch "^(22[4-9]|23[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$" $mcast) }}
+{{- fail (printf "asterixIngest.multicastGroup must be a dotted IPv4 multicast address (first octet 224-239), got %q" $mcast) }}
+{{- end }}
+{{- end }}
+{{- /* The decoder's output topic -- one variable, read by both the KAFKA_TOPIC
+   env and the produces-topics annotation, so the two cannot drift apart. */ -}}
+{{- $asterixTopic := "ingress-asterix-raw" }}
+{{- range $root.Values.edges }}
+{{- $edge := . }}
+{{- $edgeBroker := printf "%s-redpanda-%s%s:%d" $root.Release.Name $edge.id (include "openddil.svcDomain" $root) (int $root.Values.redpandaEdge.internalPort) }}
+{{- $comp := printf "asterix-ingest-%s" $edge.id }}
+# ===========================================================================
+# asterix-ingest-{{ $edge.id }} -- ASTERIX UDP decoder
+# ===========================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $root.Release.Name }}-asterix-ingest-{{ $edge.id }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+    {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 4 }}
+  annotations:
+    # Same shape as sensor-ingest's: <broker-id>/<topic>, read from the same
+    # $asterixTopic the KAFKA_TOPIC env reads.
+    openddil.io/produces-topics: {{ printf "%s/%s" $edge.id $asterixTopic | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openddil.podLabels" $root | nindent 8 }}
+        {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 8 }}
+    spec:
+      {{- with $root.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: asterix-ingest
+          image: {{ include "openddil.image" (dict "name" $root.Values.sensorIngest.image.name "tag" $root.Values.sensorIngest.image.tag "digest" $root.Values.sensorIngest.image.digest "root" $root) }}
+          imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.sensorIngest.image.pullPolicy "root" $root) }}
+          command: ["python", "asterix_ingestor.py"]
+          # No probes: the decoder has no health endpoint, and its metrics
+          # server starts before Kafka is reachable, so a probe on it would
+          # prove nothing.
+          env:
+            - name: KAFKA_BROKERS
+              value: {{ $edgeBroker | quote }}
+            - name: KAFKA_TOPIC
+              value: {{ $asterixTopic | quote }}
+            - name: OPENDDIL_EDGE_ID
+              value: {{ $edge.id | quote }}
+            - name: OPENDDIL_REGION_ID
+              value: {{ $edge.region | quote }}
+            - name: ASTERIX_UDP_PORT
+              value: {{ $ai.udpPort | int | quote }}
+            - name: PROMETHEUS_PORT
+              value: {{ $ai.metricsPort | int | quote }}
+            - name: LOG_LEVEL
+              value: "INFO"
+            {{- if $mcast }}
+            - name: ASTERIX_MULTICAST_GROUP
+              value: {{ $mcast | quote }}
+            {{- end }}
+          ports:
+            - name: asterix-udp
+              containerPort: {{ $ai.udpPort | int }}
+              protocol: UDP
+            - name: metrics
+              containerPort: {{ $ai.metricsPort | int }}
+              protocol: TCP
+          resources:
+            {{- toYaml $ai.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $root.Release.Name }}-asterix-ingest-{{ $edge.id }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "openddil.selectorLabels" (dict "component" $comp "root" $root) | nindent 4 }}
+  ports:
+    - name: asterix-udp
+      protocol: UDP
+      port: {{ $ai.udpPort | int }}
+      targetPort: asterix-udp
+    - name: metrics
+      protocol: TCP
+      port: {{ $ai.metricsPort | int }}
+      targetPort: metrics
+---
+{{- end }}
+{{- end }}

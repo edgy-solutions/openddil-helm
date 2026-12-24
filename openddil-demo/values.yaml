@@ -750,6 +750,25 @@ sensorIngest:
     overrides: {}
     rules: []
 
+# ASTERIX decoder per edge, run from the sensor-ingest image
+# (/app/asterix_ingestor.py, ADR-0030 phase 2). Off by default. When enabled,
+# each edge gets its own Deployment and ClusterIP Service; the decoder reads
+# ASTERIX UDP and publishes JSON to the edge broker's `ingress-asterix-raw`
+# topic (the chart creates it). Stage 2 mapping from that topic to Silver is
+# NOT deployed by the chart. The image is sensorIngest.image.
+asterixIngest:
+  enabled: false
+  # Container port and Service port; the same on every edge (each edge has
+  # its own Service).
+  udpPort: 8600
+  # Empty = unicast. Set an IPv4 multicast group (224-239.x.x.x) to have the
+  # decoder join it; rendered as ASTERIX_MULTICAST_GROUP.
+  multicastGroup: ""
+  metricsPort: 8081
+  resources:
+    requests: { cpu: 50m,  memory: 128Mi }
+    limits:   { cpu: 250m, memory: 256Mi }
+
 redpandaConnect:
   # DIS entity kinds per ingress path (ADR-0049). `asset`: kinds that may
   # become fleet assets (kind gate). `track`: kinds routed to the

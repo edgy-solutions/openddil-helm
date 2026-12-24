@@ -43,6 +43,7 @@ PATTERNS = [
     (r"tier-fusion-.+",             "openddil-logistics-fusion-service", "fusion"),
     (r"logistics-fusion-service",   "openddil-logistics-fusion-service", "fusion"),
     (r"sensor-ingest-.+",           "openddil-sensor-ingest",   "sensor-ingest"),
+    (r"asterix-ingest-.+",          "openddil-sensor-ingest",   "asterix-ingest"),
     (r"tier-projector-.+",          "openddil-projector",       "projector"),
     (r"projector(-.+)?",            "openddil-projector",       "projector"),
     (r"logistics-sim",              "openddil-logistics-sim",   "logistics-sim"),
