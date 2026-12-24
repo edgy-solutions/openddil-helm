@@ -532,6 +532,8 @@ spec:
             (dict "src" "demo/openddil-base-connect.yaml" "dst" "connect.yaml")
             (dict "src" "demo/dynamic-mappings" "dst" "mappings")
           ) "root" $root) | nindent 8 }}
+      {{- $pgStore := "hq" }}
+      {{- if include "openddil.isTierManaged" (dict "id" $edge.id "root" $root) }}{{- $pgStore = "tier" }}{{- end }}
       containers:
         - name: connect
           image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
@@ -607,6 +609,7 @@ spec:
             - name: http
               containerPort: {{ $root.Values.redpandaConnect.httpPort }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" $root "store" $pgStore) }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -626,6 +629,7 @@ spec:
           resources:
             {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" $root "store" $pgStore) }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
         {{- if $root.Values.relayStallProbe.enabled }}
@@ -1134,6 +1138,7 @@ spec:
             - name: metrics
               containerPort: {{ $root.Values.projector.port }}
           volumeMounts:
+            {{- with include "openddil.pgCaMount" (dict "root" $root "store" "hq") }}{{ . | nindent 12 }}{{- end }}
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
@@ -1145,6 +1150,7 @@ spec:
           resources:
             {{- toYaml $root.Values.projector.resources | nindent 12 }}
       volumes:
+        {{- with include "openddil.pgCaVolume" (dict "root" $root "store" "hq") }}{{ . | nindent 8 }}{{- end }}
         - name: bundle-shared
           emptyDir: {}
         - name: effector-declared-load

@@ -1,0 +1,27 @@
+{{- /* Postgres TLS (postgresHq.tls, tierNode.postgres.tls): the render guards on every
+   render, and the pg_hba ConfigMaps when TLS is required. Renders nothing by default. */ -}}
+{{- include "openddil.pgTlsValidate" . -}}
+{{- if and .Values.postgresHq.tls.enabled .Values.postgresHq.tls.require }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-postgres-hq-hba
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+data:
+  pg_hba.conf: |
+    {{- include "openddil.pgHba" . | nindent 4 }}
+{{- end }}
+{{- if and .Values.tierNode.enabled .Values.tierNode.postgres.tls.enabled .Values.tierNode.postgres.tls.require }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-tier-pg-hba
+  labels:
+    {{- include "openddil.labels" . | nindent 4 }}
+data:
+  pg_hba.conf: |
+    {{- include "openddil.pgHba" . | nindent 4 }}
+{{- end }}

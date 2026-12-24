@@ -757,12 +757,13 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "openddil.pgTlsInit" (dict "root" . "store" "hq") }}{{ . | nindent 6 }}{{- end }}
       containers:
         - name: postgres
           image: "{{ include "openddil.thirdPartyImage" .Values.postgresHq.image }}"
           imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" .Values.postgresHq.image.pullPolicy "root" .) }}
           # wal_level=logical required for ElectricSQL publication.
-          args: ["postgres", "-c", "wal_level=logical"]
+          args: ["postgres", "-c", "wal_level=logical"{{ include "openddil.pgTlsArgs" (dict "root" . "store" "hq") }}]
           envFrom:
             - secretRef:
                 name: {{ .Release.Name }}-postgres-hq
@@ -781,6 +782,7 @@ spec:
             - name: data
               mountPath: /var/lib/postgresql/data
               subPath: pgdata
+            {{- with include "openddil.pgTlsMounts" (dict "root" . "store" "hq") }}{{ . | nindent 12 }}{{- end }}
           readinessProbe:
             exec:
               command:
@@ -801,6 +803,10 @@ spec:
             periodSeconds: 30
           resources:
             {{- toYaml .Values.postgresHq.resources | nindent 12 }}
+      {{- with include "openddil.pgTlsVolumes" (dict "root" . "store" "hq") }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data

@@ -158,6 +158,39 @@ bitten by. Provenance for the change is in `openddil-stack` commit
 | Different storage class | `persistence.storageClass: fast-ssd` |
 | Disable ingress | `ingress.enabled: false` (use port-forward) |
 
+## Postgres TLS with server verification (opt-in)
+
+By default both in-chart Postgres servers (`postgresHq`, and the per-tier stores
+under `tierNode.postgres`) run without TLS and every consumer connects with
+`PGSSLMODE=disable`. To turn on TLS with server verification (libpq `verify-full`)
+set, per store:
+
+```yaml
+postgresHq:
+  sslmode: verify-full
+  tls:
+    enabled: true
+    serverSecret: my-pg-server-tls   # kubernetes.io/tls: tls.crt + tls.key
+    ca:
+      secret: my-pg-ca               # or configMap: <name>; key ca.crt by default
+```
+
+and the same under `tierNode.postgres`. The chart never creates these Secrets;
+create them out of band or with cert-manager. The server certificate must carry
+the exact `PGHOST` each consumer uses as a SAN: `<release>-postgres-hq` plus
+`global.clusterDomain` for HQ, and every `<release>-tier-pg-<id>` plus
+`global.clusterDomain` for the tiers (one Secret serves all tiers). With
+`tls.require: true` (the default) a chart ConfigMap supplies a `pg_hba.conf` that
+accepts remote connections over TLS only. Wrong combinations (for example
+`verify-full` with `tls.enabled: false`) fail the render and name the values path.
+
+Electric 1.8.1 accepts only `sslmode` disable/allow/prefer/require, so with TLS on it
+is given `sslmode=require` plus `ELECTRIC_DATABASE_CA_CERTIFICATE_FILE`, which makes
+it verify the server certificate and hostname against the same CA and never fall
+back to plaintext.
+
+The local docker compose stack is out of scope and stays plaintext.
+
 ## Publishing the chart as an OCI artifact
 
 **Automated (GHA-driven, the normal path)**: every push to `master` that
