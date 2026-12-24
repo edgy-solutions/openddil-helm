@@ -332,6 +332,55 @@ def t6():
         p.append("direct electric test pod rendered")
     case("T6 lockDownElectric alone", p)
 
+
+def pane_from_components(np):
+    """The component label of each pod selector the egress-pane policy admits."""
+    ing = np["spec"].get("ingress") or [{}]
+    return sorted(((f.get("podSelector") or {}).get("matchLabels") or {}).get("app.kubernetes.io/component", "")
+                  for f in ing[0].get("from") or [])
+
+
+def tier_peps(docs):
+    pre = REL + "-tier-pep-"
+    return sorted(n[len(pre):] for n in named(docs, "Deployment") if n.startswith(pre))
+
+
+def t6_scoped(name, args, want_tiers):
+    """The pane policy admits the hub PEP and exactly the tier PEPs that render.
+
+    T6 checks only pods that render, so a selector for a tier PEP that does not
+    render would pass it; this compares the selector list itself.
+    """
+    docs = must_render(BASE + ["--set", "releasability.lockDownElectric=true"] + args)
+    p = []
+    nps = named(docs, "NetworkPolicy")
+    np = nps.get(REL + "-egress-pane-pep-only")
+    if np is None:
+        case(name, ["egress-pane policy missing"])
+        return
+    got_tiers = tier_peps(docs)
+    if got_tiers != sorted(want_tiers):
+        p.append("tier PEPs rendered: %s, want %s" % (got_tiers, sorted(want_tiers)))
+    want_from = sorted(["pep"] + ["tier-pep-" + t for t in got_tiers])
+    got_from = pane_from_components(np)
+    if got_from != want_from:
+        p.append("egress-pane policy admits %s, want %s" % (got_from, want_from))
+    callers = sorted(n for n, (_, c) in peps(docs).items() if "OPENDDIL_EGRESS_PANE_URL" in envmap(c))
+    want_callers = sorted([REL + "-pep"] + [REL + "-tier-pep-" + t for t in got_tiers])
+    if callers != want_callers:
+        p.append("pane callers %s, want %s" % (callers, want_callers))
+    case(name, p)
+
+
+def t6b():
+    t6_scoped("T6b lockDownElectric over a tierNode.tiers subset",
+              ["--set", "tierNode.tiers={edge-02,region-west}"], ["edge-02", "region-west"])
+
+
+def t6c():
+    t6_scoped("T6c lockDownElectric with tierNode.enabled false",
+              ["--set", "tierNode.enabled=false"], [])
+
 FLAG = "ELECTRIC_ENABLE_INTEGRATION_TESTING"
 ALLOW = ["--set", "electric.allowShapeDeletion=true"]
 G1 = "electric.allowShapeDeletion needs electric.secure.enabled: shape DELETE must be reachable only by the PEPs"
@@ -540,6 +589,6 @@ def t12():
 
 
 if __name__ == "__main__":
-    for t in (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17):
+    for t in (t1, t2, t3, t4, t5, t6, t6b, t6c, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17):
         t()
     sys.exit(0 if all(RESULTS) else 1)
