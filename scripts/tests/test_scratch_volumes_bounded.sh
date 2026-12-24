@@ -28,7 +28,8 @@
 #      render, and every listed template uses that name without a limit in
 #      the sources (a line or a template nothing uses is stale and fails).
 #   E. Each scratch size refuses the render when it is emptied, a word, a
-#      bare number, zero, or a whole number with a leading zero, and the
+#      bare number, zero (0Gi or 0.0Gi), or a whole number with a leading
+#      zero, and the
 #      message names the value. Each renders 0.5Gi, a decimal below one, as
 #      the limit of the data volume on every workload it bounds.
 #
@@ -311,6 +312,7 @@ EOF
   bad_case "number-$what" "$key is \"8\": " "$UNIT" $args --set "$key=8"
   # shellcheck disable=SC2086
   bad_case "zero-$what" "$key is \"0Gi\": " "so it must be more than zero" $args --set "$key=0Gi"
+  bad_case "zero-decimal-$what" "$key is \"0.0Gi\": " "so it must be more than zero" $args --set "$key=0.0Gi"
   # shellcheck disable=SC2086
   bad_case "leading-zero-$what" "$key is \"08Gi\": " "$UNIT" $args --set "$key=08Gi"
   # shellcheck disable=SC2086

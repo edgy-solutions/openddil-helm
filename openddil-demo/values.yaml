@@ -205,8 +205,15 @@ persistence:
   # is rendered, each of those five sizes must be a number above zero with
   # a unit, such as 8Gi or 1.5Gi, or the render stops. With the emptyDir
   # off, a size goes only to its PVC request, and the chart does not check
-  # it there. The chart's
-  # other emptyDirs have no limit. They hold bundle-asset and config copies
+  # it there.
+  #
+  # Four other emptyDirs carry a limit written straight from values, and
+  # the helper that checks the five sizes above does not check theirs: the
+  # sensor spool (sensorIngest.spool.sizeLimit), the terrain volume
+  # (frontend.terrain.image.sizeLimit), the sync service's data volume
+  # (electric.persistence.emptyDirSizeLimit) and the releasability policy
+  # volume (releasability.topaz.policyVolumeSize). The chart's remaining
+  # emptyDirs have no limit. They hold bundle-asset and config copies
   # that init containers make before the component starts. That is a
   # statement about what the components do, not something the chart
   # enforces: most of these volumes are mounted writable, so nothing stops

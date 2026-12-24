@@ -148,8 +148,11 @@ done
 # Unbounded, it is charged against NODE ephemeral storage, and eviction picks
 # victims by usage — so the pod killed is frequently not the pod at fault.
 #
-# Only the data volumes are asserted. The chart's other emptyDirs hold
-# bundle-asset and config copies and have no limit. Each is listed, with its
+# Only the data volumes are asserted. Four other emptyDirs carry a limit
+# taken straight from values, which the size helper does not check: the
+# sensor spool, the terrain volume, the sync service's data volume and the
+# releasability policy volume. The rest hold bundle-asset and config copies
+# and have no limit. Each of those is listed, with its
 # reason and the templates that may use it, in
 # scripts/scratch-volumes-without-limit.txt, and
 # scripts/tests/test_scratch_volumes_bounded.sh fails on one that is not
