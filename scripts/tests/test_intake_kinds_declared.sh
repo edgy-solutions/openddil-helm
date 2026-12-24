@@ -57,6 +57,20 @@
 #   Y. the entry's kind's block not an object: refused, naming the entry.
 #   Z. the entry's kind's label a number: refused, naming the entry and
 #      x-openddil.label.
+#   The loader also refuses an owning_tier present and not a string, and an
+#   episode block present and not an object or without its asset, component
+#   or fault_code string, so the render refuses each on any kind, named:
+#   AA. a kind no entry names, owning_tier a number: refused, naming it.
+#   AB. a kind no entry names, episode not an object: refused, naming it.
+#   AC. a kind no entry names, episode with no asset: refused, naming it.
+#   AD. a kind no entry names, episode's component a number: refused,
+#       naming it.
+#   AE. a kind no entry names, episode with no fault_code: refused, naming
+#       it.
+#   AF. a kind no entry names, with an owning_tier string and a full
+#       episode: renders.
+#   AG. the entry's own kind, episode with no component: refused, naming
+#       the kind.
 # Exit 2 = SKIP (no helm).
 # ===========================================================================
 set -u
@@ -199,5 +213,33 @@ refuses "Y block not an object" "$TMP/y.yaml" 'egress.intake.config[0] (in-a): k
 values z "    Finding: {type: object, x-openddil: {key: /id, label: 5}}
     Report: {type: object, $BLOCK}" true "$GOOD"
 refuses "Z label not a string" "$TMP/z.yaml" 'egress.intake.config[0] (in-a): kind "Finding" has no x-openddil.label'
+
+values aa "$KINDS
+    Spare: {type: object, x-openddil: {key: /id, label: /label, owning_tier: 5}}" true "$GOOD"
+refuses "AA unnamed kind, owning_tier a number" "$TMP/aa.yaml" 'egress.kinds "Spare" has an x-openddil owning_tier that is not a JSON pointer string'
+
+values ab "$KINDS
+    Spare: {type: object, x-openddil: {key: /id, label: /label, episode: 5}}" true "$GOOD"
+refuses "AB unnamed kind, episode not an object" "$TMP/ab.yaml" 'egress.kinds "Spare" has an x-openddil episode that is not an object'
+
+values ac "$KINDS
+    Spare: {type: object, x-openddil: {key: /id, label: /label, episode: {component: /c, fault_code: /f}}}" true "$GOOD"
+refuses "AC unnamed kind, episode with no asset" "$TMP/ac.yaml" 'egress.kinds "Spare" has an x-openddil episode with no asset'
+
+values ad "$KINDS
+    Spare: {type: object, x-openddil: {key: /id, label: /label, episode: {asset: /a, component: 5, fault_code: /f}}}" true "$GOOD"
+refuses "AD unnamed kind, episode component a number" "$TMP/ad.yaml" 'egress.kinds "Spare" has an x-openddil episode with no component'
+
+values ae "$KINDS
+    Spare: {type: object, x-openddil: {key: /id, label: /label, episode: {asset: /a, component: /c}}}" true "$GOOD"
+refuses "AE unnamed kind, episode with no fault_code" "$TMP/ae.yaml" 'egress.kinds "Spare" has an x-openddil episode with no fault_code'
+
+values af "$KINDS
+    Spare: {type: object, x-openddil: {key: /id, label: /label, owning_tier: /tier, episode: {asset: /a, component: /c, fault_code: /f}}}" true "$GOOD"
+accepts "AF unnamed kind, owning_tier and a full episode" "$TMP/af.yaml"
+
+values ag "    Finding: {type: object, x-openddil: {key: /id, label: /label, episode: {asset: /a, fault_code: /f}}}
+    Report: {type: object, $BLOCK}" true "$GOOD"
+refuses "AG entry's kind, episode with no component" "$TMP/ag.yaml" 'egress.kinds "Finding" has an x-openddil episode with no component'
 
 exit $fail

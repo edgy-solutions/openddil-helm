@@ -417,7 +417,11 @@ spec:
      their refusals name the entry. The loader reads every kind in the
      folder at start, so after the entries every kind's block, where it has
      one, is checked the same way, named or not; a kind with no block is
-     passed over, as the loader passes it over. */}}
+     passed over, as the loader passes it over. In that check, as in the
+     loader's order, an episode block present must be an object with asset,
+     component and fault_code strings, and an owning_tier present must be a
+     string. The loader's other pointers (provenance, trigger, episode_id,
+     case_ref, completes_ref) are left to it. */}}
 {{- $intakeKinds := .Values.egress.kinds | default dict }}
 {{- if not $intakeKinds }}
 {{- fail "egress.intake.enabled is true but egress.kinds is empty: the intake reads its kinds from the folder OPENDDIL_EGRESS_KINDS_DIR names, which holds only egress.kinds and is mounted only when it is set" }}
@@ -469,10 +473,24 @@ spec:
 {{- if not (kindIs "map" $block) }}
 {{- fail (printf "egress.kinds %s has an x-openddil block that is not an object: the intake loads every kind in its folder and refuses this one at start" (toJson $name)) }}
 {{- end }}
+{{- if hasKey $block "episode" }}
+{{- $episode := get $block "episode" }}
+{{- if not (kindIs "map" $episode) }}
+{{- fail (printf "egress.kinds %s has an x-openddil episode that is not an object: the intake loads every kind in its folder and refuses this one at start" (toJson $name)) }}
+{{- end }}
+{{- range $pointer := list "asset" "component" "fault_code" }}
+{{- if not (and (hasKey $episode $pointer) (kindIs "string" (get $episode $pointer))) }}
+{{- fail (printf "egress.kinds %s has an x-openddil episode with no %s (a JSON pointer string): the intake loads every kind in its folder and refuses this one at start" (toJson $name) $pointer) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range $pointer := list "key" "label" }}
 {{- if not (and (hasKey $block $pointer) (kindIs "string" (get $block $pointer))) }}
 {{- fail (printf "egress.kinds %s has an x-openddil block with no %s (a JSON pointer string): the intake loads every kind in its folder and refuses this one at start" (toJson $name) $pointer) }}
 {{- end }}
+{{- end }}
+{{- if and (hasKey $block "owning_tier") (not (kindIs "string" (get $block "owning_tier"))) }}
+{{- fail (printf "egress.kinds %s has an x-openddil owning_tier that is not a JSON pointer string: the intake loads every kind in its folder and refuses this one at start" (toJson $name)) }}
 {{- end }}
 {{- end }}
 {{- end }}
