@@ -28,6 +28,9 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_broker_uplink_tls.sh"
+      - "scripts/check-uplink-tls-secrets.sh"
+      - "scripts/tests/test_check_uplink_tls_secrets.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -59,6 +62,9 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_broker_uplink_tls.sh"
+      - "scripts/check-uplink-tls-secrets.sh"
+      - "scripts/tests/test_check_uplink_tls_secrets.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -308,6 +314,18 @@ jobs:
       # owning leaf tier projector, on no bridge or uplink list. Exit 2 (no python with PyYAML) fails the step.
       - name: Element band events render test
         run: bash scripts/tests/test_element_band_events_render.sh
+
+      # Mutual TLS on the broker uplink listeners, off by default: default render, link control off and on,
+      # cert-manager Certificates, and the empty-issuer failure. Exit 2 fails the step: no python with PyYAML, no
+      # helm, or one case not run because the test ran as root, where a read-only file is written anyway.
+      - name: Broker uplink TLS render test
+        run: bash scripts/tests/test_broker_uplink_tls.sh
+
+      # The pre-flight check that the uplink TLS Secrets exist, against a stand-in kubectl: switch off, present,
+      # absent, key missing, unreachable, guard refusals, cert-manager exceptions, the key-name mode refused without
+      # a terminal. Exit 2 (no helm, or no script(1) to give the key-name cases a terminal) fails the step.
+      - name: Uplink TLS Secrets check test
+        run: bash scripts/tests/test_check_uplink_tls_secrets.sh
 
       # One plant: the tier tree helper with every parent forced to root (the declared tree, not the uplink
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.

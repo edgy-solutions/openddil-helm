@@ -1,0 +1,84 @@
+{{- /*
+   broker-uplink-tls.yaml -- cert-manager Certificates for the mutual-TLS
+   uplink listeners (brokerSecurity.uplinkTls).
+
+   Rendered only when brokerSecurity.uplinkTls.enabled AND
+   brokerSecurity.uplinkTls.certManager.enabled. The chart never renders the
+   Secrets themselves: with cert-manager off they must already exist under
+   the fixed names below (keys tls.crt, tls.key, ca.crt).
+
+     server, one per broker that has a child uplink:
+         <release>-broker-uplink-tls-<brokerId>     (hq's id is "hq")
+     client, one per uplink relay:
+         <release>-uplink-client-tls-<tierId>
+
+   Duration is chosen by tier class: the broker's own class for a server
+   certificate, the relay's own class for a client certificate.
+*/ -}}
+{{- if include "openddil.uplinkTlsEnabled" . }}
+{{- $cm := .Values.brokerSecurity.uplinkTls.certManager }}
+{{- if $cm.enabled }}
+{{- $root := . }}
+{{- $dom := include "openddil.svcDomain" . }}
+{{- $kinds := dict "hq" "hq" }}
+{{- range (include "openddil.tierList" . | fromYamlArray) }}
+{{- $_ := set $kinds (.id | toString) (.kind | toString) }}
+{{- end }}
+{{- $links := include "openddil.uplinkTlsLinks" . | fromYamlArray }}
+{{- /* Server certificates: each distinct parent broker, once, in link order. */}}
+{{- $seen := dict }}
+{{- range $links }}
+{{- if not (hasKey $seen .parentHost) }}
+{{- $_ := set $seen .parentHost true }}
+{{- $class := get $kinds .parentHost | default "region" }}
+{{- $dur := get $cm.duration $class | default (get $cm.duration "region") }}
+{{- $sans := list (printf "%s%s" .parentService $dom) .parentService (printf "%s-toxiproxy%s" $root.Release.Name $dom) (printf "%s-toxiproxy" $root.Release.Name) | uniq }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $root.Release.Name }}-broker-uplink-tls-{{ .parentHost }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+spec:
+  secretName: {{ $root.Release.Name }}-broker-uplink-tls-{{ .parentHost }}
+  duration: {{ $dur }}
+  renewBefore: {{ $cm.renewBefore }}
+  dnsNames:
+    {{- range $sans }}
+    - {{ . }}
+    {{- end }}
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  issuerRef:
+    {{- toYaml $cm.issuerRef | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- /* Client certificates: one per uplink relay. */}}
+{{- range $links }}
+{{- if .relay }}
+{{- $dur := get $cm.duration .kind | default (get $cm.duration "region") }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $root.Release.Name }}-uplink-client-tls-{{ .id }}
+  labels:
+    {{- include "openddil.labels" $root | nindent 4 }}
+spec:
+  secretName: {{ $root.Release.Name }}-uplink-client-tls-{{ .id }}
+  commonName: uplink-{{ .id }}
+  duration: {{ $dur }}
+  renewBefore: {{ $cm.renewBefore }}
+  usages:
+    - digital signature
+    - key encipherment
+    - client auth
+  issuerRef:
+    {{- toYaml $cm.issuerRef | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

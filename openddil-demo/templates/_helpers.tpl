@@ -968,6 +968,9 @@ parent broker's PLAINTEXT Service directly -- redpanda-hq on
 redpandaHq.kafkaPort, or a tier-managed parent's broker on
 redpandaEdge.internalPort.
 
+With brokerSecurity.uplinkTls on and link control off, the target is the
+parent's own Service on its uplink TLS port (openddil.uplinkTlsPort).
+
 Usage: include "openddil.bridgeTarget" (dict "tier" $tier "root" $root)
 */}}
 {{- define "openddil.bridgeTarget" -}}
@@ -980,12 +983,126 @@ Usage: include "openddil.bridgeTarget" (dict "tier" $tier "root" $root)
 {{- printf "%s-toxiproxy%s:%s" $root.Release.Name (include "openddil.svcDomain" $root) $port -}}
 {{- else -}}
 {{- $p := include "openddil.effectiveParent" (dict "tier" .tier "root" $root) | fromYaml -}}
-{{- if eq $p.host "hq" -}}
+{{- if include "openddil.uplinkTlsEnabled" $root -}}
+{{- /* Uplink TLS on, no proxy: the parent's own Service on its TLS listener. */ -}}
+{{- printf "%s%s:%d" $p.service (include "openddil.svcDomain" $root) (include "openddil.uplinkTlsPort" (dict "host" $p.host "root" $root) | int) -}}
+{{- else if eq $p.host "hq" -}}
 {{- printf "%s%s:%d" $p.service (include "openddil.svcDomain" $root) (int $root.Values.redpandaHq.kafkaPort) -}}
 {{- else -}}
 {{- printf "%s%s:%d" $p.service (include "openddil.svcDomain" $root) (int $root.Values.redpandaEdge.internalPort) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+openddil.uplinkTlsEnabled -- "true" when brokerSecurity.uplinkTls.enabled,
+else empty. Fails the render when cert-manager rendering is on with no
+issuer name, so a half-configured switch never renders quietly.
+*/}}
+{{- define "openddil.uplinkTlsEnabled" -}}
+{{- $c := .Values.brokerSecurity.uplinkTls -}}
+{{- if $c.enabled -}}
+{{- if and $c.certManager.enabled (empty $c.certManager.issuerRef.name) -}}
+{{- fail "brokerSecurity.uplinkTls.certManager.enabled requires brokerSecurity.uplinkTls.certManager.issuerRef.name" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.uplinkTlsLinks -- one entry per tier that uplinks to a parent broker,
+with NO link-control gate (openddil.uplinkLinks is empty while link control is
+off, but the TLS Secrets and the listener exist either way). Same set as
+openddil.uplinkLinks: every edge, plus every tier-managed tier.
+
+Each entry:
+    id               the tier's own id
+    kind             the tier's kind ("edge" or "region")
+    parentHost       the parent broker's bare id, or "hq"
+    parentService    the parent broker's Service name, no svcDomain suffix
+    relay            true when this tier runs an uplink relay (an edge bridge,
+                     or a tier uplink for a managed tier that has children)
+*/}}
+{{- define "openddil.uplinkTlsLinks" -}}
+{{- $root := . -}}
+{{- $out := list -}}
+{{- range (include "openddil.tierList" $root | fromYamlArray) }}
+{{- $managed := include "openddil.isTierManaged" (dict "id" .id "root" $root) -}}
+{{- if or (eq .kind "edge") $managed }}
+{{- $p := include "openddil.effectiveParent" (dict "tier" . "root" $root) | fromYaml -}}
+{{- $relay := false -}}
+{{- if or (eq .kind "edge") (and $managed .hasChildren) }}{{- $relay = true -}}{{- end }}
+{{- $out = append $out (dict
+      "id" (.id | toString)
+      "kind" (.kind | toString)
+      "parentHost" $p.host
+      "parentService" $p.service
+      "relay" $relay) -}}
+{{- end }}
+{{- end }}
+{{- toYaml $out -}}
+{{- end }}
+
+{{/*
+openddil.uplinkTlsPort -- the TLS uplink port a broker offers while link
+control is off. Called as (dict "host" <broker id or "hq"> "root" $root).
+*/}}
+{{- define "openddil.uplinkTlsPort" -}}
+{{- if eq (.host | toString) "hq" -}}
+{{- .root.Values.brokerSecurity.uplinkTls.hqPort | int -}}
+{{- else -}}
+{{- .root.Values.brokerSecurity.uplinkTls.edgePort | int -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.brokerUplinkTls -- the uplink-TLS pieces of ONE broker's `redpanda
+start` arguments. Called as (dict "host" <broker id or "hq"> "childLinks" <the
+broker's openddil.uplinkLinks entries> "root" $root). Returns YAML:
+    enabled        false unless uplink TLS is on and this broker has a child
+    kafkaAddr      extra `,uplink_tls://0.0.0.0:<port>` for --kafka-addr
+    advertiseAddr  the matching extra advertised address
+    setArg         the redpanda.kafka_api_tls=<flow sequence> argument
+    port           the extra listener's port, 0 when there is none
+With link control on, the per-child uplink_<n> listeners already exist and
+simply gain TLS; with it off, one uplink_tls listener is added.
+*/}}
+{{- define "openddil.brokerUplinkTls" -}}
+{{- $root := .root -}}
+{{- $host := .host | toString -}}
+{{- $enabled := false -}}
+{{- $kafkaAddr := "" -}}
+{{- $advertiseAddr := "" -}}
+{{- $setArg := "" -}}
+{{- $port := 0 -}}
+{{- if include "openddil.uplinkTlsEnabled" $root }}
+{{- $hasChild := false -}}
+{{- range (include "openddil.uplinkTlsLinks" $root | fromYamlArray) }}
+{{- if eq .parentHost $host }}{{- $hasChild = true -}}{{- end }}
+{{- end }}
+{{- if $hasChild }}
+{{- $enabled = true -}}
+{{- $names := list -}}
+{{- if include "openddil.linkControlEnabled" $root }}
+{{- range .childLinks }}{{- $names = append $names .listenerName -}}{{- end }}
+{{- else }}
+{{- $port = include "openddil.uplinkTlsPort" (dict "host" $host "root" $root) | int -}}
+{{- $names = append $names "uplink_tls" -}}
+{{- $kafkaAddr = printf ",uplink_tls://0.0.0.0:%d" $port -}}
+{{- $advertiseAddr = printf ",uplink_tls://%s-redpanda-%s%s:%d" $root.Release.Name $host (include "openddil.svcDomain" $root) $port -}}
+{{- end }}
+{{- $entries := list -}}
+{{- range $names }}
+{{- $entries = append $entries (printf "{name: %s, enabled: true, cert_file: /etc/redpanda/uplink-tls/tls.crt, key_file: /etc/redpanda/uplink-tls/tls.key, truststore_file: /etc/redpanda/uplink-tls/ca.crt, require_client_auth: true}" .) -}}
+{{- end }}
+{{- $setArg = printf "redpanda.kafka_api_tls=[%s]" (join ", " $entries) -}}
+{{- end }}
+{{- end }}
+enabled: {{ $enabled }}
+kafkaAddr: {{ $kafkaAddr | quote }}
+advertiseAddr: {{ $advertiseAddr | quote }}
+setArg: {{ $setArg | quote }}
+port: {{ $port }}
 {{- end }}
 
 {{/*
@@ -1487,6 +1604,14 @@ output:
     # fell. Nothing errored anywhere.
     key: "${! meta(\"kafka_key\") }"
     max_retries: 0
+    {{- if include "openddil.uplinkTlsEnabled" $root }}
+    tls:
+      enabled: true
+      root_cas_file: /etc/uplink-tls/ca.crt
+      client_certs:
+        - cert_file: /etc/uplink-tls/tls.crt
+          key_file: /etc/uplink-tls/tls.key
+    {{- end }}
 {{- end }}
 
 
@@ -1637,6 +1762,14 @@ output:
     # fell. Nothing errored anywhere.
     key: "${! meta(\"kafka_key\") }"
     max_retries: 0
+    {{- if include "openddil.uplinkTlsEnabled" $root }}
+    tls:
+      enabled: true
+      root_cas_file: /etc/uplink-tls/ca.crt
+      client_certs:
+        - cert_file: /etc/uplink-tls/tls.crt
+          key_file: /etc/uplink-tls/tls.key
+    {{- end }}
 {{- end }}
 
 {{/*
@@ -3520,13 +3653,128 @@ Connect image is busybox: /bin/sh and /bin/nc exist.
 Usage: include "openddil.relayGateScript" $root
 */}}
 {{- define "openddil.relayGateScript" -}}
+{{- if include "openddil.relayRestartOnRenewal" . -}}
+{{ include "openddil.relayClearRecordLine" . }}
+{{ end -}}
 n=0
 while ! nc -z -w 2 "$DEST_HOST" "$DEST_PORT" 2>/dev/null; do
   [ $((n % 15)) -eq 0 ] && echo "relay gate: $DEST_HOST:$DEST_PORT unreachable; waiting, not exiting (probe $n)"
   n=$((n+1)); sleep {{ int .Values.relayGate.pollSeconds }}
 done
 [ "$n" -gt 0 ] && echo "relay gate: $DEST_HOST:$DEST_PORT reachable after $n failed probe(s); starting the relay"
+{{- if include "openddil.relayRestartOnRenewal" . }}
+{{ include "openddil.relayRecordCertLine" . }}
+{{- end }}
 exec /redpanda-connect "$@"
+{{- end }}
+
+{{/*
+RESTART RELAY ON A RENEWED CLIENT CERTIFICATE. A relay reads its client
+certificate from /etc/uplink-tls once, when it starts, and its output does not
+retry a refused handshake. With brokerSecurity.uplinkTls.restartRelayOnRenewal
+(on by default, only meaningful while uplink TLS is on) the container records
+the certificate just before the relay process starts, and its liveness probe
+fails once the mounted certificate differs from the record, so the kubelet
+restarts the container and the relay loads the new one. The mount is a
+directory mount, so the kubelet refreshes the files when the Secret changes.
+
+openddil.relayRestartOnRenewal returns "true" when this is in force, else
+nothing. Usage: include "openddil.relayRestartOnRenewal" $root
+*/}}
+{{- define "openddil.relayRestartOnRenewal" -}}
+{{- if and (include "openddil.uplinkTlsEnabled" .) .Values.brokerSecurity.uplinkTls.restartRelayOnRenewal -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Where the start record lives: a scratch volume of the relay pod's own
+(uplink-cert-record, with a size limit), mounted writable, so the record does
+not depend on the image having a writable /tmp.
+*/}}
+{{- define "openddil.relayCertRecordDir" -}}
+/uplink-cert-record
+{{- end }}
+{{- define "openddil.relayCertRecordPath" -}}
+{{ include "openddil.relayCertRecordDir" . }}/tls.crt.at-start
+{{- end }}
+
+{{/*
+The record step; placed directly before the exec of the relay. It writes the
+record and then compares it with the mounted certificate. A record that is
+empty or differs (the volume not writable, a partial write, an empty or missing
+mounted certificate) stops the script with exit 1 BEFORE the relay starts: a
+relay that runs without its record is never restarted on a renewal and keeps
+its old certificate until it expires, and the only sign would be a log line.
+A relay that does not start shows as a restarting container.
+*/}}
+{{- define "openddil.relayRecordCertLine" -}}
+r={{ include "openddil.relayCertRecordPath" . }}
+cat /etc/uplink-tls/tls.crt > "$r"
+if [ ! -f "$r" ] || [ ! -s "$r" ] || [ "$(cat "$r")" != "$(cat /etc/uplink-tls/tls.crt)" ]; then
+  echo "relay start: the client certificate could not be recorded at $r; not starting, because a relay without its record is never restarted on a renewal"
+  exit 1
+fi
+{{- end }}
+
+{{/*
+First line of the gate script: empty the record before waiting for the
+destination. The scratch volume outlives a container restart, so a record left
+by the last start would otherwise differ from a renewed certificate while the
+gate is still waiting in a cut, and liveness would restart the waiting
+container on every round. An empty record is not judged by liveness. A record
+that cannot be emptied cannot be written either: stop here, with exit 1.
+*/}}
+{{- define "openddil.relayClearRecordLine" -}}
+cat /dev/null > {{ include "openddil.relayCertRecordPath" . }} || { echo "relay start: the certificate record at {{ include "openddil.relayCertRecordPath" . }} cannot be written; not starting, because a relay without its record is never restarted on a renewal"; exit 1; }
+{{- end }}
+
+{{/* Start script of a relay that has no gate: record the certificate, then exec the relay. */}}
+{{- define "openddil.relayStartScript" -}}
+{{ include "openddil.relayRecordCertLine" . }}
+exec /redpanda-connect "$@"
+{{- end }}
+
+{{/*
+Liveness script of a relay under openddil.relayRestartOnRenewal: fails when the
+mounted certificate differs from the one recorded at start. A missing or empty
+record is not judged: the start script never starts the relay without a
+record, so no record means the relay has not started yet (the gate is waiting
+for the destination), and a cut must not become a restart loop. An unreadable
+or empty mounted file is not judged either: the running relay still holds a
+working certificate, and a restart could not load a better one. Then the stall
+probe when it is on, else exit 0.
+*/}}
+{{- define "openddil.relayLivenessScript" -}}
+s={{ include "openddil.relayCertRecordPath" . }}
+if [ -s "$s" ]; then
+  now="$(cat /etc/uplink-tls/tls.crt 2>/dev/null)"
+  if [ -n "$now" ] && [ "$now" != "$(cat "$s")" ]; then
+    echo "uplink client certificate changed since this relay started; failing liveness so it restarts and loads the new one"
+    exit 1
+  fi
+fi
+{{ if .Values.relayStallProbe.enabled -}}
+exec /bin/sh /probe/relay-stall-probe.sh
+{{- else -}}
+exit 0
+{{- end }}
+{{- end }}
+
+{{/*
+The pod fsGroup for the relay Secret mount. A whole number, 1 or greater;
+anything else fails the render. Usage: include "openddil.relayFsGroup" $root
+*/}}
+{{- define "openddil.relayFsGroup" -}}
+{{- $v := .Values.brokerSecurity.uplinkTls.relayFsGroup -}}
+{{- $s := toString $v -}}
+{{- if and (kindIs "float64" $v) (eq $v (floor $v)) -}}
+{{- $s = printf "%.0f" $v -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" $s) -}}
+{{- fail (printf "brokerSecurity.uplinkTls.relayFsGroup must be a whole number, 1 or greater, got %q" $s) -}}
+{{- end -}}
+{{- $s -}}
 {{- end }}
 
 {{/*

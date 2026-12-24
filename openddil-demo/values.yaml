@@ -303,6 +303,62 @@ postgresHq:
     limits:   { cpu: 500m, memory: 1Gi }
   port: 5432
 
+# --- Broker uplink security -------------------------------------------------
+# Mutual TLS on the listeners a parent broker offers to its children's uplink
+# relays (the edge bridge and the tier uplink). Off by default: with
+# enabled=false the render is byte-identical to a chart without this block.
+# On, only the uplink listeners change; the in-tier PLAINTEXT and OUTSIDE
+# listeners, the admin API, SASL and ACLs are untouched.
+#
+# SECRETS BY FIXED NAME (keys tls.crt, tls.key, ca.crt -- cert-manager's
+# layout). The chart never renders these Secrets itself.
+#   server, one per broker that has a child uplink:
+#       <release>-broker-uplink-tls-<brokerId>     (hq's id is "hq")
+#   client, one per uplink relay:
+#       <release>-uplink-client-tls-<tierId>
+# With certManager.enabled=false they must already exist; run
+# scripts/check-uplink-tls-secrets.sh before the roll to check that they do.
+# With it true the
+# chart renders one cert-manager.io/v1 Certificate per Secret.
+#
+# LISTENERS. With linkControl.enabled every per-child `uplink_<n>` listener
+# carries TLS. With it off, the broker gets one extra `uplink_tls` listener on
+# edgePort (edge and region brokers) or hqPort (the hq broker), advertised as
+# the broker's own Service, and the relays dial that port.
+#
+# WHAT THE CHART DOES NOT DO.
+#   CA: each Secret must hold ca.crt as well as tls.crt and tls.key, because
+#   the trust store is the Secret's ca.crt. Some issuer types leave ca.crt
+#   out; with those, supply the Secrets yourself.
+#   No principal mapping: the brokers accept any client certificate signed by
+#   that CA. Nothing maps a certificate to a principal yet.
+#   Rotation: a relay reads its client certificate when it starts. With
+#   restartRelayOnRenewal (on by default) the relay records the certificate at
+#   start, on a small scratch volume of its own, and does not start if it
+#   cannot. Its liveness probe fails once the mounted one differs, so the
+#   kubelet restarts the container and it loads the new one. The restart
+#   follows the kubelet's refresh of the mounted Secret and three failed
+#   probes. With it off, restarting the relays after a renewal is the
+#   operator's step.
+brokerSecurity:
+  uplinkTls:
+    enabled: false
+    # The group the kubelet gives the mounted client Secret's files, and adds
+    # to the relay process, so a relay that does not run as root can read the
+    # key. Any group id works.
+    relayFsGroup: 2000
+    # Restart a relay when its mounted client certificate differs from the one it started with.
+    restartRelayOnRenewal: true
+    edgePort: 9094
+    hqPort: 19094
+    certManager:
+      enabled: false
+      # name is required when enabled; the render fails while it is empty.
+      issuerRef: { name: "", kind: Issuer, group: cert-manager.io }
+      # By tier class (the broker's, or the relay's own). Suggested defaults.
+      duration: { edge: 336h, region: 2160h, hq: 2160h }
+      renewBefore: 72h
+
 # --- Link control (demo-only severable uplinks) -----------------------------
 # Off (default): no toxiproxy, every bridge dials its parent broker directly,
 # and the PEP serves no link routes. On: one severable `uplink-<id>` proxy per
