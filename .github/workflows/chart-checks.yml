@@ -28,6 +28,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_forwarder_kinds.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -59,6 +60,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_forwarder_kinds.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -272,6 +274,11 @@ jobs:
       # Per-edge sensorIngest.disAppearance, same shape as above. Piped, never saved.
       - name: DIS appearance render test
         run: bash scripts/tests/test_dis_appearance_render.sh
+
+      # The egress gate, assembler and forwarder each take the kind declarations (env, mount, volume, checksum) only when egress.kinds is set. Renders are held in memory.
+      # Exit 2 (no helm, or no python with PyYAML) fails the step: a skip would read green.
+      - name: Forwarder kinds render test
+        run: bash scripts/tests/test_forwarder_kinds.sh
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
