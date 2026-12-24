@@ -327,12 +327,6 @@ jobs:
 
       # Declared algorithm units: overrides, wiring, and the ten render refusals. Exit 2 (no python with
       # PyYAML) fails the step: a skip would read green.
-      # Each tier's relay goes to its parent's broker: the test renders the tier tree with and without
-      # link control and reads every relay's broker address, and each parent that names no tier, or
-      # names its own tier, or forms a loop, must fail the render naming it. Needs helm and PyYAML.
-      - name: Tier relay parent render test
-        run: bash scripts/tests/test_tier_relay_parent.sh
-
       - name: Algorithms render test
         run: bash scripts/tests/test_algorithms_render.sh
 
@@ -376,6 +370,12 @@ jobs:
             cat /tmp/ea-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qF -- "FAIL: 9a: rules env wrong" /tmp/ea-red.log || { cat /tmp/ea-red.log; echo "RED CHECK FAILED: failed, but without the rules-env line"; exit 1; }
           echo "red-check green: FAIL: 9a: rules env wrong"
+
+      # Each tier's relay goes to its parent's broker: the test renders the tier tree with and without
+      # link control and reads every relay's broker address, and each parent that names no tier, or
+      # names its own tier, or forms a loop, must fail the render naming it. Needs helm and PyYAML.
+      - name: Tier relay parent render test
+        run: bash scripts/tests/test_tier_relay_parent.sh
 
       # Does the chart emit a tier config the FRONTEND will accept?
       #
