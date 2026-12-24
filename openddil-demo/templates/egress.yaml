@@ -470,20 +470,27 @@ spec:
      names: poll.auth.client_secret_file, the client credential it sends
      for a token. The intake pod holds credential files only at the
      credentials mount, so a path anywhere else names a file the chart
-     never puts there. The path must sit under the mount folder, with no
-     ".." segment that climbs out of it; a sibling folder whose name only
-     begins with the mount's is outside. An entry with no poll.auth, or
-     whose field is missing or not a string, is left to intake.py, which
-     refuses the last two at start. */}}
+     never puts there. With no credentials store set nothing is mounted
+     there at all, so an entry carrying the field, whatever its value, is
+     refused. Otherwise the path must name a file under the mount folder:
+     no "." or ".." segment, and no slash at the end; a sibling folder
+     whose name only begins with the mount's is outside. An entry with no
+     poll.auth, or whose field is missing, is untouched; with a store set,
+     a field that is not a string is left to intake.py, which refuses it
+     at start. */}}
 {{- $poll := get $e "poll" }}
 {{- if kindIs "map" $poll }}
 {{- $auth := get $poll "auth" }}
-{{- if kindIs "map" $auth }}
+{{- if and (kindIs "map" $auth) (hasKey $auth "client_secret_file") }}
+{{- if not $.Values.egress.credentials.existingSecret }}
+{{- fail (printf "%s: poll.auth.client_secret_file is set, but no credentials store is set (egress.credentials.existingSecret is empty), so nothing is mounted at the credentials mount %s/ and the intake pod holds no credential file" $label $credentialsMountPath) }}
+{{- end }}
 {{- $credFile := get $auth "client_secret_file" }}
 {{- if kindIs "string" $credFile }}
 {{- $credPrefix := printf "%s/" $credentialsMountPath }}
-{{- if or (not (hasPrefix $credPrefix $credFile)) (eq $credFile $credPrefix) (has ".." (splitList "/" $credFile)) }}
-{{- fail (printf "%s: poll.auth.client_secret_file %s is not a file under the credentials mount %s with no \"..\" segment, and the intake pod holds credential files nowhere else" $label (toJson $credFile) $credPrefix) }}
+{{- $credSegments := splitList "/" $credFile }}
+{{- if or (not (hasPrefix $credPrefix $credFile)) (hasSuffix "/" $credFile) (has "." $credSegments) (has ".." $credSegments) }}
+{{- fail (printf "%s: poll.auth.client_secret_file %s is not a file under the credentials mount %s with no \".\" or \"..\" segment and no slash at the end, and the intake pod holds credential files nowhere else" $label (toJson $credFile) $credPrefix) }}
 {{- end }}
 {{- end }}
 {{- end }}

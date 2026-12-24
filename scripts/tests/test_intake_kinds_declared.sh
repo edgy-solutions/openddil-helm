@@ -72,15 +72,22 @@
 #   AG. the entry's own kind, episode with no component: refused, naming
 #       the kind.
 #
-#   The one file an entry names, poll.auth.client_secret_file, must sit
-#   under the credentials mount, the only folder the intake pod holds
-#   credential files in:
+#   The one file an entry names, poll.auth.client_secret_file, must be a
+#   file under the credentials mount, the only folder the intake pod holds
+#   credential files in, and is refused when no credentials store is set,
+#   since nothing is mounted there then. AH and AJ to AM, AP and AQ set a
+#   store:
 #   AH. a path under the mount: renders.
-#   AI. an entry whose poll has no auth: renders, untouched.
+#   AI. an entry whose poll has no auth, no store: renders, untouched.
 #   AJ. a path outside the mount: refused, naming the entry and the field.
 #   AK. a sibling folder whose name begins with the mount's: refused.
 #   AL. a path under the mount that climbs out with "..": refused.
 #   AM. the mount folder itself: refused.
+#   AN. no store, a path under the mount: refused, naming the entry, the
+#       field and the missing store.
+#   AO. no store, the field not a string: refused the same way.
+#   AP. a path under the mount that ends in a slash: refused.
+#   AQ. a path under the mount with a "." segment: refused.
 # Exit 2 = SKIP (no helm).
 # ===========================================================================
 set -u
@@ -258,25 +265,40 @@ poll() {
   [ -n "$1" ] && auth=", auth: {token_url: 'https://idp.invalid/token', client_id: intake, client_secret_file: '$1'}"
   printf '      - {name: in-a, kind: Finding, answers: {kind: Report, topic: reports}, onward_topic: findings, poll: {url: %s, interval_s: 30, items_pointer: ''%s}}' "'https://cases.invalid/open'" "$auth"
 }
+# store <values file>: set a credentials store in it
+store() { printf '  credentials:\n    existingSecret: intake-store\n' >> "$TMP/$1.yaml"; }
 MOUNT=/etc/openddil/egress-credentials
 FIELD='egress.intake.config[0] (in-a): poll.auth.client_secret_file'
+NOSTORE="$FIELD is set, but no credentials store is set"
 
-values ah "$KINDS" true "$(poll "$MOUNT/intake-client")"
+values ah "$KINDS" true "$(poll "$MOUNT/intake-client")"; store ah
 accepts "AH credential file under the mount" "$TMP/ah.yaml"
 
 values ai "$KINDS" true "$(poll '')"
 accepts "AI poll with no auth, untouched" "$TMP/ai.yaml"
 
-values aj "$KINDS" true "$(poll /run/creds/elsewhere)"
+values aj "$KINDS" true "$(poll /run/creds/elsewhere)"; store aj
 refuses "AJ credential file outside the mount" "$TMP/aj.yaml" "$FIELD \"/run/creds/elsewhere\" is not a file under the credentials mount $MOUNT/"
 
-values ak "$KINDS" true "$(poll "$MOUNT-old/intake-client")"
+values ak "$KINDS" true "$(poll "$MOUNT-old/intake-client")"; store ak
 refuses "AK sibling folder sharing the mount's prefix" "$TMP/ak.yaml" "$FIELD \"$MOUNT-old/intake-client\" is not a file under"
 
-values al "$KINDS" true "$(poll "$MOUNT/../egress-intake/config.json")"
+values al "$KINDS" true "$(poll "$MOUNT/../egress-intake/config.json")"; store al
 refuses "AL climbs out of the mount with .." "$TMP/al.yaml" "$FIELD \"$MOUNT/../egress-intake/config.json\" is not a file under"
 
-values am "$KINDS" true "$(poll "$MOUNT/")"
+values am "$KINDS" true "$(poll "$MOUNT/")"; store am
 refuses "AM the mount folder itself" "$TMP/am.yaml" "$FIELD \"$MOUNT/\" is not a file under"
+
+values an "$KINDS" true "$(poll "$MOUNT/intake-client")"
+refuses "AN no store, a path under the mount" "$TMP/an.yaml" "$NOSTORE (egress.credentials.existingSecret is empty)"
+
+values ao "$KINDS" true "      - {name: in-a, kind: Finding, answers: {kind: Report, topic: reports}, onward_topic: findings, poll: {url: 'https://cases.invalid/open', interval_s: 30, items_pointer: '', auth: {token_url: 'https://idp.invalid/token', client_id: intake, client_secret_file: 5}}}"
+refuses "AO no store, the field not a string" "$TMP/ao.yaml" "$NOSTORE"
+
+values ap "$KINDS" true "$(poll "$MOUNT/sub/")"; store ap
+refuses "AP a path ending in a slash" "$TMP/ap.yaml" "$FIELD \"$MOUNT/sub/\" is not a file under"
+
+values aq "$KINDS" true "$(poll "$MOUNT/./intake-client")"; store aq
+refuses "AQ a \".\" segment" "$TMP/aq.yaml" "$FIELD \"$MOUNT/./intake-client\" is not a file under"
 
 exit $fail
