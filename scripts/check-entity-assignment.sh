@@ -113,8 +113,14 @@ if [ -n "${CHECK_ENTITY_ASSIGNMENT_RENDER_FILE:-}" ]; then
     || { echo "NOT RUN: cannot read $CHECK_ENTITY_ASSIGNMENT_RENDER_FILE" >&2; exit 3; }
 elif ! render=$(helm template entity-assignment-check "$chart" "$@" 2>/dev/null); then
   echo "NOT RUN: helm template failed:" >&2
-  # the error text from the same render run again, through a pipe: never in a file
-  helm template entity-assignment-check "$chart" "$@" 2>&1 >/dev/null | tail -5 >&2
+  # The error text from the same render run again, through a pipe and the render guard's own Secret
+  # filter, never in a file: a caller's flag or a template's fail message can put rendered text in
+  # it. The filter is loaded in a subshell, so its folder and its exit trap end there; when it
+  # cannot be loaded, no error text is printed. At most the last five lines the filter keeps.
+  ( . "$(dirname -- "${BASH_SOURCE[0]}")/lib/render-secrets.sh" \
+      || { echo "(the error text is not printed: the Secret filter could not be loaded)"; exit 3; }
+    helm template entity-assignment-check "$chart" "$@" 2>&1 >/dev/null | drop_secrets | tail -5
+  ) >&2
   exit 3
 fi
 

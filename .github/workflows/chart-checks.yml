@@ -334,6 +334,8 @@ jobs:
       # writing no record: Z16; (23) the tree record taken whatever it holds: Z17; (24) the unpack bound
       # taken away: Z18; (25) the files in a tar read without being counted against it: Z18. U9 is not
       # run as root, so on a runner that runs as root the rm-stops plant passes and this step fails.
+      # Then a case not run is not a case seen: with CI set and git refusing, Z9, Z10 and Z16 cannot
+      # run, and the line that says so must fail the test and must not meet the check for Z16 above.
       - name: Render guard Secret filter red-check
         run: |
           t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
@@ -379,7 +381,15 @@ jobs:
             [ "$z" = "$c" ] || grep -qF -- " $z(" "$t/guard-$n.log" \
               || { cat "$t/guard-$n.log"; echo "RED CHECK FAILED: failed, but not in case $z ($n)"; exit 1; }
           done
-          echo "red-check green: twenty-five plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z13 Z14 Z15 Z16 Z17 Z18 Z18)"
+          mkdir -p "$t/git-refused"; printf '#!/bin/sh\nexit 1\n' > "$t/git-refused/git"; chmod +x "$t/git-refused/git"
+          if CI=true PATH="$t/git-refused:$PATH" GUARD="$t/guard-tree-unwritten.sh" \
+               bash scripts/tests/test_render_guard_temp_folder.sh > "$t/guard-skip.log" 2>&1; then
+            cat "$t/guard-skip.log"; echo "RED CHECK FAILED: with git refused in CI, the test passed"; exit 1; fi
+          grep -qF -- "[Z9, Z10 and Z16 not run in CI: " "$t/guard-skip.log" \
+            || { cat "$t/guard-skip.log"; echo "RED CHECK FAILED: with git refused in CI, Z9, Z10 and Z16 were not reported as not run"; exit 1; }
+          if grep -qF -- " Z16(" "$t/guard-skip.log"; then
+            cat "$t/guard-skip.log"; echo "RED CHECK FAILED: Z16 did not run, and its line met the check for Z16"; exit 1; fi
+          echo "red-check green: twenty-five plants, each failing its case (K K L M O M T S N U9 U10, and Z1 Z3 Z9 Z10 Z11 Z11 Z12 Z13 Z14 Z15 Z16 Z17 Z18 Z18), and Z16 not run not seen as Z16"
 
       # Two plants on guard 19's URL count, each of which runs the whole guard on a copy kept in scripts/
       # (the guard finds the chart from its own folder), and each of which must exit non-zero AND print its

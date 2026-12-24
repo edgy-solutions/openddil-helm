@@ -446,6 +446,28 @@ for f in default valid sources fallback-only; do
   cmp -s "$M/gold-$f.yaml" "$GOLD/$f.yaml" && pass "9g: $f sidecar Deployments are byte-identical to the unchanged chart" \
     || fail "9g: $f sidecar Deployments differ from the golden"
 done
+# ===========================================================================
+# case 10 -- a render that fails: the checker gives 3, prints at most the
+# last five lines of the error text that the guard's filter keeps, prints
+# no document that names the Secret kind, and leaves no file behind. A
+# stand-in chart tool, first on PATH for this call only, fails with seven
+# error lines and then a Secret document holding a canary value.
+# ===========================================================================
+mkdir "$M/fail-bin" "$M/fail-tmp"
+printf '%s\n' '#!/bin/sh' 'for i in 1 2 3 4 5 6 7; do echo "Error: line $i" >&2; done' \
+  'printf "%s\n" --- "apiVersion: v1" "kind: Sec""ret" "data:" "  k: entity-check-canary" >&2' 'exit 1' > "$M/fail-bin/helm"
+chmod +x "$M/fail-bin/helm"
+out="$(PATH="$M/fail-bin:$PATH" TMPDIR="$M/fail-tmp" "$CHECK" "$CHART" 2>&1 >/dev/null)"; rc=$?
+nerr=$(grep -c '^Error: line ' <<<"$out")
+[ "$rc" -eq 3 ] && pass "10: a failed render gives 3" || fail "10: rc=$rc, expected 3 -- output: $out"
+grep -q -F -x 'NOT RUN: helm template failed:' <<<"$out" && [ "$nerr" -ge 1 ] && [ "$nerr" -le 5 ] \
+  && grep -q -F -x 'Error: line 7' <<<"$out" \
+  && pass "10: it prints the last of the error lines, $nerr of them" || fail "10: $nerr error line(s) -- output: $out"
+grep -q 'entity-check-canary\|kind: Sec''ret' <<<"$out" && fail "10: the Secret document in the error text was printed" \
+  || pass "10: the Secret document in the error text is not printed"
+[ -z "$(ls -A "$M/fail-tmp")" ] && pass "10: it leaves no file behind" \
+  || fail "10: it left $(ls -A "$M/fail-tmp" | wc -l) file(s) behind"
+
 echo
 if [ "$FAIL" -eq 0 ]; then
   echo "test_entity_assignment.sh: ALL PASS"

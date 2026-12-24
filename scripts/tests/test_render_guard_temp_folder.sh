@@ -76,8 +76,8 @@
 #      unprinted (Z17). What one file unpacks to is bounded at 64 MiB, all its layers together: a
 #      gzip file past it, and a tar of two gzip files that pass it together, fail the run named
 #      with the bound, the second of the two by its own name; so does a tar of 10 KiB whose sparse
-#      file stands for 100 MiB, counted by its stated size before it is read; a gzip file under
-#      the bound is read (Z18)
+#      file stands for 100 MiB, counted by its stated size before it is read, and so does a tar
+#      whose one plain file is past the bound; a gzip file under the bound is read (Z18)
 # After each of A to G, W, X and Y1 to Y3 the scratch folder the case ran in must hold nothing.
 #
 # GUARD=<file> runs the same checks on another copy of the guard (the red-check uses it).
@@ -777,8 +777,10 @@ z_case Z4 "docs_secret $SK | gzip | head -c 30 > \"\$RUN_TMP/cut.gz\""
 [ "$RC" = 1 ] && grep -q -F -x -- '  cut.gz (unreadable)' "$WORK/Z4/out" && [ "$(left Z4)" = 0 ] || z_fail="$z_fail Z4(exit $RC)"
 z_note=""
 z_skip() { # <cases> <why>: a note on the Z line, or, in CI (CI set), where git, the repository and
-           # helm are set up, a failure: a case that cannot run there is not a pass
-  if [ -n "${CI:-}" ]; then z_fail="$z_fail $1(not run in CI: $2)"; else z_note="$z_note ($1 not run: $2)"; fi
+           # helm are set up, a failure: a case that cannot run there is not a pass. The failure is
+           # written [cases not run in CI: why], with no case name followed by `(`: the red-check
+           # reads ` Zn(` as case n having run and failed, and a case that did not run has not
+  if [ -n "${CI:-}" ]; then z_fail="$z_fail [$1 not run in CI: $2]"; else z_note="$z_note ($1 not run: $2)"; fi
 }
 if [ -z "$z_repo" ] || ! git -C "$z_repo" cat-file -e HEAD:openddil-demo/templates 2>/dev/null; then
   z_skip "Z5 to Z8" "no repository with the chart's templates at HEAD"
@@ -883,16 +885,22 @@ z_named Z17 "(the tree record held a line not in its form: none of it is printed
 grep -q -F 'not-a-commit' "$WORK/Z17/out" && z_fail="$z_fail Z17(the record printed)"
 # Z18: the unpack bound. big.gz unpacks to 64 MiB and one byte. pair.tar holds two gzip files of
 # 33 MiB each: the first is read, the second takes the file past the bound. sparse.tar holds one
-# sparse file of 100 MiB in 10 KiB. small.gz is 1 MiB.
+# sparse file of 100 MiB in 10 KiB. plain.tar holds one plain file of 64 MiB and one byte, neither
+# gzip nor sparse: only the count of a tar member's size before it is read stops it. small.gz is 1 MiB.
 z_case Z18 "head -c 67108865 /dev/zero | gzip > \"\$RUN_TMP/big.gz\"; mkdir \"\$RUN_TMP/p\"
 head -c 34603008 /dev/zero | gzip > \"\$RUN_TMP/p/a.gz\"; cp \"\$RUN_TMP/p/a.gz\" \"\$RUN_TMP/p/b.gz\"
 tar -C \"\$RUN_TMP/p\" -cf \"\$RUN_TMP/pair.tar\" a.gz b.gz && rm -r \"\$RUN_TMP/p\"
 mkdir \"\$RUN_TMP/q\"; truncate -s 100M \"\$RUN_TMP/q/hole\"
 tar -S -C \"\$RUN_TMP/q\" -cf \"\$RUN_TMP/sparse.tar\" hole && rm -r \"\$RUN_TMP/q\"
+mkdir \"\$RUN_TMP/r\"; head -c 67108865 /dev/zero > \"\$RUN_TMP/r/plain\"
+tar -C \"\$RUN_TMP/r\" -cf \"\$RUN_TMP/plain.tar\" plain && rm -r \"\$RUN_TMP/r\"
 head -c 1048576 /dev/zero | gzip > \"\$RUN_TMP/small.gz\""
 z_named Z18 "big.gz (unpacks past 64 MiB, the bound of the end check: not read)" \
   "pair.tar :: b.gz (unpacks past 64 MiB, the bound of the end check: not read)" \
   "sparse.tar :: hole (unpacks past 64 MiB, the bound of the end check: not read)"
+# on its own line, so that a plant that stops the sparse file stops this one too, and says so
+grep -q -F -x -- '  plain.tar :: plain (unpacks past 64 MiB, the bound of the end check: not read)' "$WORK/Z18/out" \
+  || z_fail="$z_fail Z18(not named: plain.tar :: plain)"
 grep -q -F 'small.gz' "$WORK/Z18/out" && z_fail="$z_fail Z18(a file under the bound named)"
 grep -q -F 'pair.tar :: a.gz' "$WORK/Z18/out" && z_fail="$z_fail Z18(the first gzip file in the tar named)"
 # Z15: a Secret render in another compressed or archive format fails the run, named with the format;

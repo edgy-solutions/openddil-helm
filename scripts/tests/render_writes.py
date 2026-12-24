@@ -22,7 +22,8 @@ it are not counted. With no markers, both arguments are empty strings.
 It reads text only: a write by a command it does not name (`cp`, `dd`, a function whose name it
 does not know) is not seen. It does not parse quotes, here-docs or subshells: a separator inside a
 quoted string or a subshell splits a pipeline there, and a write inside a here-doc's body, such as
-a script written out and run later, is not read.
+a script written out and run later, is not read. Under --learn, a `| drop_secrets` inside a quoted
+string before the target counts as a filter, so `render "| drop_secrets" > f` is passed as filtered.
 
 --learn adds what the shell script itself defines:
   - every function whose body runs `helm template`, or a variable before `template`, becomes a name

@@ -246,9 +246,13 @@ elif mode == "L7":
 sys.exit(1 if bad else 0)
 PYEOF
 
-run() {
-  local out; out="$("$PY" "$TMP/az.py" "$@" | tr -d '\r')"
+run() {  # the analyzer's lines, and FAIL=1 on a FAIL line, no output, or a non-zero exit (one that
+         # stopped part-way, after its first checks passed, prints no FAIL line)
+  local out rc
+  out="$("$PY" "$TMP/az.py" "$@")"; rc=$?
+  out="$(printf '%s\n' "$out" | tr -d '\r')"
   echo "$out"
+  if [ "$rc" -ne 0 ]; then echo "FAIL $1: the analyzer exited $rc"; FAIL=1; fi
   if echo "$out" | grep -q '^FAIL' || [ -z "$out" ]; then FAIL=1; fi
 }
 
