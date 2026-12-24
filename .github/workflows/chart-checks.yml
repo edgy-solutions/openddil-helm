@@ -200,11 +200,13 @@ jobs:
 
       # One plant on a copy of scripts/tests: one render write in a converted test made raw (its
       # drop_secrets taken out). The sweep, pointed at the copy, must exit non-zero AND name that
-      # test and the planted line.
+      # test and the planted line. The step keeps its plants and logs in a folder of its own and
+      # removes it on exit, so a run outside CI leaves none.
       - name: Render tests filter Secrets red-check
         run: |
-          t="${RUNNER_TEMP:-/tmp}"
-          rm -rf "$t/sweep-plant"; cp -r scripts/tests "$t/sweep-plant"
+          t="$(mktemp -d "${RUNNER_TEMP:-/tmp}/red-check.XXXXXX")"
+          trap 'rm -rf "$t"' EXIT
+          cp -r scripts/tests "$t/sweep-plant"
           f="$t/sweep-plant/test_entity_assignment.sh"
           sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// > "$M\/fallback-only-render.yaml"/' \
             scripts/tests/test_entity_assignment.sh > "$f"
@@ -218,7 +220,7 @@ jobs:
             || { cat "$t/sweep-red.log"; echo "RED CHECK FAILED: failed, but without the line naming line $line"; exit 1; }
           # A second plant: a raw write after a filtered one on the same line must be named too, so the
           # sweep judges each write by its own pipeline, not by an earlier filtered write on the line.
-          rm -rf "$t/sweep-plant2"; cp -r scripts/tests "$t/sweep-plant2"
+          cp -r scripts/tests "$t/sweep-plant2"
           f2="$t/sweep-plant2/test_entity_assignment.sh"
           sed '0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"; rc=/s// | drop_secrets > "$M\/fallback-only-render.yaml"; helm template t "$CHART" > "$M\/second-render.yaml"; rc=/' \
             scripts/tests/test_entity_assignment.sh > "$f2"
@@ -238,7 +240,7 @@ jobs:
               clobber) e='0,/ | drop_secrets > "\$M\/fallback-only-render.yaml"/s// >| "$M\/fallback-only-render.yaml"/' ;;
               tool-variable) e='0,/^helm template \(.*\) | drop_secrets > "\$M\/fallback-only-render.yaml"/s//"$HELM" template \1 > "$M\/fallback-only-render.yaml"/' ;;
             esac
-            rm -rf "$t/sweep-$form"; cp -r scripts/tests "$t/sweep-$form"
+            cp -r scripts/tests "$t/sweep-$form"
             f3="$t/sweep-$form/test_entity_assignment.sh"
             sed "$e" scripts/tests/test_entity_assignment.sh > "$f3"
             cmp -s scripts/tests/test_entity_assignment.sh "$f3" \
