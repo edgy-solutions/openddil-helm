@@ -1561,6 +1561,14 @@ egress:
   intake:
     enabled: false
     config: []
+    # interlocks: a map of platform variant -> {rules: [{task_ref, refuse_while}]}
+    # (ADR-0052). Rendered as one <variant>.yaml per variant into a ConfigMap
+    # mounted read-only into the intake at OPENDDIL_EGRESS_INTERLOCKS_DIR.
+    # `refuse_while` takes only the four names emitting, launcher_raised,
+    # round_in_flight, round_unresolved; an unknown name fails the render.
+    # Empty by default, and with it empty nothing is rendered. These rules
+    # report declared conflicts with stored state and are not a hazard control.
+    interlocks: {}
   # egress-forwarder: consumes one or more sink topics and POSTs each
   # admitted record to its route's destination URL. `config` is
   # OPENDDIL_FORWARD_CONFIG's own JSON list (forwarder.py's ForwardRoute

@@ -3780,3 +3780,47 @@ strategy:
     claimName: {{ printf "%s-handle-state" .name }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+openddil.egressInterlocksCheck -- fail the render on a malformed
+egress.intake.interlocks (takes the root context). Prints nothing when all is
+well. Checks, per variant: the key is usable as a file name and ConfigMap key;
+the value is a map with a `rules` list; each rule is a map with a non-empty
+string `task_ref` and a non-empty `refuse_while` list drawn from the four
+names below, none repeated.
+*/}}
+{{- define "openddil.egressInterlocksCheck" -}}
+{{- $states := list "emitting" "launcher_raised" "round_in_flight" "round_unresolved" -}}
+{{- range $variant, $v := .Values.egress.intake.interlocks -}}
+{{- if not (regexMatch "^[A-Za-z0-9][-._A-Za-z0-9]*$" $variant) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q is not usable as a file name (must match ^[A-Za-z0-9][-._A-Za-z0-9]*$)" $variant) -}}
+{{- end -}}
+{{- if not (kindIs "map" $v) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q must be a map with a rules list" $variant) -}}
+{{- end -}}
+{{- if not (kindIs "slice" $v.rules) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q: rules is missing or not a list" $variant) -}}
+{{- end -}}
+{{- range $i, $r := $v.rules -}}
+{{- if not (kindIs "map" $r) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d] must be a map" $variant $i) -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $r.task_ref) $r.task_ref) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: task_ref must be a non-empty string" $variant $i) -}}
+{{- end -}}
+{{- if not (and (kindIs "slice" $r.refuse_while) $r.refuse_while) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while is missing, not a list, or empty" $variant $i) -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $r.refuse_while -}}
+{{- if not (and (kindIs "string" .) (has . $states)) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while entry %v is not one of %s" $variant $i . (join ", " $states)) -}}
+{{- end -}}
+{{- if hasKey $seen . -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while repeats %q" $variant $i .) -}}
+{{- end -}}
+{{- $_ := set $seen . true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
