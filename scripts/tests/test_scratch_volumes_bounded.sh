@@ -18,10 +18,11 @@
 #      branch, whatever the values are. An emptyDir written in any form but a
 #      block (`emptyDir:` at the start of its line) fails, because this scan
 #      reads only that form.
-#   R. The renders. In each render below, every scratch volume of every
-#      workload has a size limit that is not empty, or its name is on the
-#      list for the template it renders from. This catches a limit whose
-#      value renders as nothing, and a volume a helper builds as a string.
+#   R. The renders. In every render this test makes, here and in E, every
+#      scratch volume of every workload has a size limit that is not empty,
+#      or its name is on the list for the template it renders from. This
+#      catches a limit whose value renders as nothing, and a volume a helper
+#      builds as a string.
 # And the list is held to account:
 #   L. Every line of the list is "name | templates | reason" with a reason; no
 #      name twice; every listed name is seen without a limit in at least one
@@ -37,6 +38,11 @@
 #      only. Where the chart has that budget, a decimal broker size must fail
 #      the render naming the value; where it has none, that case prints a
 #      SKIP line saying so, and cannot fail.
+#   P. The rule can fail. A copy of the chart in the temp folder gets one
+#      planted template: a workload of each kind with a scratch volume and no
+#      limit, a listed name in a template it is not listed for, and a limit
+#      that renders empty. Each must fail the rule and be named, and nothing
+#      else may; the clean copy must pass.
 #
 # What this does not see: a new volume that reuses a listed name inside one of
 # that name's listed templates passes, as the list's own header says.
@@ -222,30 +228,41 @@ print("WORKLOADS %d" % n)
   return $(( PIPESTATUS[0] != 0 || PIPESTATUS[1] != 0 ))
 }
 
-SEEN_RENDER=""
-render_case() { # LABEL WHAT [helm args]
-  local label="$1" what="$2"; shift 2
-  local out workloads total unlisted="" listed=0 withlim=0
-  out="$(volumes "$label" "$@")" || { fail "R $label ($what): the render failed: $(head -c 300 "$TMP/$label.err" | tr '\n' ' ')"; return; }
+# judge OUT LABEL WHAT RECORD: the rule over the output of volumes. Sets
+# JUDGED to the line to print and UNLISTED to the volumes that broke the rule,
+# and returns 1 if any did or if the render has no scratch volume. RECORD 1
+# counts each listed name it sees as used, for the stale check in L.
+SEEN_RENDER="" JUDGED="" UNLISTED=""
+judge() {
+  local out="$1" label="$2" what="$3" record="$4"
+  local workloads total listed=0 withlim=0 seen=""
+  UNLISTED=""
   workloads="$(printf '%s\n' "$out" | awk '$1=="WORKLOADS"{print $2}')"
   while read -r tag who name lim src; do
     [ "$tag" = VOL ] || continue
     if [ "$lim" != "-" ]; then withlim=$((withlim+1)); continue; fi
     case " $PAIRS " in
-      *" $name@$src "*) listed=$((listed+1)); SEEN_RENDER="$SEEN_RENDER $name" ;;
-      *) unlisted="$unlisted $who:$name($src)" ;;
+      *" $name@$src "*) listed=$((listed+1)); seen="$seen $name" ;;
+      *) UNLISTED="$UNLISTED $who:$name($src)" ;;
     esac
   done <<EOF
 $out
 EOF
   total=$((withlim+listed))
-  if [ -n "$unlisted" ]; then
-    fail "R $label ($what): scratch volume(s) with no size limit and not on the list for their template:$unlisted"
+  if [ -n "$UNLISTED" ]; then
+    JUDGED="$label ($what): scratch volume(s) with no size limit and not on the list for their template:$UNLISTED"; return 1
   elif [ "$total" -lt 1 ]; then
-    fail "R $label ($what): no scratch volume in $workloads workload(s), so this render checks nothing"
-  else
-    pass "R $label ($what): $workloads workloads, $withlim scratch volume(s) with a limit, $listed without one and on the list for their template, 0 others"
+    JUDGED="$label ($what): no scratch volume in $workloads workload(s), so this render checks nothing"; return 1
   fi
+  [ "$record" = 1 ] && SEEN_RENDER="$SEEN_RENDER$seen"
+  JUDGED="$label ($what): $workloads workloads, $withlim scratch volume(s) with a limit, $listed without one and on the list for their template, 0 others"
+}
+
+render_case() { # LABEL WHAT [helm args]
+  local label="$1" what="$2"; shift 2
+  local out
+  out="$(volumes "$label" "$@")" || { fail "R $label ($what): the render failed: $(head -c 300 "$TMP/$label.err" | tr '\n' ' ')"; return; }
+  if judge "$out" "R $label" "$what" 1; then pass "$JUDGED"; else fail "$JUDGED"; fi
 }
 
 render_case default "the chart's defaults"
@@ -270,8 +287,9 @@ data_case() { # LABEL WORKLOAD-PATTERN [helm args]
   out="$(volumes "$label-data" "$@")" || { fail "R $label: the render failed: $(head -c 300 "$TMP/$label-data.err" | tr '\n' ' ')"; return; }
   n="$(printf '%s\n' "$out" | awk -v p="$pat" '$1=="WL" && $2 ~ p' | grep -c .)"
   got="$(printf '%s\n' "$out" | awk -v p="$pat" '$1=="VOL" && $2 ~ p && $3=="data" && $4!="-"' | grep -c .)"
-  if [ "$n" -ge 1 ] && [ "$got" = "$n" ]; then pass "R $label: $got of $n workload(s) on $pat carry a data scratch volume with a limit"
-  else fail "R $label: want a data scratch volume with a limit on each workload on $pat, and at least one workload; got $got of $n"; fi
+  if ! { [ "$n" -ge 1 ] && [ "$got" = "$n" ]; }; then fail "R $label: want a data scratch volume with a limit on each workload on $pat, and at least one workload; got $got of $n"
+  elif ! judge "$out" "R $label" "every scratch volume in this render" 0; then fail "$JUDGED"
+  else pass "R $label: $got of $n workload(s) on $pat carry a data scratch volume with a limit; ${JUDGED#*: }"; fi
 }
 data_case tier-postgres '^StatefulSet/t-tier-pg-' --set tierNode.enabled=true --set releasability.enabled=true \
   --set tierNode.postgres.useEmptyDir=true
@@ -296,8 +314,9 @@ good_case() { # LABEL KEY VALUE WORKLOAD-PATTERN [helm args]
   out="$(volumes "$label" "$@" --set "$key=$val")" || { fail "E $label: the render failed with $key=$val: $(head -c 300 "$TMP/$label.err" | tr '\n' ' ')"; return; }
   n="$(printf '%s\n' "$out" | awk -v p="$pat" '$1=="WL" && $2 ~ p' | grep -c .)"
   got="$(printf '%s\n' "$out" | awk -v p="$pat" -v v="$val" '$1=="VOL" && $2 ~ p && $3=="data" && $4==v' | grep -c .)"
-  if [ "$n" -ge 1 ] && [ "$got" = "$n" ]; then pass "E $label: $key=$val renders as the limit of the data volume on each of $n workload(s)"
-  else fail "E $label: want $key=$val as the limit of the data volume on each workload on $pat, and at least one workload; got $got of $n"; fi
+  if ! { [ "$n" -ge 1 ] && [ "$got" = "$n" ]; }; then fail "E $label: want $key=$val as the limit of the data volume on each workload on $pat, and at least one workload; got $got of $n"
+  elif ! judge "$out" "E $label" "every scratch volume in this render" 0; then fail "$JUDGED"
+  else pass "E $label: $key=$val renders as the limit of the data volume on each of $n workload(s); ${JUDGED#*: }"; fi
 }
 UNIT="so it must be a number with a unit"
 for c in \
@@ -332,6 +351,53 @@ if grep -q '^edgeTopicBudget:' "$CHART/values.yaml"; then
 else
   echo "SKIP E decimal-broker-budget: this chart has no edgeTopicBudget, so nothing reads the broker size as a whole number"
 fi
+
+# --- P: a planted scratch volume with no limit fails the rule ---------------
+# A copy of the chart in the temp folder (a chart, not a render) gets one
+# planted template. Its renders are not counted as uses of a listed name.
+PLANT="$TMP/chart-planted" PLANTED=zz-planted-scratch.yaml
+wl() { # KIND VOLUME-NAME EMPTYDIR: one workload of KIND with one scratch volume
+  local pod="{containers: [{name: c, image: planted}], volumes: [{name: $2, emptyDir: $3}]}"
+  printf -- '---\napiVersion: v1\nkind: %s\nmetadata: {name: "{{ .Release.Name }}-planted-%s"}\nspec: ' "$1" "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$1" in
+    Pod) printf '%s\n' "$pod" ;;
+    CronJob) printf '{schedule: "@daily", jobTemplate: {spec: {template: {spec: %s}}}}\n' "$pod" ;;
+    *) printf '{template: {spec: %s}}\n' "$pod" ;;
+  esac
+}
+planted_case() { # LABEL WHAT BODY-FILE (empty: the clean copy) WANT...
+  local label="$1" what="$2" body="$3" out w miss="" other="" e; shift 3
+  rm -rf "${PLANT:?}"
+  if ! cp -R "$CHART" "$PLANT" || { [ -n "$body" ] && ! cp "$body" "$PLANT/templates/$PLANTED"; }; then
+    fail "P $label ($what): could not copy the chart"; return
+  fi
+  out="$(CHART="$PLANT" volumes "planted-$label")" || { fail "P $label ($what): the render failed: $(head -c 300 "$TMP/planted-$label.err" | tr '\n' ' ')"; return; }
+  if [ -z "$body" ]; then
+    if judge "$out" "P $label" "$what" 0; then pass "$JUDGED"; else fail "$JUDGED"; fi
+    return
+  fi
+  if judge "$out" "P $label" "$what" 0; then fail "P $label ($what): the planted volume(s) passed the rule: $JUDGED"; return; fi
+  for w in "$@"; do case " $UNLISTED " in *" $w($PLANTED) "*) ;; *) miss="$miss $w" ;; esac; done
+  for e in $UNLISTED; do case "$e" in *"($PLANTED)") ;; *) other="$other $e" ;; esac; done
+  if [ -n "$miss" ] || [ -n "$other" ]; then
+    fail "P $label ($what): want the rule to fail on exactly the planted volume(s); not named:${miss:- none}; named but not planted:${other:- none}"
+  else pass "P $label ($what): the rule fails it and names each planted volume ($#)"; fi
+}
+KINDS6="Deployment StatefulSet DaemonSet Job CronJob Pod"
+: > "$TMP/p-kinds.yaml"; want=""
+for k in $KINDS6; do
+  wl "$k" scratch-planted '{}' >> "$TMP/p-kinds.yaml"
+  want="$want $k/t-planted-$(printf '%s' "$k" | tr '[:upper:]' '[:lower:]'):scratch-planted"
+done
+wl Deployment bundle-shared '{}' > "$TMP/p-listed.yaml"
+wl Deployment scratch-planted '{sizeLimit: ""}' > "$TMP/p-empty.yaml"
+planted_case control "the clean copy of the chart" ""
+# shellcheck disable=SC2086 # want is a list of words on purpose
+planted_case kinds "one workload of each kind, each with a scratch volume and no limit" "$TMP/p-kinds.yaml" $want
+planted_case listed-name "a listed name in a template it is not listed for" "$TMP/p-listed.yaml" \
+  Deployment/t-planted-deployment:bundle-shared
+planted_case empty-limit "a limit that renders empty" "$TMP/p-empty.yaml" \
+  Deployment/t-planted-deployment:scratch-planted
 
 # --- L, second half: no stale line -------------------------------------------
 stale=""
