@@ -44,7 +44,7 @@ All paths below are relative to the repository root that contains the sibling re
 |---|---|---|---|---|---|---|---|
 | 1 | openddil-sensor-ingest:dis_ingestor.py:367 | confluent-kafka | explicit `"enable.idempotence": True` (L357) | Yes: edge.yaml:66 Deployment `sensor-ingest-<edge>`; image `sensor-ingest`, `command: ["python","dis_ingestor.py"]` | Yes: `error_cb` (L358) and delivery cb (L394) call `_die_if_fatal` → `_exit_process(70)` (L341) | Yes: edge.yaml:179, httpGet `/healthz/live` (stall rule, `stall.note_output()` at L407) | FAILS FAST |
 | 2 | openddil-sensor-ingest:asterix_ingestor.py:153 | confluent-kafka | explicit `"enable.idempotence": True` (L148) | No: same image, but the chart's command is `dis_ingestor.py` and nothing in the chart references `asterix_ingestor` | No: no `error_cb`; `_on_delivery` (L167) only counts and logs | n/a | WHY NOT: not deployed by the chart (alternate entrypoint, not run by any template). Would be a GAP if deployed. |
-| 3 | openddil-sensor-ingest:dds_ingestor.py:44 | confluent-kafka | defaulted (false); conf sets `retries`, `message.timeout.ms`, no idempotence key | No: no template references `dds_ingestor` | No: `delivery_report` logs only | n/a | WHY NOT: not deployed by the chart (alternate entrypoint). Non-idempotent. |
+| 3 | openddil-sensor-ingest:dds_ingestor.py:44 | confluent-kafka | defaulted (false); conf sets `retries`, `message.timeout.ms`, no idempotence key | No, and not deployable: no template references `dds_ingestor`, and the image cannot run it (see the note on row 3) | No: `delivery_report` logs only | n/a | WHY NOT: not deployable. It imports RTI Connext DDS (`rti.connextdds`, L11), which the project does not ship; no chart workload until an ingestor on the recorded open DDS engine exists. Non-idempotent. |
 | 4 | openddil-cm-service:src/main.py:97 | confluent-kafka | explicit `"enable.idempotence": True` (L94) | Yes: hub.yaml:376 Deployment `cm-service`; tier-node.yaml:1504 Deployment `tier-cm-<tier>`; image `cm-service` | Yes: `error_cb` (L95) and `_on_delivery` call `producer_health.die_if_fatal` → exit 70 (`producer_health.py:84`) | Yes: hub.yaml:417 and tier-node.yaml:1548, httpGet `/healthz/live` | FAILS FAST |
 | 5 | openddil-cm-service:cli/submit_cm_event.py:116 | confluent-kafka | defaulted (false); conf is `{"bootstrap.servers","acks":"all"}` | No: CLI, not in any template | Yes (one-shot): `flush(timeout=10)`, process ends after one produce | n/a | WHY NOT: one-shot CLI: a failed produce fails the process (there is no long-running loop). Note the code does not check the delivery result, so a timed-out flush still exits 0. |
 | 6 | openddil-logistics-fusion-service:src/main.py:134 | confluent-kafka | explicit `"enable.idempotence": True` (L131) | Yes: hub.yaml:797 Deployment `logistics-fusion-service`; tier-node.yaml:1367 Deployment `tier-fusion-<tier>`; image `logistics-fusion-service` | Yes: `error_cb` (L132) and `_on_delivery` call `producer_health.die_if_fatal` → exit 70 | Yes: hub.yaml:847 and tier-node.yaml:1431, httpGet `/healthz/live` | FAILS FAST |
@@ -100,6 +100,13 @@ None.
 - **Rows 9 and 10** swallow the exception from `send_and_wait` on purpose. That is not fail-fast; the WHY NOT rests on
   the client being non-idempotent and on the state being re-published. If either producer is ever made idempotent,
   it needs a fatal-error exit.
+- **Row 3 (`dds_ingestor.py`) is not deployable.** It imports `rti.connextdds` (L11), RTI Connext DDS, a commercial
+  library. No project dependency provides it, and `dds-ingestor/Dockerfile` installs no DDS library (its RTI install
+  line is commented out), so the image built from it fails at import. The project's DDS engine for the open core is
+  Eclipse Cyclone DDS, and RTI Connext never ships in it
+  (`openddil-contracts/decisions/ADR-0030-two-stage-configurable-ingress.md`, 2026-08-07 amendment). The chart
+  carries no workload for this ingestor and none is planned until an ingestor on Cyclone DDS exists. Its verdict
+  stays WHY NOT; if a template ever runs a DDS ingestor, its producer needs the fail-fast shape of row 1.
 - **Row 2 (`asterix_ingestor.py`)** has an idempotent producer with no `error_cb` and a log-only delivery callback.
   It is a GAP the day any template runs it.
 
