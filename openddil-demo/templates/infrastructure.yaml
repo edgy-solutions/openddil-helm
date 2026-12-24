@@ -153,6 +153,11 @@ spec:
 {{- $extraKafkaAddr = printf "%s,%s://0.0.0.0:%d" $extraKafkaAddr .listenerName (.port | int) -}}
 {{- $extraAdvertiseAddr = printf "%s,%s://%s-toxiproxy%s:%d" $extraAdvertiseAddr .listenerName $.Release.Name (include "openddil.svcDomain" $) (.port | int) -}}
 {{- end }}
+{{- /* Uplink TLS (brokerSecurity.uplinkTls): off, $upTls.enabled is false and
+       nothing below changes. See openddil.brokerUplinkTls. */ -}}
+{{- $upTls := include "openddil.brokerUplinkTls" (dict "host" $edge.id "childLinks" $childLinks "root" $) | fromYaml }}
+{{- $extraKafkaAddr = printf "%s%s" $extraKafkaAddr $upTls.kafkaAddr -}}
+{{- $extraAdvertiseAddr = printf "%s%s" $extraAdvertiseAddr $upTls.advertiseAddr }}
 {{- if eq $brokerKind "kafka" }}
 {{ include "openddil.kafkaBroker" (dict "root" $ "id" $edge.id "edge" (eq $edge.kind "edge") "serviceName" $name "port" $.Values.redpandaEdge.internalPort "links" $childLinks) }}
 {{- else }}
@@ -265,6 +270,11 @@ spec:
             # and conclude the setting never applied.
             - --set
             - redpanda.auto_create_topics_enabled=false
+            {{- if $upTls.enabled }}
+            # Mutual TLS on the uplink listeners only (brokerSecurity.uplinkTls).
+            - --set
+            - {{ $upTls.setArg | quote }}
+            {{- end }}
           ports:
             - name: kafka
               containerPort: {{ $.Values.redpandaEdge.internalPort }}
@@ -276,9 +286,18 @@ spec:
             - name: {{ .listenerName | replace "_" "-" }}
               containerPort: {{ .port | int }}
             {{- end }}
+            {{- if and $upTls.enabled $upTls.port }}
+            - name: uplink-tls
+              containerPort: {{ $upTls.port }}
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/redpanda/data
+            {{- if $upTls.enabled }}
+            - name: uplink-tls
+              mountPath: /etc/redpanda/uplink-tls
+              readOnly: true
+            {{- end }}
           readinessProbe:
             exec:
               command:
@@ -328,6 +347,15 @@ spec:
           emptyDir:
             sizeLimit: {{ $.Values.persistence.redpandaSize }}
       {{- end }}
+      {{- if $upTls.enabled }}
+      {{- if not $.Values.persistence.redpandaUseEmptyDir }}
+      volumes:
+      {{- end }}
+        - name: uplink-tls
+          secret:
+            secretName: {{ $.Release.Name }}-broker-uplink-tls-{{ $edge.id }}
+            defaultMode: 0440
+      {{- end }}
   {{- if not $.Values.persistence.redpandaUseEmptyDir }}
   volumeClaimTemplates:
     - metadata:
@@ -365,6 +393,11 @@ spec:
     - name: {{ .listenerName | replace "_" "-" }}
       port: {{ .port | int }}
       targetPort: {{ .listenerName | replace "_" "-" }}
+    {{- end }}
+    {{- if and $upTls.enabled $upTls.port }}
+    - name: uplink-tls
+      port: {{ $upTls.port }}
+      targetPort: uplink-tls
     {{- end }}
 ---
 # ===========================================================================
@@ -495,6 +528,10 @@ spec:
 {{- $hqExtraKafkaAddr = printf "%s,%s://0.0.0.0:%d" $hqExtraKafkaAddr .listenerName (.port | int) -}}
 {{- $hqExtraAdvertiseAddr = printf "%s,%s://%s-toxiproxy%s:%d" $hqExtraAdvertiseAddr .listenerName $.Release.Name (include "openddil.svcDomain" $) (.port | int) -}}
 {{- end }}
+{{- /* Uplink TLS (brokerSecurity.uplinkTls): see the per-tier brokers above. */ -}}
+{{- $hqUpTls := include "openddil.brokerUplinkTls" (dict "host" "hq" "childLinks" $hqChildLinks "root" $) | fromYaml }}
+{{- $hqExtraKafkaAddr = printf "%s%s" $hqExtraKafkaAddr $hqUpTls.kafkaAddr -}}
+{{- $hqExtraAdvertiseAddr = printf "%s%s" $hqExtraAdvertiseAddr $hqUpTls.advertiseAddr }}
 {{- if eq $brokerKind "kafka" }}
 {{ include "openddil.kafkaBroker" (dict "root" $ "id" "hq" "serviceName" (printf "%s-redpanda-hq" .Release.Name) "port" .Values.redpandaHq.kafkaPort "links" $hqChildLinks) }}
 {{- else }}
@@ -603,6 +640,11 @@ spec:
             # and conclude the setting never applied.
             - --set
             - redpanda.auto_create_topics_enabled=false
+            {{- if $hqUpTls.enabled }}
+            # Mutual TLS on the uplink listeners only (brokerSecurity.uplinkTls).
+            - --set
+            - {{ $hqUpTls.setArg | quote }}
+            {{- end }}
           ports:
             - name: kafka
               containerPort: {{ .Values.redpandaHq.kafkaPort }}
@@ -614,9 +656,18 @@ spec:
             - name: {{ .listenerName | replace "_" "-" }}
               containerPort: {{ .port | int }}
             {{- end }}
+            {{- if and $hqUpTls.enabled $hqUpTls.port }}
+            - name: uplink-tls
+              containerPort: {{ $hqUpTls.port }}
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/redpanda/data
+            {{- if $hqUpTls.enabled }}
+            - name: uplink-tls
+              mountPath: /etc/redpanda/uplink-tls
+              readOnly: true
+            {{- end }}
           readinessProbe:
             exec:
               command:
@@ -644,6 +695,15 @@ spec:
         - name: data
           emptyDir:
             sizeLimit: {{ .Values.persistence.redpandaSize }}
+      {{- end }}
+      {{- if $hqUpTls.enabled }}
+      {{- if not .Values.persistence.redpandaUseEmptyDir }}
+      volumes:
+      {{- end }}
+        - name: uplink-tls
+          secret:
+            secretName: {{ .Release.Name }}-broker-uplink-tls-hq
+            defaultMode: 0440
       {{- end }}
   {{- if not .Values.persistence.redpandaUseEmptyDir }}
   volumeClaimTemplates:
@@ -686,6 +746,11 @@ spec:
     - name: {{ .listenerName | replace "_" "-" }}
       port: {{ .port | int }}
       targetPort: {{ .listenerName | replace "_" "-" }}
+    {{- end }}
+    {{- if and $hqUpTls.enabled $hqUpTls.port }}
+    - name: uplink-tls
+      port: {{ $hqUpTls.port }}
+      targetPort: uplink-tls
     {{- end }}
 ---
 {{- end }}
