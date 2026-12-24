@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # ===========================================================================
 # test_intake_kinds_declared.sh -- offline render proof that the chart
-# refuses an egress intake entry whose kind or answers.kind is not a key of
-# egress.kinds.
+# refuses the egress intake on with egress.kinds empty, and an intake entry
+# whose kind or answers.kind is not a key of egress.kinds.
 #
 # The intake reads both declarations from the kinds folder at
 # OPENDDIL_EGRESS_KINDS_DIR. That folder holds only egress.kinds and is
 # mounted only when egress.kinds is set, while the env always points at it.
-# intake.py refuses an undeclared kind at start; the render refuses it first,
-# naming egress.intake.config[<i>] and the entry's name.
+# With no kinds the folder is not there, so the intake on is refused even
+# with no entries. intake.py refuses an undeclared kind at start; the render
+# refuses it first, naming egress.intake.config[<i>] and the entry's name.
 #
 # Cases (each a values file; a refused render's stdout goes to /dev/null and
 # only its stderr is read; an accepted render is piped to a count of the
@@ -16,7 +17,8 @@
 #   A. both kinds declared: renders, with the intake Deployment.
 #   B. the entry's kind undeclared: refused, naming [0], its name and kind.
 #   C. answers.kind undeclared: refused, naming the entry and answers.kind.
-#   D. egress.kinds unset, the intake on: refused, naming the entry's kind.
+#   D. egress.kinds unset, the intake on with an entry: refused, naming
+#      egress.kinds.
 #   E. the second entry bad, the first good: refused, naming [1].
 #   F. no kind: refused, naming the entry.
 #   G. no answers: refused, naming answers.kind.
@@ -24,6 +26,10 @@
 #   I. the intake off, an undeclared kind: renders (the switch reads nothing).
 #   J. scripts/produces-fixture-values.yaml, which turns the intake on:
 #      renders, with the intake Deployment.
+#   K. egress.kinds unset, the intake on with no entries: refused, naming
+#      egress.kinds.
+#   L. kinds declared, the intake on with no entries: renders, with the
+#      intake Deployment.
 # Exit 2 = SKIP (no helm).
 # ===========================================================================
 set -u
@@ -77,7 +83,7 @@ values c "$KINDS" true '      - {name: in-a, kind: Finding, answers: {kind: Miss
 refuses "C answers.kind undeclared" "$TMP/c.yaml" 'egress.intake.config[0] (in-a): answers.kind "Missing" is not a key of egress.kinds'
 
 values d "" true "$GOOD"
-refuses "D kinds unset" "$TMP/d.yaml" 'egress.intake.config[0] (in-a): kind "Finding" is not a key of egress.kinds'
+refuses "D kinds unset" "$TMP/d.yaml" 'egress.intake.enabled is true but egress.kinds is empty'
 
 values e "$KINDS" true "$GOOD
       - {name: in-b, kind: Finding, answers: {kind: Missing}}"
@@ -100,5 +106,11 @@ else
 fi
 
 accepts "J the produces fixture" "$FIXTURE"
+
+values k "" true '      []'
+refuses "K kinds unset, no entries" "$TMP/k.yaml" 'egress.intake.enabled is true but egress.kinds is empty'
+
+values l "$KINDS" true '      []'
+accepts "L kinds set, no entries" "$TMP/l.yaml"
 
 exit $fail

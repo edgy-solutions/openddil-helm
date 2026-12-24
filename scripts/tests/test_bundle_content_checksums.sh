@@ -58,7 +58,7 @@ write_values() {
     echo "  - id: edge-01"; echo "    region: region-east"; echo "    udpPort: 62040"
     echo "    publicOrigin: http://edge-01.example.test"
     echo "    identity: { replica: true }"
-    echo "tierNode: { enabled: true }"; echo "cmReports: { enabled: true }"; echo "egress: { intake: { enabled: true } }"
+    echo "tierNode: { enabled: true }"; echo "cmReports: { enabled: true }"; echo "egress: { intake: { enabled: true }, kinds: { BundleKind: { type: object } } }"
     echo "releasability: { enabled: true, keycloak: { enabled: true }, oidc: { enabled: true } }"
     echo "bundle:"
     echo "  image: { digest: \"$bd\" }"

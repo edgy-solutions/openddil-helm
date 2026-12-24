@@ -401,11 +401,19 @@ spec:
 {{- end }}
 {{- end }}
 {{- if .Values.egress.intake.enabled }}
-{{- /* Each intake entry's kind and answers.kind must be keys of
-     egress.kinds: the intake reads both declarations from the kinds folder,
-     which holds only egress.kinds and is mounted only when it is set.
-     intake.py refuses such an entry at start; this refuses it at render. */}}
+{{- /* The intake reads its kinds from the folder OPENDDIL_EGRESS_KINDS_DIR
+     names. That folder holds only egress.kinds and is mounted only when it
+     is set, so the intake on with egress.kinds empty is refused, even with
+     no entries: left unset, the setting would fall back to a folder in the
+     image, which this chart does not control. Each entry must be an object
+     whose kind and answers.kind are keys of egress.kinds. intake.py refuses
+     at start an entry whose answers is not an object, or whose kind or
+     answers.kind it holds no declaration for; this refuses the same at
+     render, so its rule is the program's, not a stricter one. */}}
 {{- $intakeKinds := .Values.egress.kinds | default dict }}
+{{- if not $intakeKinds }}
+{{- fail "egress.intake.enabled is true but egress.kinds is empty: the intake reads its kinds from the folder OPENDDIL_EGRESS_KINDS_DIR names, which holds only egress.kinds and is mounted only when it is set" }}
+{{- end }}
 {{- range $i, $e := .Values.egress.intake.config }}
 {{- if not (kindIs "map" $e) }}
 {{- fail (printf "egress.intake.config[%d] is not an object: the intake reads each entry's kind and answers.kind" $i) }}

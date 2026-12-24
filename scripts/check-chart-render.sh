@@ -392,10 +392,11 @@ print("  ok   [7a]: egress.intake.enabled default renders no egress-intake Deplo
 ' || fail=1
 done
 
-# 7b: enabling intake renders one Deployment, carrying the five documented
+# 7b: enabling intake (with one stand-in kind: the intake on with egress.kinds
+# empty is refused) renders one Deployment, carrying the five documented
 # env vars and a checksum/registries annotation equal to the gate's own
 # (same computation, same releasability.destinations input).
-render --set releasability.enabled=true --set egress.intake.enabled=true | "$PY" -c '
+render --set releasability.enabled=true --set egress.intake.enabled=true --set egress.kinds.G7Kind.type=object | "$PY" -c '
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 want_env = {"OPENDDIL_EGRESS_BROKERS", "OPENDDIL_EGRESS_INTAKE_CONFIG",
@@ -1126,7 +1127,9 @@ esac
 echo
 echo "guard 11: destination client-secret mounts only into forwarder/intake"
 
-CRED_ARGS="--set releasability.enabled=true --set egress.forwarder.enabled=true --set egress.intake.enabled=true --set egress.credentials.existingSecret=example-creds"
+# Each render below declares one stand-in kind: the chart refuses the intake
+# on with egress.kinds empty.
+CRED_ARGS="--set releasability.enabled=true --set egress.forwarder.enabled=true --set egress.intake.enabled=true --set egress.kinds.G11Kind.type=object --set egress.credentials.existingSecret=example-creds"
 
 # shellcheck disable=SC2086
 render $CRED_ARGS | "$PY" -c '
@@ -1166,7 +1169,7 @@ print("  ok   : mounted read-only into exactly forwarder+intake (" + str(len(mou
 
 # Empty (default) existingSecret: no egress-credentials mount or volume
 # anywhere -- the vacuous-pass floor for the guard above.
-render --set releasability.enabled=true --set egress.forwarder.enabled=true --set egress.intake.enabled=true | "$PY" -c '
+render --set releasability.enabled=true --set egress.forwarder.enabled=true --set egress.intake.enabled=true --set egress.kinds.G11Kind.type=object | "$PY" -c '
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 CRED_PATH = "/etc/openddil/egress-credentials"
@@ -1215,9 +1218,12 @@ print("  ok   : existingSecret empty -- no egress-credentials mount or volume an
 # forward, not originate).
 echo
 echo "guard 12: every Kafka-producing workload declares produces-topics"
+# The render below declares one stand-in kind: the chart refuses the intake
+# on with egress.kinds empty.
 render --set releasability.enabled=true \
        --set egress.assembler.enabled=true \
        --set egress.intake.enabled=true \
+       --set egress.kinds.G12Kind.type=object \
        --set tierNode.enabled=true \
        --set-string tierNode.tiers[0]=region-east | "$PY" -c '
 import sys, re, yaml
