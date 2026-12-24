@@ -3786,9 +3786,14 @@ openddil.egressInterlocksCheck -- fail the render on a malformed
 egress.intake.interlocks (takes the root context). Prints nothing when all is
 well. Checks, per variant: the key is usable as a file name and ConfigMap key;
 the value is a map with a `rules` list and no other key; each rule is a map
-with a non-empty string `task_ref`, a non-empty `refuse_while` list drawn from
+with a string `task_ref` that is not empty and not whitespace only, used by
+no earlier rule of the variant, a non-empty `refuse_while` list drawn from
 the four names below, none repeated, and no other key. A key this check does
 not know is refused, so a misspelt key cannot pass as a rule with less in it.
+A bad `refuse_while` entry is named by its variant, its rule's task_ref and
+its position, with the kind of value it is; the value itself is never
+printed. The template that includes this runs it whether or not the intake
+is enabled.
 */}}
 {{- define "openddil.egressInterlocksCheck" -}}
 {{- $states := list "emitting" "launcher_raised" "round_in_flight" "round_unresolved" -}}
@@ -3807,6 +3812,7 @@ not know is refused, so a misspelt key cannot pass as a rule with less in it.
 {{- fail (printf "egress.intake.interlocks: variant %q: unexpected key %q (only rules is allowed)" $variant $k) -}}
 {{- end -}}
 {{- end -}}
+{{- $refs := dict -}}
 {{- range $i, $r := $v.rules -}}
 {{- if not (kindIs "map" $r) -}}
 {{- fail (printf "egress.intake.interlocks: variant %q rules[%d] must be a map" $variant $i) -}}
@@ -3819,18 +3825,25 @@ not know is refused, so a misspelt key cannot pass as a rule with less in it.
 {{- if not (and (kindIs "string" $r.task_ref) $r.task_ref) -}}
 {{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: task_ref must be a non-empty string" $variant $i) -}}
 {{- end -}}
+{{- if not (trim $r.task_ref) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: task_ref is whitespace only" $variant $i) -}}
+{{- end -}}
+{{- if hasKey $refs $r.task_ref -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: task_ref %q is already used by rules[%d]" $variant $i $r.task_ref (get $refs $r.task_ref)) -}}
+{{- end -}}
+{{- $_ := set $refs $r.task_ref $i -}}
 {{- if not (and (kindIs "slice" $r.refuse_while) $r.refuse_while) -}}
 {{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while is missing, not a list, or empty" $variant $i) -}}
 {{- end -}}
 {{- $seen := dict -}}
-{{- range $r.refuse_while -}}
-{{- if not (and (kindIs "string" .) (has . $states)) -}}
-{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while entry %v is not one of %s" $variant $i . (join ", " $states)) -}}
+{{- range $j, $e := $r.refuse_while -}}
+{{- if not (and (kindIs "string" $e) (has $e $states)) -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d] (task_ref %q): refuse_while[%d] is a %s that is not one of %s" $variant $i $r.task_ref $j (kindOf $e) (join ", " $states)) -}}
 {{- end -}}
-{{- if hasKey $seen . -}}
-{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while repeats %q" $variant $i .) -}}
+{{- if hasKey $seen $e -}}
+{{- fail (printf "egress.intake.interlocks: variant %q rules[%d]: refuse_while repeats %q" $variant $i $e) -}}
 {{- end -}}
-{{- $_ := set $seen . true -}}
+{{- $_ := set $seen $e true -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

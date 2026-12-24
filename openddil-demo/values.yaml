@@ -1566,7 +1566,11 @@ egress:
     # mounted read-only into the intake at OPENDDIL_EGRESS_INTERLOCKS_DIR.
     # `refuse_while` takes only the four names emitting, launcher_raised,
     # round_in_flight, round_unresolved; an unknown name fails the render, and
-    # so does any key other than rules, task_ref and refuse_while.
+    # so does any key other than rules, task_ref and refuse_while, a task_ref
+    # that is whitespace only, and a task_ref used twice on one variant. The
+    # rules are checked on every render, with the intake or releasability off
+    # as well, so a bad rule is refused when it is written. A refusal names
+    # the variant, the rule and the field, and never prints a bad value.
     # Empty by default, and with it empty nothing is rendered. These rules
     # report declared conflicts with stored state and are not a hazard control.
     interlocks: {}

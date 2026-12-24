@@ -1,3 +1,7 @@
+{{- /* The interlock rules are checked on every render: with the intake off, and
+with releasability off too. A bad rule is refused when it is written, not on
+the day the intake is turned on. */}}
+{{- include "openddil.egressInterlocksCheck" . }}
 {{- if .Values.releasability.enabled }}
 {{- /*
 ===========================================================================
@@ -403,7 +407,6 @@ spec:
 {{- end }}
 {{- if .Values.egress.intake.enabled }}
 {{- if .Values.egress.intake.interlocks }}
-{{- include "openddil.egressInterlocksCheck" . }}
 ---
 # One <variant>.yaml per platform variant (ADR-0052), mounted read-only into
 # the intake wherever OPENDDIL_EGRESS_INTERLOCKS_DIR points. Each holds

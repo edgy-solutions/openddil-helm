@@ -8,7 +8,8 @@
 # values files (no secrets) are written to the temp dir.
 #
 # Cases:
-#   A. defaults: no *-egress-interlocks ConfigMap; no container has the env.
+#   A. defaults: no *-egress-interlocks ConfigMap; no workload has the env,
+#      the volume or the annotation.
 #   B. intake enabled, interlocks empty: the intake renders with no ConfigMap,
 #      env, mount, volume or checksum/interlocks annotation.
 #   C. two variants (one with two rules, one with rules: []): the ConfigMap
@@ -19,9 +20,12 @@
 #      volume or the annotation.
 #   E. the annotation differs between C and C with one rule changed.
 #   F. refusals: each render exits non-zero with a message starting
-#      egress.intake.interlocks and naming the variant.
-#   G. intake DISABLED with a bad rule: the render succeeds (the rules are
-#      not rendered, so they are not checked).
+#      egress.intake.interlocks and naming the variant. A bad refuse_while
+#      entry is named by variant, task_ref and position, and its value is
+#      nowhere in what the render printed.
+#   G. a bad rule is refused with the intake DISABLED, and with releasability
+#      disabled too; a good rule with the intake disabled renders no
+#      ConfigMap and nothing on any workload.
 # ===========================================================================
 set -u
 
@@ -153,6 +157,8 @@ got="$(run "$TMP/a.err" cmcount --)" || { echo "FAIL A: render failed"; cat "$TM
 check "A defaults: no interlocks ConfigMap" "$got" "0"
 got="$(run "$TMP/a.err" anyenv --)"
 check "A defaults: no container has the env" "$got" ""
+got="$(run "$TMP/a.err" who --)"
+check "A defaults: no workload has the env, the volume or the annotation" "$got" ""
 
 # B
 got="$(run "$TMP/b.err" hasintake -- -f "$BASE")" || { echo "FAIL B: render failed"; cat "$TMP/b.err"; exit 1; }
@@ -186,19 +192,31 @@ ann2="$(run "$TMP/e.err" ann -- -f "$BASE" -f "$TMP/c2.yaml")"
 if [ -n "$ann1" ] && [ "$ann1" != "None" ] && [ "$ann1" != "$ann2" ]; then echo "PASS E annotation changes with a rule"; else echo "FAIL E: annotation '$ann1' vs '$ann2'"; FAIL=1; fi
 
 # F
-refuse() {  # $1 = label, $2 = values text, $3 = variant named, $4 = extra text the message must hold
+refuse() {  # $1 = label, $2 = values text, $3 = variant named, $4 = extra text the message must hold,
+            # $5 = text that must be nowhere in what the render printed (optional)
   printf '%s\n' "$2" > "$TMP/f.yaml"
-  if run "$TMP/f.err" cmcount -- -f "$BASE" -f "$TMP/f.yaml" >/dev/null; then
+  if run "$TMP/f.err" cmcount -- -f "${REFUSE_BASE:-$BASE}" -f "$TMP/f.yaml" > "$TMP/f.out"; then
     echo "FAIL F $1: the render succeeded"; FAIL=1
+  elif [ -n "${5:-}" ] && grep -qF "$5" "$TMP/f.err" "$TMP/f.out"; then
+    echo "FAIL F $1: the refusal prints the bad value"; FAIL=1
   elif grep -F 'egress.intake.interlocks' "$TMP/f.err" | grep -qF "$3" && { [ -z "$4" ] || grep -qF "$4" "$TMP/f.err"; }; then
     echo "PASS F $1: refused, names the variant"
-  else echo "FAIL F $1: refused without the expected message:"; grep -i 'error' "$TMP/f.err" | head -3; FAIL=1; fi
+  else echo "FAIL F $1: refused without the expected message"; FAIL=1; fi
 }
-refuse "unknown state" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting, bogus_state]}]}}}}' variant-a bogus_state
+refuse "unknown state" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting, bogus_state]}]}}}}' variant-a '(task_ref "task-x"): refuse_while[1] is a string that is not one of' bogus_state
+refuse "unknown state, in the second rule" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting]}, {task_ref: task-y, refuse_while: [bogus_state, emitting]}]}}}}' variant-a 'rules[1] (task_ref "task-y"): refuse_while[0] is a string' bogus_state
+refuse "a state in another case" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [Emitting]}]}}}}' variant-a 'refuse_while[0] is a string' Emitting
+refuse "a map where a state belongs" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [{note: bogus_value}]}]}}}}' variant-a 'refuse_while[0] is a map' bogus_value
+refuse "a number where a state belongs" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting, 424242]}]}}}}' variant-a 'refuse_while[1] is a' 424242
+refuse "whitespace-only task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: "   ", refuse_while: [emitting]}]}}}}' variant-a 'rules[0]: task_ref is whitespace only'
+refuse "tab-only task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: "\t", refuse_while: [emitting]}]}}}}' variant-a 'rules[0]: task_ref is whitespace only'
+refuse "the same task_ref twice on one variant" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting]}, {task_ref: task-y, refuse_while: [emitting]}, {task_ref: task-x, refuse_while: [round_in_flight]}]}}}}' variant-a 'rules[2]: task_ref "task-x" is already used by rules[0]'
 refuse "repeated name" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [emitting, emitting]}]}}}}' variant-a emitting
 refuse "empty refuse_while" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: []}]}}}}' variant-a ""
 refuse "missing refuse_while" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x}]}}}}' variant-a ""
-refuse "empty task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: "", refuse_while: [emitting]}]}}}}' variant-a ""
+refuse "empty task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: "", refuse_while: [emitting]}]}}}}' variant-a 'rules[0]: task_ref must be a non-empty string'
+refuse "missing task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{refuse_while: [emitting]}]}}}}' variant-a 'rules[0]: task_ref must be a non-empty string'
+refuse "a number as task_ref" 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: 424242, refuse_while: [emitting]}]}}}}' variant-a 'rules[0]: task_ref must be a non-empty string' 424242
 refuse "rules missing" 'egress: {intake: {interlocks: {variant-a: {}}}}' variant-a ""
 refuse "variant value a string" 'egress: {intake: {interlocks: {variant-a: oops}}}' variant-a ""
 refuse "unexpected key on a variant" 'egress: {intake: {interlocks: {variant-a: {rules: [], rule: []}}}}' variant-a "unexpected key"
@@ -206,22 +224,46 @@ refuse "unexpected key on a rule" 'egress: {intake: {interlocks: {variant-a: {ru
 refuse "variant key with a space" 'egress: {intake: {interlocks: {"variant a": {rules: []}}}}' "variant a" ""
 refuse "variant key with a slash" 'egress: {intake: {interlocks: {"variant/a": {rules: []}}}}' "variant/a" ""
 
-# G: the rest of the egress renders, the intake is off, and a bad rule is given.
-cat > "$TMP/g.yaml" <<'YEOF'
+# The same task_ref on two variants is two rules, not a repeat.
+cat > "$TMP/f2.yaml" <<'YEOF'
+egress:
+  intake:
+    interlocks:
+      variant-a:
+        rules:
+          - task_ref: task-x
+            refuse_while: [emitting]
+      variant-b:
+        rules:
+          - task_ref: task-x
+            refuse_while: [round_in_flight]
+YEOF
+got="$(run "$TMP/f2.err" cmcount -- -f "$BASE" -f "$TMP/f2.yaml")" || { echo "FAIL F: the render failed"; FAIL=1; }
+check "F the same task_ref on two variants renders" "$got" "1"
+
+# G: a bad rule is refused whatever is switched off.
+cat > "$TMP/g-off.yaml" <<'YEOF'
 releasability:
   enabled: true
 egress:
   intake:
     enabled: false
-    interlocks:
-      variant-a:
-        rules:
-          - task_ref: task-x
-            refuse_while: [bogus_state]
 YEOF
-if out="$(run "$TMP/g.err" cmcount -- -f "$TMP/g.yaml")"; then
-  if [ "$out" = "0" ]; then echo "PASS G intake disabled: a bad rule is not checked and no ConfigMap renders"
-  else echo "FAIL G: intake disabled yet $out interlocks ConfigMap(s) rendered"; FAIL=1; fi
-else echo "FAIL G: the render failed"; head -3 "$TMP/g.err"; FAIL=1; fi
+cat > "$TMP/g-none.yaml" <<'YEOF'
+releasability:
+  enabled: false
+YEOF
+BAD='egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [bogus_state]}]}}}}'
+REFUSE_BASE="$TMP/g-off.yaml" refuse "(as G) intake disabled, a bad rule" "$BAD" variant-a 'refuse_while[0] is a string' bogus_state
+REFUSE_BASE="$TMP/g-none.yaml" refuse "(as G) releasability disabled, a bad rule" "$BAD" variant-a 'refuse_while[0] is a string' bogus_state
+REFUSE_BASE="$TMP/g-off.yaml" refuse "(as G) intake disabled, a variant key with a slash" 'egress: {intake: {interlocks: {"variant/a": {rules: []}}}}' "variant/a" ""
+
+# G: a good rule with the intake off is checked and renders nothing of its own.
+got="$(run "$TMP/g.err" cmcount -- -f "$TMP/g-off.yaml" -f "$TMP/c.yaml")" || { echo "FAIL G: the render failed"; head -3 "$TMP/g.err"; FAIL=1; }
+check "G intake disabled, good rules: no interlocks ConfigMap" "$got" "0"
+got="$(run "$TMP/g.err" who -- -f "$TMP/g-off.yaml" -f "$TMP/c.yaml")"
+check "G intake disabled, good rules: no workload has the env, the volume or the annotation" "$got" ""
+got="$(run "$TMP/g.err" hasintake -- -f "$TMP/g-off.yaml" -f "$TMP/c.yaml")"
+check "G intake disabled: no intake renders" "$got" "False"
 
 exit "$FAIL"
