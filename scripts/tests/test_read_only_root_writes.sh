@@ -69,10 +69,14 @@
 # is not read; a relative path is not judged; only the three values sets
 # above are rendered. Commands are split on ; | && || a single & ( ) and backticks
 # even inside quotes, so a quoted string that looks like a write (echo
-# "a; mkdir /x") is reported as one: a false failure, never a missed write.
-# A redirect target ends at whitespace or at one of ; | & ( ) ` < >, so a separator
-# glued to it starts the next command; a quoted target holding one of those
-# characters is cut there too: a false failure, never a missed write.
+# "a; mkdir /x") is reported as one: a false failure. A separator glued to a
+# redirect target starts the next command. A quoted path is cut where that split
+# falls inside it, and a redirect target is also cut at whitespace, < or >; the
+# path is judged as the part before the cut. When that part is exactly a writable
+# mount's path, the real write lands beside the mount and is missed: with /data/a
+# mounted, mkdir "/data/a;b" and echo x > "/data/a b" both pass. Otherwise the cut
+# gives a false failure or the right verdict on a shortened path (a mount path
+# that itself holds one of these characters aside).
 # Counts are per container in the render stream: an object rendered twice
 # under one name is counted twice.
 # ===========================================================================
