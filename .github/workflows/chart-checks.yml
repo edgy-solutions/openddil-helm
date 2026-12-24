@@ -40,6 +40,7 @@ on:
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
+      - "scripts/tests/test_bundle_loader_security_context.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -71,6 +72,7 @@ on:
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
+      - "scripts/tests/test_bundle_loader_security_context.sh"
       - "openddil-demo/files/algorithms/**"
       - "scripts/check-mirror-coverage.sh"
       - "scripts/mirror-to-artifactory.ps1"
@@ -338,6 +340,22 @@ jobs:
             cat /tmp/alg-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
           grep -qF -- "FAIL C1 " /tmp/alg-red.log             || { cat /tmp/alg-red.log; echo "RED CHECK FAILED: failed, but without the C1 line"; exit 1; }
           echo "red-check green: FAIL C1 prognosticsEnv present"
+
+      # Every pod's bundle-loader init container: all capabilities dropped, no
+      # privilege escalation, a read-only root, over four renders, with the pod
+      # list pinned. Exit 2 (no python with PyYAML) fails the step.
+      - name: Bundle loader security context render test
+        run: bash scripts/tests/test_bundle_loader_security_context.sh
+
+      # One plant: the context removed from the helper. Case B must turn red.
+      - name: Bundle loader security context red-check
+        run: |
+          cp -r openddil-demo /tmp/bl-nosc
+          sed -i '/^  securityContext:$/,/^        - ALL$/d' /tmp/bl-nosc/templates/_helpers.tpl
+          if CHART=/tmp/bl-nosc bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-red.log 2>&1; then
+            cat /tmp/bl-red.log; echo "RED CHECK FAILED: the plant passed"; exit 1; fi
+          grep -qF -- "FAIL: B: default:" /tmp/bl-red.log || { cat /tmp/bl-red.log; echo "RED CHECK FAILED: failed, but without the B line"; exit 1; }
+          echo "red-check green: FAIL B on the default render"
 
       # Does the render actually carry the DIS entity allow-list that
       # sensorIngest.entityAssignment (values.yaml) declares?

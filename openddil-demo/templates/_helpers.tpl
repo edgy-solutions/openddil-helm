@@ -246,6 +246,17 @@ subPath-mounts /shared/<dst> at the target absolute path.
       echo "ontology deployment layer: dis_condition_baselines.yaml ($(wc -c < /ontology-deployment/dis_condition_baselines.yaml | tr -d ' ') bytes)"
       {{- end }}
       {{- end }}
+  {{- /* The loader only reads /bundle (and the deployment layer's mount) and
+     writes the shared emptyDir, so it needs no capability, no privilege
+     escalation and no write to its own root. The bundle image's files are
+     world-readable (bundle/Dockerfile), so dropping DAC_OVERRIDE costs no
+     read. Every pod that includes this helper gets the same context. */}}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
   resources:
     {{- toYaml .root.Values.bundle.initResources | nindent 4 }}
   volumeMounts:
