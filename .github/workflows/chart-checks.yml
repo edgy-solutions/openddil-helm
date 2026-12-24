@@ -34,6 +34,20 @@ on:
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/tests/test_pep_element_shapes_render.sh"
+      - "scripts/tests/telemetry_change_only_render.py"
+      - "scripts/tests/test_bundle_content_checksums.sh"
+      - "scripts/tests/test_bundle_loader_pinning.sh"
+      - "scripts/tests/test_electric_max_shapes_render.sh"
+      - "scripts/tests/test_exercise_loop_render.sh"
+      - "scripts/tests/test_external_clients_render.sh"
+      - "scripts/tests/test_forwarder_extraenv.sh"
+      - "scripts/tests/test_pep_compaction_render.sh"
+      - "scripts/tests/test_pep_handle_state_render.sh"
+      - "scripts/tests/test_picture_render.sh"
+      - "scripts/tests/test_region_fan_in_cap.sh"
+      - "scripts/tests/test_relay_gate.sh"
+      - "scripts/tests/test_restate_journal_retention.sh"
+      - "scripts/tests/test_topic_init_partition_drift.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -71,6 +85,20 @@ on:
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/tests/test_pep_element_shapes_render.sh"
+      - "scripts/tests/telemetry_change_only_render.py"
+      - "scripts/tests/test_bundle_content_checksums.sh"
+      - "scripts/tests/test_bundle_loader_pinning.sh"
+      - "scripts/tests/test_electric_max_shapes_render.sh"
+      - "scripts/tests/test_exercise_loop_render.sh"
+      - "scripts/tests/test_external_clients_render.sh"
+      - "scripts/tests/test_forwarder_extraenv.sh"
+      - "scripts/tests/test_pep_compaction_render.sh"
+      - "scripts/tests/test_pep_handle_state_render.sh"
+      - "scripts/tests/test_picture_render.sh"
+      - "scripts/tests/test_region_fan_in_cap.sh"
+      - "scripts/tests/test_relay_gate.sh"
+      - "scripts/tests/test_restate_journal_retention.sh"
+      - "scripts/tests/test_topic_init_partition_drift.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -524,6 +552,75 @@ jobs:
       # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
       - name: PEP element shapes render test
         run: bash scripts/tests/test_pep_element_shapes_render.sh
+
+      # Render proof for projector.telemetryChangeOnly and the position deadband. Piped, never saved.
+      - name: Telemetry change-only render test
+        run: python scripts/tests/telemetry_change_only_render.py
+
+      # Each Deployment's checksum annotations and the realm version follow the content of the bundle files it reads, not the bundle image reference. Renders are written only through the Secret filter.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Bundle content checksums render test
+        run: bash scripts/tests/test_bundle_content_checksums.sh
+
+      # A bundle-loader init container names the oldest earlier bundle digest whose copied files are unchanged; Jobs use the current bundle; a bundle bump leaves an unchanged pod template identical. Renders are written only through the Secret filter.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Bundle loader pinning render test
+        run: bash scripts/tests/test_bundle_loader_pinning.sh
+
+      # The declared shape ceiling (ELECTRIC_MAX_SHAPES) on the hub, region and edge Electrics, its per-tier overrides and its removal.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Electric max shapes render test
+        run: bash scripts/tests/test_electric_max_shapes_render.sh
+
+      # The exercise loop and the stub adapter: the bad values that must fail to render, and what the good ones render.
+      # Exit 2 (no helm) fails the step: a skip would read green.
+      - name: Exercise loop render test
+        run: bash scripts/tests/test_exercise_loop_render.sh
+
+      # releasability.keycloak.externalClients renders the realm fragment, substitution guard and env for each client, and refuses wildcard, http, duplicate and colliding entries.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: External clients render test
+        run: bash scripts/tests/test_external_clients_render.sh
+
+      # egress.forwarder.extraEnv: empty keeps the forwarder's env as it was; entries are appended in order after it.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Forwarder extra env test
+        run: bash scripts/tests/test_forwarder_extraenv.sh
+
+      # releasability.pep.electricCompaction reaches every PEP container as true or false, and a non-boolean fails the render.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: PEP compaction render test
+        run: bash scripts/tests/test_pep_compaction_render.sh
+
+      # The opt-in PEP handle-state volume: off renders nothing new; on renders one claim, mount and env set per PEP. Renders are written only through the Secret filter.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: PEP handle state render test
+        run: bash scripts/tests/test_pep_handle_state_render.sh
+
+      # The picture route's assembler reaches the same policy decision point as the egress gate when on, and carries none of it when off.
+      # Exit 2 (no python with PyYAML) fails the step: a skip would read green.
+      - name: Picture render test
+        run: bash scripts/tests/test_picture_render.sh
+
+      # Every region fan-in topic that topic-init declares carries a retention.bytes cap, a set value is followed, and a zero fails the render.
+      # Exit 2 (no helm) fails the step: a skip would read green.
+      - name: Region fan-in cap test
+        run: bash scripts/tests/test_region_fan_in_cap.sh
+
+      # The two cross-tier relays wait for their destination instead of exiting, and the wait behaves. Renders are written only through the Secret filter.
+      # Exit 2 (no helm, or no python with yaml) fails the step: a skip would read green.
+      - name: Relay gate test
+        run: bash scripts/tests/test_relay_gate.sh
+
+      # The completed-invocation journal retention reaches every Restate server's config, ahead of the first table header, and changes the config checksum.
+      # Exit 2 (no python 3.11+ with PyYAML and tomllib) fails the step: a skip would read green.
+      - name: Restate journal retention render test
+        run: bash scripts/tests/test_restate_journal_retention.sh
+
+      # topic-init logs a partition-count mismatch and never fails on it, for a tier script and the hub script, run against a stub rpk.
+      # Exit 2 (no python with PyYAML, or no helm) fails the step: a skip would read green.
+      - name: Topic init partition drift test
+        run: bash scripts/tests/test_topic_init_partition_drift.sh
 
       # Two plants, each of which must make the test exit non-zero AND print the check it breaks: (1) the merge
       # script with its username-clash refusal removed, (2) the chart's merge container with its two arguments
