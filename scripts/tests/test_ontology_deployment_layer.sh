@@ -28,6 +28,14 @@
 #                                sensor-ingest carries checksum/dis-condition-baselines.
 #   L7. releasabilityYaml + baselines -> checksum/ontology-deployment equals
 #                                the L2 value on every workload.
+#   M1. a pod template with no metadata and no volumes -> the analyzer's
+#                                readers give no annotations and no volumes
+#                                and do not stop (the chart's image-pull hook
+#                                Job has such a template).
+#   P1. a planted crash: a copy of the analyzer that raises right after its
+#                                first PASS line must make the test fail. It
+#                                prints no FAIL line, so only its exit status
+#                                shows it.
 # ===========================================================================
 set -u
 
@@ -78,10 +86,10 @@ def script(c):
     return "\n".join(c["command"]) if c else ""
 def ontology_workloads(path):
     return {n: d for n, d in workloads(path).items() if "-> /shared/ontology" in script(loader(d))}
-def vols(d):
-    return [v["name"] for v in podspec(d)["spec"].get("volumes", [])]
+def vols(d):  # a template may have no volumes, or no metadata (a hook Job)
+    return [v["name"] for v in (podspec(d).get("spec") or {}).get("volumes") or []]
 def ann(d):
-    return podspec(d)["metadata"].get("annotations", {}) or {}
+    return (podspec(d).get("metadata") or {}).get("annotations") or {}
 def sandbox(s, base):
     return (s.replace("/bundle/", base + "/bundle/").replace("/shared", base + "/shared")
              .replace("/ontology-deployment", base + "/od").replace("/destinations-deployment", base + "/dd"))
@@ -243,13 +251,20 @@ elif mode == "L7":
         check("L7 %s checksum/ontology-deployment unchanged by baselines" % n, bool(x) and x == y, "%s %s" % (x, y))
         check("L7 %s annotation only on sensor-ingest" % n, ("checksum/dis-condition-baselines" in ann(b[n])) == ("sensor-ingest" in n))
 
+elif mode == "M1":
+    bare = {"kind": "Job", "metadata": {"name": "bare"},
+            "spec": {"template": {"spec": {"containers": [{"name": "c", "image": "x"}]}}}}
+    check("M1 a pod template with no metadata and no volumes reads as no annotations and no volumes",
+          ann(bare) == {} and vols(bare) == [], "%s %s" % (ann(bare), vols(bare)))
+
 sys.exit(1 if bad else 0)
 PYEOF
+AZ_FILE="$TMP/az.py"
 
 run() {  # the analyzer's lines, and FAIL=1 on a FAIL line, no output, or a non-zero exit (one that
          # stopped part-way, after its first checks passed, prints no FAIL line)
   local out rc
-  out="$("$PY" "$TMP/az.py" "$@")"; rc=$?
+  out="$("$PY" "$AZ_FILE" "$@")"; rc=$?
   out="$(printf '%s\n' "$out" | tr -d '\r')"
   echo "$out"
   if [ "$rc" -ne 0 ]; then echo "FAIL $1: the analyzer exited $rc"; FAIL=1; fi
@@ -258,6 +273,31 @@ run() {  # the analyzer's lines, and FAIL=1 on a FAIL line, no output, or a non-
 
 render "$TMP/l1.yaml" || exit 1
 run L1 "$TMP/l1.yaml"
+
+run M1
+
+# P1: a copy of the analyzer whose check() raises right after its first PASS
+# line. run() must set FAIL from the exit status alone; FAIL is then put back,
+# so the plant decides only its own line.
+saved_fail=$FAIL; FAIL=0
+if "$PY" - "$TMP/az.py" "$TMP/az-crash.py" <<'PYEOF'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+a = '    print(("PASS " if ok else "FAIL ") + name + ("" if ok else "  " + str(detail)))\n'
+if s.count(a) != 1:
+    sys.exit(1)
+open(sys.argv[2], "w", encoding="utf-8").write(s.replace(a, a + '    raise KeyError("planted crash")\n'))
+PYEOF
+then
+  AZ_FILE="$TMP/az-crash.py"; run L1 "$TMP/l1.yaml" > "$TMP/p1.out" 2>&1; AZ_FILE="$TMP/az.py"
+  if [ "$FAIL" = 1 ] && grep -q '^PASS L1' "$TMP/p1.out" && grep -q '^FAIL L1: the analyzer exited' "$TMP/p1.out"; then
+    FAIL=$saved_fail; echo "PASS P1 a planted crash after a PASS line fails the test by its exit status"
+  else
+    FAIL=1; echo "FAIL P1 a planted crash after a PASS line was not caught:"; sed 's/^/  /' "$TMP/p1.out" | tail -4
+  fi
+else
+  FAIL=1; echo "FAIL P1: the crash copy could not be made (check()'s print line moved)"
+fi
 
 render "$TMP/l2.yaml" --set-file releasability.deploymentLayer.releasabilityYaml="$TMP/rel.yaml" || exit 1
 GREPN="$(grep -cE '^ +# .* -> /shared/ontology$' "$TMP/l2.yaml")"
