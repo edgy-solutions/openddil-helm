@@ -75,8 +75,10 @@
 #   The one file an entry names, poll.auth.client_secret_file, must be a
 #   file under the credentials mount, the only folder the intake pod holds
 #   credential files in, and is refused when no credentials store is set,
-#   since nothing is mounted there then. AH and AJ to AM, AP and AQ set a
-#   store:
+#   since nothing is mounted there then. The store is mounted whole, so the
+#   part after the mount folder must be one of its keys: one segment of
+#   letters, digits, "-", "_" and ".", not "." and not starting with "..".
+#   AH, AJ to AM and AP to AX set a store:
 #   AH. a path under the mount: renders.
 #   AI. an entry whose poll has no auth, no store: renders, untouched.
 #   AJ. a path outside the mount: refused, naming the entry and the field.
@@ -88,6 +90,13 @@
 #   AO. no store, the field not a string: refused the same way.
 #   AP. a path under the mount that ends in a slash: refused.
 #   AQ. a path under the mount with a "." segment: refused.
+#   AR. a path into a subfolder of the mount: refused.
+#   AS. an empty segment after the mount: refused.
+#   AT. one of the mount's hidden entries ("..data"): refused.
+#   AU. a character outside the key's set: refused.
+#   AV. a key with one leading dot: renders.
+#   AW. the bare ".": refused.
+#   AX. a key with every kind of character allowed: renders.
 # Exit 2 = SKIP (no helm).
 # ===========================================================================
 set -u
@@ -301,4 +310,25 @@ refuses "AP a path ending in a slash" "$TMP/ap.yaml" "$FIELD \"$MOUNT/sub/\" is 
 values aq "$KINDS" true "$(poll "$MOUNT/./intake-client")"; store aq
 refuses "AQ a \".\" segment" "$TMP/aq.yaml" "$FIELD \"$MOUNT/./intake-client\" is not a file under"
 
+
+values ar "$KINDS" true "$(poll "$MOUNT/sub/intake-client")"; store ar
+refuses "AR a subfolder of the mount" "$TMP/ar.yaml" "$FIELD \"$MOUNT/sub/intake-client\" is not a file under"
+
+values as "$KINDS" true "$(poll "$MOUNT//intake-client")"; store as
+refuses "AS an empty segment" "$TMP/as.yaml" "$FIELD \"$MOUNT//intake-client\" is not a file under"
+
+values at "$KINDS" true "$(poll "$MOUNT/..data")"; store at
+refuses "AT a hidden entry of the mount" "$TMP/at.yaml" "$FIELD \"$MOUNT/..data\" is not a file under"
+
+values au "$KINDS" true "$(poll "$MOUNT/intake@client")"; store au
+refuses "AU a character outside the key's set" "$TMP/au.yaml" "$FIELD \"$MOUNT/intake@client\" is not a file under"
+
+values av "$KINDS" true "$(poll "$MOUNT/.intake-client")"; store av
+accepts "AV a key with one leading dot" "$TMP/av.yaml"
+
+values aw "$KINDS" true "$(poll "$MOUNT/.")"; store aw
+refuses "AW the bare \".\"" "$TMP/aw.yaml" "$FIELD \"$MOUNT/.\" is not a file under"
+
+values ax "$KINDS" true "$(poll "$MOUNT/Intake_client.v2-x")"; store ax
+accepts "AX every kind of character a key allows" "$TMP/ax.yaml"
 exit $fail

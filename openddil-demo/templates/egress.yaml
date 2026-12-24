@@ -472,8 +472,12 @@ spec:
      credentials mount, so a path anywhere else names a file the chart
      never puts there. With no credentials store set nothing is mounted
      there at all, so an entry carrying the field, whatever its value, is
-     refused. Otherwise the path must name a file under the mount folder:
-     no "." or ".." segment, and no slash at the end; a sibling folder
+     refused. Otherwise the store is mounted whole, so its files are its
+     keys, one each, at the top of the mount folder: the path must be the
+     mount folder, a slash, and one key, that is one segment of letters,
+     digits, "-", "_" and ".", not "." and not starting with "..". So a
+     subfolder, an empty or "." or ".." segment, a slash at the end and
+     the mount's own hidden entries are refused, and a sibling folder
      whose name only begins with the mount's is outside. An entry with no
      poll.auth, or whose field is missing, is untouched; with a store set,
      a field that is not a string is left to intake.py, which refuses it
@@ -488,9 +492,9 @@ spec:
 {{- $credFile := get $auth "client_secret_file" }}
 {{- if kindIs "string" $credFile }}
 {{- $credPrefix := printf "%s/" $credentialsMountPath }}
-{{- $credSegments := splitList "/" $credFile }}
-{{- if or (not (hasPrefix $credPrefix $credFile)) (hasSuffix "/" $credFile) (has "." $credSegments) (has ".." $credSegments) }}
-{{- fail (printf "%s: poll.auth.client_secret_file %s is not a file under the credentials mount %s with no \".\" or \"..\" segment and no slash at the end, and the intake pod holds credential files nowhere else" $label (toJson $credFile) $credPrefix) }}
+{{- $credKey := trimPrefix $credPrefix $credFile }}
+{{- if or (not (hasPrefix $credPrefix $credFile)) (not (regexMatch "^[A-Za-z0-9._-]+$" $credKey)) (eq $credKey ".") (hasPrefix ".." $credKey) }}
+{{- fail (printf "%s: poll.auth.client_secret_file %s is not a file under the credentials mount %s: after the mount folder it must name one key of the credentials store, one segment of letters, digits, \"-\", \"_\" and \".\", not \".\" and not starting with \"..\"; the intake pod holds credential files nowhere else" $label (toJson $credFile) $credPrefix) }}
 {{- end }}
 {{- end }}
 {{- end }}
