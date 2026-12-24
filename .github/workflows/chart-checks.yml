@@ -316,8 +316,8 @@ jobs:
         run: bash scripts/tests/test_element_band_events_render.sh
 
       # Mutual TLS on the broker uplink listeners, off by default: default render, link control off and on,
-      # cert-manager Certificates, and the empty-issuer failure. Exit 2 (no python with PyYAML, or a case not run
-      # as root) fails the step.
+      # cert-manager Certificates, and the empty-issuer failure. Exit 2 fails the step: no python with PyYAML, no
+      # helm, or one case not run because the test ran as root, where a read-only file is written anyway.
       - name: Broker uplink TLS render test
         run: bash scripts/tests/test_broker_uplink_tls.sh
 
