@@ -29,6 +29,17 @@ tier's id, so that tier's Jobs would be <release>-failure-episodes-backfill-hub
 and -check-hub, the hub's own. With the backfill off, or a tier no tier node
 manages, nothing is rendered under that key and the id passes.
 
+Two tier patterns meet when one id is another with a word in front, so a
+second pass, over the tiers a tier node manages, refuses a pair only when
+both would render the same name:
+  * with the backfill on, ids k and check-k: k's check Job and check-k's run
+    Job are both <release>-failure-episodes-backfill-check-k. An id
+    check-hub meets the hub's own check Job the same way.
+  * with cmReports on, ids k and intake-k: k's cm intake and intake-k's cm
+    are both Deployment and Service <release>-tier-cm-intake-k.
+No prefix is refused on its own: check-x or intake-x with no managed x, or
+with the switch that renders the pair off, renders.
+
 Ids compare as exact strings: ids that differ only in case or in a suffix
 name different objects and pass. The message names both entries by their
 values path, the id, and one object both would render, as the chart's
@@ -92,6 +103,34 @@ Called unconditionally from hub.yaml. Takes the chart root.
 {{- fail (printf "%s and %s both have id %q: two tiers would render StatefulSet %s-redpanda-%s" (get $seen $id) $here $id $rel $id) -}}
 {{- end -}}
 {{- $_ := set $seen $id $here -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The prefixed pairs, among the tiers a tier node manages. */ -}}
+{{- $managed := dict -}}
+{{- range $i, $t := $tiers -}}
+{{- if and (kindIs "map" $t) (not (empty $t.id)) (include "openddil.isTierManaged" (dict "id" $t.id "root" $root)) -}}
+{{- $_ := set $managed (toString $t.id) (index $paths $i) -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $t := $tiers -}}
+{{- if and (kindIs "map" $t) (not (empty $t.id)) (include "openddil.isTierManaged" (dict "id" $t.id "root" $root)) -}}
+{{- $id := toString $t.id -}}
+{{- $here := index $paths $i -}}
+{{- if and $root.Values.cmService.failureEpisodesBackfill.enabled (hasPrefix "check-" $id) -}}
+{{- $base := trimPrefix "check-" $id -}}
+{{- if eq $base "hub" -}}
+{{- fail (printf "%s has id \"check-hub\": with the failure-episodes backfill on, its run Job would be Job %s-failure-episodes-backfill-check-hub, the hub's own check Job" $here $rel) -}}
+{{- end -}}
+{{- if hasKey $managed $base -}}
+{{- fail (printf "%s has id %q and %s has id %q: with the failure-episodes backfill on, two tiers would render Job %s-failure-episodes-backfill-check-%s" (get $managed $base) $base $here $id $rel $base) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $root.Values.cmReports.enabled (hasPrefix "intake-" $id) -}}
+{{- $base := trimPrefix "intake-" $id -}}
+{{- if hasKey $managed $base -}}
+{{- fail (printf "%s has id %q and %s has id %q: with cmReports on, two tiers would render Deployment %s-tier-cm-intake-%s" (get $managed $base) $base $here $id $rel $base) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

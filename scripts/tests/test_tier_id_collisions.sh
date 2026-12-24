@@ -14,13 +14,19 @@
 #   H  a tier that renders a broker with id "hq" fails the render, naming its values path and the
 #      hub's own broker, which the copy without the check renders at least twice. So does a tier
 #      node with id "hub" while the failure-episodes backfill is on, naming the hub's own
-#      backfill Job.
+#      backfill Job, and a tier node with id "check-hub", whose run Job would be the hub's
+#      check Job.
+#   K  two managed tiers whose ids are k and check-k (backfill on) or k and intake-k (cmReports
+#      on) fail the render, naming both values paths and ids and the object both would render,
+#      which the copy without the check renders at least twice.
 #   P  ids that differ (in case, by a suffix or a prefix), a repeated id that only one entry
 #      renders (tier nodes off, or a tier filter that leaves it out), and the default, all-on and
 #      fixture sets render, with no object of one kind and name twice. So does a region with
 #      id "hq" that no tier node manages, which renders no broker, and an edge with id hq-east;
 #      and an edge with id "hub" with the backfill off, with tier nodes off, or left out of the
-#      tier filter, so that no backfill Job is rendered under its id.
+#      tier filter, so that no backfill Job is rendered under its id. The K pairs and check-hub
+#      render with the switch that would make them meet off, with tier nodes off, and with
+#      either id left out of the tier filter; so does an id intake-pep-only-<k>.
 #
 # Usage: bash scripts/tests/test_tier_id_collisions.sh   (needs helm, and python3 with PyYAML)
 set -u
@@ -84,6 +90,14 @@ vals edgeHub  'edges:' "$E01" '  - {id: hub, region: region-west, udpPort: 62041
 vals regionHub 'edges:' "$E01" 'regions:' '  - {id: hub}' '  - {id: region-west}'
 vals tiersHub 'tiers:' '  - {id: hub, kind: region, parent: root}' \
                        '  - {id: e1, kind: edge, parent: hub, directIngest: true}'
+vals pairCheck 'edges:' "$E01" '  - {id: check-edge-01, region: region-west, udpPort: 62041}'
+vals pairIntake 'edges:' "$E01" '  - {id: intake-edge-01, region: region-west, udpPort: 62041}'
+vals pairIntakeR 'edges:' "$E01" 'regions:' '  - {id: region-west}' '  - {id: intake-region-west}'
+vals tiersCheck 'tiers:' '  - {id: a, kind: region, parent: root}' \
+                         '  - {id: check-a, kind: edge, parent: a, directIngest: true}'
+vals edgeCheckHub 'edges:' "$E01" '  - {id: check-hub, region: region-west, udpPort: 62041}'
+vals pepOnly 'edges:' "$E01" '  - {id: intake-pep-only-edge-01, region: region-west, udpPort: 62041}'
+vals cmr 'cmReports:' '  enabled: true'
 vals backfill 'cmService:' '  failureEpisodesBackfill:' '    enabled: true'
 vals noregions 'regions: []'
 vals on 'tierNode:' '  enabled: true'
@@ -154,6 +168,35 @@ refused_hub() {
   echo "PASS $label: refused naming $p1 and $obj (rendered x$n without the check)"
 }
 
+# refused_pair <label> <path k> <k> <path> <id> <kind/name> <tail> -- <helm args...>: helm's error
+# reads "<path k> has id "<k>" and <path> has id "<id>": <tail>".
+refused_pair() {
+  local label=$1 p1=$2 k=$3 p2=$4 id=$5 obj=$6 tail=$7; shift 8
+  local out rc err want n
+  out=$(helm template t "$CHART" "$@" 2>"$TMP/err" </dev/null | "$PY" -c "$DUPS"; echo "@${PIPESTATUS[0]}")
+  rc=${out##*@}; out=${out%@*}
+  err=$(tr '\n' ' ' < "$TMP/err")
+  want="$p1 has id \"$k\" and $p2 has id \"$id\": $tail"
+  if [ "$rc" = 0 ]; then
+    echo "FAIL $label: the render succeeded"; fail=1; return
+  fi
+  case "$err" in
+    *"$want"*) ;;
+    *) echo "FAIL $label: helm failed without the message"; echo "     want: $want"
+       echo "     got:  $(printf '%s' "$err" | cut -c1-300)"; fail=1; return ;;
+  esac
+  out=$(helm template t "$TMP/plain" "$@" 2>"$TMP/err" </dev/null | "$PY" -c "$DUPS"; echo "@${PIPESTATUS[0]}")
+  rc=${out##*@}; out=${out%@*}
+  if [ "$rc" != 0 ]; then
+    echo "FAIL $label: without the check the render failed: $(grep -m1 . "$TMP/err" | cut -c1-200)"; fail=1; return
+  fi
+  n=$(printf '%s\n' "$out" | sed -n "s#^$obj x\\([0-9]*\\)\$#\\1#p")
+  if [ -z "$n" ] || [ "$n" -lt 2 ]; then
+    echo "FAIL $label: without the check $obj is not rendered twice (${n:-0})"; fail=1; return
+  fi
+  echo "PASS $label: refused naming $p1, $p2 and $obj (rendered x$n without the check)"
+}
+
 # renders <label> -- <helm args...>
 renders() {
   local label=$1; shift 2
@@ -191,6 +234,18 @@ refused_hub H5 'regions[0]' hub Job/t-failure-episodes-backfill-hub \
   "with the failure-episodes backfill on, it would render Job t-failure-episodes-backfill-hub, the hub's own" -- -f "$V/regionHub.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml"
 refused_hub H6 'tiers[0]' hub Job/t-failure-episodes-backfill-hub \
   "with the failure-episodes backfill on, it would render Job t-failure-episodes-backfill-hub, the hub's own" -- -f "$V/tiersHub.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml"
+refused_hub H7 'edges[1]' check-hub Job/t-failure-episodes-backfill-check-hub \
+  "with the failure-episodes backfill on, its run Job would be Job t-failure-episodes-backfill-check-hub, the hub's own check Job" -- -f "$V/edgeCheckHub.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml"
+
+echo "== K: two tiers whose ids are one with a word in front"
+refused_pair K1 'edges[0]' edge-01 'edges[1]' check-edge-01 Job/t-failure-episodes-backfill-check-edge-01 \
+  "with the failure-episodes backfill on, two tiers would render Job t-failure-episodes-backfill-check-edge-01" -- -f "$V/pairCheck.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml"
+refused_pair K2 'edges[0]' edge-01 'edges[1]' intake-edge-01 Deployment/t-tier-cm-intake-edge-01 \
+  "with cmReports on, two tiers would render Deployment t-tier-cm-intake-edge-01" -- -f "$V/pairIntake.yaml" -f "$V/on.yaml" -f "$V/cmr.yaml"
+refused_pair K3 'regions[0]' region-west 'regions[1]' intake-region-west Deployment/t-tier-cm-intake-region-west \
+  "with cmReports on, two tiers would render Deployment t-tier-cm-intake-region-west" -- -f "$V/pairIntakeR.yaml" -f "$V/on.yaml" -f "$V/cmr.yaml"
+refused_pair K4 'tiers[0]' a 'tiers[1]' check-a Job/t-failure-episodes-backfill-check-a \
+  "with the failure-episodes backfill on, two tiers would render Job t-failure-episodes-backfill-check-a" -- -f "$V/tiersCheck.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml"
 
 echo "== P: sets that render"
 renders P1  -- -f "$V/id-Region-East.yaml" -f "$V/on.yaml"
@@ -209,6 +264,18 @@ renders P13 -- -f "$V/edgeHqEast.yaml" -f "$V/on.yaml"
 renders P14 -- -f "$V/edgeHub.yaml" -f "$V/backfill.yaml"
 renders P15 -- -f "$V/edgeHub.yaml" -f "$V/on.yaml"
 renders P16 -- -f "$V/edgeHub.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml" --set 'tierNode.tiers={edge-01}'
+renders P17 -- -f "$V/pairCheck.yaml" -f "$V/on.yaml"
+renders P18 -- -f "$V/pairCheck.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml" --set 'tierNode.tiers={edge-01}'
+renders P19 -- -f "$V/pairCheck.yaml" -f "$V/backfill.yaml"
+renders P20 -- -f "$V/pairIntake.yaml" -f "$V/on.yaml"
+renders P21 -- -f "$V/pairIntake.yaml" -f "$V/cmr.yaml"
+renders P22 -- -f "$V/pairIntake.yaml" -f "$V/on.yaml" -f "$V/cmr.yaml" --set 'tierNode.tiers={edge-01}'
+renders P23 -- -f "$V/edgeCheckHub.yaml" -f "$V/on.yaml"
+renders P24 -- -f "$V/edgeCheckHub.yaml" -f "$V/backfill.yaml"
+renders P25 -- -f "$V/pepOnly.yaml" -f "$V/on.yaml" -f "$V/cmr.yaml"
+renders P26 -- -f "$V/pairCheck.yaml" -f "$V/on.yaml" -f "$V/cmr.yaml"
+renders P27 -- -f "$V/pairIntake.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml"
+renders P28 -- -f "$V/pairCheck.yaml" -f "$V/on.yaml" -f "$V/backfill.yaml" --set 'tierNode.tiers={check-edge-01}'
 
 if [ "$fail" = 0 ]; then echo; echo "test_tier_id_collisions.sh: ALL PASS"; exit 0
 else echo; echo "test_tier_id_collisions.sh: SOME FAILED"; exit 1; fi
