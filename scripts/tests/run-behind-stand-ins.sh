@@ -4,7 +4,7 @@
 #
 # Before the test, exit 2, naming why, and the test is not run, unless:
 # - stand-ins-ready.sh passes: the folder is first on PATH, each program resolves to its
-#   refusing stand-in, and KUBECONFIG names one path that holds nothing;
+#   refusing stand-in, and KUBECONFIG names one absolute path that does not exist;
 # - the test file, outside its comments, sets PATH only by putting a folder in front of the
 #   PATH it was given, names no stand-in's program by a full path, and runs no program
 #   under env -i or command -p. Each of those reaches the real program past the stand-ins.

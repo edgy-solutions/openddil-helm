@@ -11,7 +11,10 @@ name: Script tests
 # log and to the step's own record. The transfer client (curl) is a stand-in too: it
 # passes a call through only when it knows every option in the call, each letter of a
 # combined short option included, and every URL names a loopback host, and its pinning
-# options go after the caller's, so the caller cannot undo them.
+# options go after the caller's, so the caller cannot undo them. The readiness check below
+# reads each stand-in's text for its refusal (exit 97) and does not run it, so the transfer
+# client's stand-in, which passes a loopback call through by design, counts as refusing;
+# the self-check step shows what it refuses.
 #
 # Left real, each with its reason, though each can reach another host:
 # - helm: test_exercise_restart_env.sh renders the chart from the checkout with helm
@@ -26,8 +29,8 @@ name: Script tests
 # Each test step runs its test through scripts/tests/run-behind-stand-ins.sh. It stops
 # the step before the test unless scripts/tests/stand-ins-ready.sh passes (the stand-in
 # folder exists, holds every stand-in, each refusing, is first on PATH, each program
-# resolves to its stand-in, and KUBECONFIG names one path that holds nothing, so no call
-# can read the default config), and unless the test file puts only a folder of its own
+# resolves to its stand-in, and KUBECONFIG names one absolute path that does not exist, so
+# no call can read a config), and unless the test file puts only a folder of its own
 # ahead on PATH, names no stand-in's program by a full path, and runs nothing under env -i
 # or command -p. It fails the step when a stand-in was reached, when the refusal log was
 # emptied, removed, moved or rewritten, when the log and the step's own record of
@@ -190,8 +193,8 @@ jobs:
           } > "$d/curl"
           chmod +x "$d/curl"
           echo "$d" >> "$GITHUB_PATH"
-          # The cluster client's config names a path that does not exist, so a call that got past
-          # a stand-in could not read the default config either.
+          # The cluster client's config names one absolute path that does not exist, so a call
+          # that got past a stand-in could not read the default config, or any other, either.
           echo "KUBECONFIG=$RUNNER_TEMP/no-kubeconfig" >> "$GITHUB_ENV"
 
       - name: The stand-ins refuse and log, and the transfer client reaches loopback only
@@ -250,16 +253,29 @@ jobs:
           not_ready "refuse-bin is not an absolute path" bash "$ready" refuse-bin
           not_ready "no folder $k/none" env PATH="$k/none:$PATH" bash "$ready" "$k/none"
           not_ready "$d is not first on PATH" env PATH="/usr/bin:$PATH" bash "$ready" "$d"
-          rm "$k/ssh"
-          not_ready "no stand-in for ssh in $k" env PATH="$k:$PATH" bash "$ready" "$k"
-          cp -p "$d/ssh" "$k/ssh"; printf '#!/bin/sh\nexit 0\n' > "$k/gh"
-          not_ready "the stand-in for gh does not refuse" env PATH="$k:$PATH" bash "$ready" "$k"
+          # The names the check reads are the stand-ins this job installed, no more and no
+          # fewer, and the check refuses each one missing, and each one that does not refuse.
+          names="$(sed -n 's/^NAMES="\(.*\)"$/\1/p' "$ready")"
+          [ -n "$names" ] || fail "no names list in $ready"
+          diff="$(comm -3 <(printf '%s\n' $names | sort) <(ls -A "$d" | sort) | tr -s '\t\n' '  ')"
+          [ -z "$diff" ] || fail "the readiness check's names and the stand-ins differ:$diff"
+          for p in $names; do
+            mv "$k/$p" "$k/.held"
+            not_ready "no stand-in for $p in $k" env PATH="$k:$PATH" bash "$ready" "$k"
+            printf '#!/bin/sh\nexit 0\n' > "$k/$p"; chmod +x "$k/$p"
+            not_ready "the stand-in for $p does not refuse" env PATH="$k:$PATH" bash "$ready" "$k"
+            mv -f "$k/.held" "$k/$p"
+          done
           not_ready "kubectl resolves to a function" \
             bash -c 'kubectl() { :; }; export -f kubectl; exec bash "$0" "$1"' "$ready" "$d"
           not_ready "KUBECONFIG is unset" env -u KUBECONFIG bash "$ready" "$d"
           not_ready "KUBECONFIG names more than one path" env KUBECONFIG="$k/a:$k/b" bash "$ready" "$d"
-          printf 'apiVersion: v1\n' > "$k/config"
-          not_ready "which holds a config" env KUBECONFIG="$k/config" bash "$ready" "$d"
+          not_ready "KUBECONFIG names no-kubeconfig, not an absolute path" \
+            env KUBECONFIG=no-kubeconfig bash "$ready" "$d"
+          printf 'apiVersion: v1\n' > "$k/config"; : > "$k/empty"; ln -s "$k/nowhere" "$k/link"
+          for c in config empty link; do
+            not_ready "KUBECONFIG names $k/$c, which exists" env KUBECONFIG="$k/$c" bash "$ready" "$d"
+          done
           rm -r "$k"
           # The runner script passes a test that runs clean behind the stand-ins, its own stub
           # in front of them, gives a failing test's code, and refuses or fails each way it
