@@ -20,14 +20,23 @@ An exception that no longer applies fails, so it is removed rather than left
 to hide a later regression in that step. A plant hands the check a stale
 exception, so that path stays able to fail while the list is empty.
 
+Every other workflow file in the repo is read too. No step there may hold a
+/tmp name. A step there that names the runner's temp folder is printed as a
+NOTE on every run, not failed: a file handed from one step to a later one
+lives there, and a folder of the step's own, removed when the step exits,
+cannot carry it. The runner's temp folder counts by its variable or by its
+`runner.temp` expression, here and in the chart checks alike.
+
 The check also runs on copies of the workflow with one fault planted in
-each, held in memory. Each copy must fail with its own message, so a check
-that has stopped being able to fail fails the test.
+each, held in memory, and on a copy of the publish workflow. Each copy must
+fail with its own message, so a check that has stopped being able to fail
+fails the test.
 
-    python3 scripts/tests/red_check_step_shape.py [workflow.yml]
+    python3 scripts/tests/red_check_step_shape.py [chart-checks.yml]
 
-Exit 0 when the workflow holds the shape and every plant is caught, 1
-otherwise.
+The argument replaces the chart checks workflow; the other files are always
+read from the repo's workflow folder. Exit 0 when the workflows hold the
+shape and every plant is caught, 1 otherwise.
 """
 import copy
 import os
@@ -78,10 +87,14 @@ EVAL_TRAP = re.compile(r"(?<![A-Za-z0-9_.-])eval(?![A-Za-z0-9_.-]).*?(?<![A-Za-z
                        r"|(?<![A-Za-z0-9_])trap(?![A-Za-z0-9_]).*?(?<![A-Za-z0-9_.-])eval(?![A-Za-z0-9_.-])")
 
 USES_FOLDER = re.compile(r"\$\{?t(?![A-Za-z0-9_])")
+RUNNER_TEMP_EXPR = re.compile(r"\brunner\.temp\b")
+WORKFLOWS = os.path.join(".github", "workflows")
+FULL = "chart-checks.yml"
+PUBLISH, PACKAGE = "publish-chart.yml", "Package chart"
 NO_TRAP = "sets no trap that removes the folder before the folder's first use"
 TRAP_AGAIN = "sets or resets the exit trap on a line other than its own trap line"
-# Other forms of the exit trap's reset, each planted on its own copy (F552's
-# list): the shell obeys every one, so each must fail the step.
+# Other forms of the exit trap's reset, each planted on its own copy: the
+# shell obeys every one, so each must fail the step.
 OTHER_TRAP_FORMS = [
     ("the signal name in lower case", "trap - exit"),
     ("the signal name with the SIG prefix", "trap - SIGEXIT"),
@@ -116,11 +129,35 @@ def steps_of(doc):
             for s in (job.get("steps") or [])]
 
 
+def runner_temp(run):
+    """The runner's temp folder, named by its variable or by its expression."""
+    return "RUNNER_TEMP" in run or RUNNER_TEMP_EXPR.search(run) is not None
+
+
 def fixed_name(run):
     """/tmp or the runner's temp folder named anywhere in run. The folder line
     a listed step opens with is the one place either may stand; check() keeps
     that line out of what it hands here."""
-    return "/tmp" in run or "RUNNER_TEMP" in run
+    return "/tmp" in run or runner_temp(run)
+
+
+def check_other(doc, fname):
+    """Return (failures, notes) for a workflow file other than the chart
+    checks. A /tmp name fails, named by file and step. A step that names the
+    runner's temp folder is noted, not failed: a file handed from one step to
+    a later one lives there, and a folder of the step's own, removed when the
+    step exits, cannot carry it."""
+    fails, notes = [], []
+    for step in steps_of(doc):
+        run = step.get("run")
+        if not isinstance(run, str):
+            continue
+        name = step.get("name") or "(unnamed step)"
+        if "/tmp" in run:
+            fails.append("%s: %s: holds a fixed /tmp name" % (fname, name))
+        elif runner_temp(run):
+            notes.append("%s: %s: names the runner's temp folder" % (fname, name))
+    return fails, notes
 
 
 def check(doc, exceptions=None):
@@ -191,12 +228,15 @@ def drop_line(n):
     return edit
 
 
+def load(path):
+    with open(path, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        root, ".github", "workflows", "chart-checks.yml")
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, WORKFLOWS, FULL)
+    doc = load(path)
 
     fails, noted = check(doc)
     for line in noted:
@@ -206,6 +246,22 @@ def main():
     if not fails:
         print("PASS the %d steps open with their own folder and trap; no other step "
               "holds a fixed /tmp name" % len(STEPS))
+
+    # Every other workflow file in the repo: no /tmp name in any step, and each
+    # step that names the runner's temp folder printed, so it is never silent.
+    folder = os.path.join(root, WORKFLOWS)
+    others = {f: load(os.path.join(folder, f)) for f in sorted(os.listdir(folder))
+              if f.endswith((".yml", ".yaml")) and f != FULL}
+    other_fails = []
+    for fname, odoc in others.items():
+        ofails, onotes = check_other(odoc, fname)
+        for line in onotes:
+            print("NOTE %s" % line)
+        for line in ofails:
+            print("FAIL %s" % line)
+        other_fails += ofails
+    if not other_fails:
+        print("PASS the other %d workflow files hold no fixed /tmp name" % len(others))
 
     # Plants, each on a copy of this workflow in memory. A plant whose step is
     # missing is itself a failure: the shape above has already named it.
@@ -250,6 +306,9 @@ def main():
          "%s: opens with its own folder but is not in STEPS" % unlisted),
         ("a listed step renamed", STEPS[2], lambda s: s.update(name=s["name"] + " (renamed)"),
          "%s: no such step with a run body" % STEPS[2]),
+        ("the runner's temp folder by its expression in an unlisted step", unlisted,
+         lambda s: s.update(run=s["run"] + '\necho x > "${{ runner.temp }}/planted.log"\n'),
+         "%s: holds a fixed /tmp name" % unlisted),
     ]
     for label, line in OTHER_TRAP_FORMS:
         plants.append(("the exit trap reset: %s" % label, STEPS[0],
@@ -278,7 +337,37 @@ def main():
             print("FAIL plant (%s): not caught, want %r" % (label, want))
             plant_fail = 1
 
-    sys.exit(1 if fails or plant_fail else 0)
+    # Plants in a second workflow file, on a copy of it in memory: a /tmp name
+    # fails by file and step, and the runner's temp folder named by its
+    # expression in a step that named no temp folder is noted.
+    pub = others.get(PUBLISH) or {}
+    quiet = next((s.get("name") for s in steps_of(pub)
+                  if isinstance(s.get("run"), str) and s.get("name")
+                  and not fixed_name(s["run"])), None)
+    other_plants = [
+        ("a fixed name in another workflow file", PACKAGE,
+         lambda s: s.update(run=s["run"] + "\necho x > /tmp/planted.log\n"), 0,
+         "%s: %s: holds a fixed /tmp name" % (PUBLISH, PACKAGE)),
+        ("the runner's temp folder by its expression in another workflow file", quiet,
+         lambda s: s.update(run=s["run"] + '\necho x > "${{ runner.temp }}/planted.log"\n'), 1,
+         "%s: %s: names the runner's temp folder" % (PUBLISH, quiet)),
+    ]
+    for label, step, edit, kind, want in other_plants:
+        try:
+            if step is None:
+                raise LookupError(step)
+            got = check_other(planted(pub, step, edit), PUBLISH)[kind]
+        except LookupError:
+            print("FAIL plant (%s): no step %r in %s to plant in" % (label, step, PUBLISH))
+            plant_fail = 1
+            continue
+        if want in got:
+            print("PASS plant (%s): caught" % label)
+        else:
+            print("FAIL plant (%s): not caught, want %r" % (label, want))
+            plant_fail = 1
+
+    sys.exit(1 if fails or other_fails or plant_fail else 0)
 
 
 if __name__ == "__main__":

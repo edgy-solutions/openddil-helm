@@ -46,6 +46,7 @@ on:
       - "scripts/mirror-to-artifactory.ps1"
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
+      - ".github/workflows/*.yml"
   pull_request:
     paths:
       - "openddil-demo/**"
@@ -78,6 +79,7 @@ on:
       - "scripts/mirror-to-artifactory.ps1"
       - "values-artifactory.yaml"
       - ".github/workflows/chart-checks.yml"
+      - ".github/workflows/*.yml"
   workflow_dispatch:
 
 jobs:
@@ -512,7 +514,8 @@ jobs:
       # Each red-check above that writes scratch files opens with its own
       # mktemp folder and the exit trap that removes it, and no step holds a
       # fixed /tmp name except the declared exceptions. The test reads this
-      # file and plants a fault in copies of it, held in memory.
+      # file and every other workflow file (no /tmp name in any step), and
+      # plants a fault in copies of them, held in memory.
       - name: Red-check step shape test
         run: python3 scripts/tests/red_check_step_shape.py
 

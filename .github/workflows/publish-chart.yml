@@ -88,12 +88,12 @@ jobs:
             "${{ steps.chart_version.outputs.version }}"
 
       - name: Package chart
-        run: helm package openddil-demo -d /tmp
+        run: helm package openddil-demo -d "$RUNNER_TEMP"
 
       - name: Push chart to ghcr.io as OCI artifact
         run: |
           helm push \
-            "/tmp/openddil-demo-${{ steps.chart_version.outputs.version }}.tgz" \
+            "$RUNNER_TEMP/openddil-demo-${{ steps.chart_version.outputs.version }}.tgz" \
             "oci://ghcr.io/${{ github.repository_owner }}/openddil/charts"
 
       - name: Verify published artifact
