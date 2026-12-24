@@ -3441,14 +3441,19 @@ g31_refuse_text entry-a-number-refused 'tierNode.tiers[0] is 7, which is not tex
 g31_refuse_text repeated-id-refused 'tierNode.tiers names "edge-01" twice' \
   --set tierNode.enabled=true --set-json 'tierNode.tiers=["edge-01","edge-01"]'
 # A parent that names no tier fails, with tier nodes on or off, for a
-# region's parent and for an edge's region alike. (An unknown parent that is
-# also in the tier list fails on the tier list first; see above.)
+# region's parent, an edge's region, an edge's own parent and the parent of
+# an entry in an explicit top-level tiers list alike. (An unknown parent that
+# is also in the tier list fails on the tier list first; see above.)
 g31_refuse_text unknown-parent-refused 'tier "region-east": parent "nowhere" names no tier' \
   --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}'
 g31_refuse_text unknown-parent-refused-tier-nodes-off 'tier "region-east": parent "nowhere" names no tier' \
   "${g31_orphan[@]}"
 g31_refuse_text unknown-edge-region-refused 'tier "edge-01": region "nowhere" names no tier' \
   --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=nowhere' --set 'edges[0].udpPort=62040'
+g31_refuse_text unknown-edge-parent-refused 'tier "edge-01": parent "nowhere" names no tier' \
+  --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].parent=nowhere' --set 'edges[0].udpPort=62040'
+g31_refuse_text unknown-tiers-parent-refused 'tier "region-east": parent "nowhere" names no tier' \
+  --set tierNode.enabled=true --set-json 'tiers=[{"id":"edge-01","kind":"edge","parent":"region-east"},{"id":"region-east","kind":"region","parent":"nowhere"}]'
 # Already refused as ids that are no tier; held here so a change to the
 # comparison cannot let them through.
 g31_refuse empty-string-refused "" --set-json 'tierNode.tiers=[""]'

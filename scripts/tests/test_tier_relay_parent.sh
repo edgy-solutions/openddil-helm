@@ -31,11 +31,18 @@
 #   T6. tier layout, tierNode.tiers=[region-east]: the same check as T1.
 #   T7. tier layout, edge-01's region set to "nowhere": the render fails,
 #       and the message names edge-01, the field "region" and "nowhere".
+#   T8. tier layout, edge-01 keeps region region-east and sets its own
+#       parent to "nowhere": the render fails, and the message names
+#       edge-01, the field "parent" and "nowhere". An edge's own parent
+#       wins over its region, so it is checked in the region's place.
+#   T9. tier layout, an explicit top-level tiers list whose region-east
+#       entry has parent "nowhere": the render fails, and the message names
+#       region-east, the field "parent" and "nowhere".
 #
 # Renders are piped into the reader and never written anywhere. The reader
 # prints Service names, broker host names and ports only. A failed render's
 # stderr (the refusal message, no manifest) is kept in the temp folder for
-# T4's match, and the folder is removed on exit.
+# the refusal cases' match, and the folder is removed on exit.
 # ===========================================================================
 set -u -o pipefail
 
@@ -154,6 +161,23 @@ edges:
   - {id: edge-03, region: region-west, udpPort: 62042}
 EOF
 refused T7 "edge-01's region \"nowhere\"" 'tier "edge-01": region "nowhere" names no tier' "$TMP/t7-values.yaml"
+
+# T8: an edge's own parent with no tier is refused, naming the parent field.
+cat > "$TMP/t8-values.yaml" <<'EOF'
+edges:
+  - {id: edge-01, region: region-east, parent: nowhere, udpPort: 62040}
+  - {id: edge-02, region: region-east, udpPort: 62041}
+  - {id: edge-03, region: region-west, udpPort: 62042}
+EOF
+refused T8 "edge-01's parent \"nowhere\"" 'tier "edge-01": parent "nowhere" names no tier' "$TMP/t8-values.yaml"
+
+# T9: a top-level tiers entry whose parent names no tier is refused too.
+cat > "$TMP/t9-values.yaml" <<'EOF'
+tiers:
+  - {id: edge-01, kind: edge, parent: region-east}
+  - {id: region-east, kind: region, parent: nowhere}
+EOF
+refused T9 "region-east's parent \"nowhere\" in tiers" 'tier "region-east": parent "nowhere" names no tier' "$TMP/t9-values.yaml"
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "test_tier_relay_parent.sh: ALL PASS"; else echo "test_tier_relay_parent.sh: SOME FAILED"; fi
