@@ -29,6 +29,10 @@
 #   H. (no cluster) the hook's script, run against a fake rpk: every setting is
 #      set then read on every broker, a wrong read-back fails, ASSERT_ONLY sets
 #      nothing, and an unset SETTINGS touches only auto_create_topics_enabled.
+#   I. enforceOff=false renders no hook Job.
+#   J. a null redpandaClusterSettings fails the render, naming it.
+#   K. one value overridden keeps the other three defaults.
+#   L. a one-key map (the other keys nulled) passes exactly that one setting.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -140,6 +144,40 @@ got = [e.get("value") for d in yaml.safe_load_all(r.stdout)
        for c in d["spec"]["template"]["spec"]["containers"] for e in (c.get("env") or [])
        if e["name"] == "SETTINGS"]
 report(got == [WANT_SET], "G hook SETTINGS env: %r" % got)
+
+def hook_settings(*sets):
+    """Render with these --set values: (rc, helm's Error line, SETTINGS of each hook Job)."""
+    cmd = ["helm", "template", "t", CHART]
+    for e in sets:
+        cmd += ["--set", e]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        errs = [l for l in r.stderr.splitlines() if l.startswith("Error:")]
+        return r.returncode, (errs or [""])[0], []
+    vals = [e.get("value") for d in yaml.safe_load_all(r.stdout)
+            if d and d.get("kind") == "Job" and d["metadata"]["name"].endswith("-redpanda-auto-create-off")
+            for c in d["spec"]["template"]["spec"]["containers"] for e in (c.get("env") or [])
+            if e["name"] == "SETTINGS"]
+    return 0, "", vals
+
+# I: the switch off renders no hook Job.
+rc, err, got = hook_settings("redpandaAutoCreateTopics.enforceOff=false")
+report(rc == 0 and got == [], "I enforceOff=false: rc=%d, hook Jobs=%d" % (rc, len(got)))
+
+# J: a null map is refused, by name, rather than rendering a Job that sets nothing.
+rc, err, got = hook_settings("redpandaClusterSettings=null")
+report(rc != 0 and "<.Values.redpandaClusterSettings>" in err, "J null map refused, naming it: rc=%d, %s" % (rc, err[:120]))
+
+# K: one value overridden; Helm merges the map, so the other defaults stay.
+rc, err, got = hook_settings("redpandaClusterSettings.partition_autobalancing_mode=off")
+report(rc == 0 and got == [WANT_SET.replace("partition_autobalancing_mode=node_add", "partition_autobalancing_mode=off")],
+       "K one value overridden: %r" % got)
+
+# L: a one-key map, the other keys nulled.
+rc, err, got = hook_settings("redpandaClusterSettings.auto_create_topics_enabled=null",
+                             "redpandaClusterSettings.core_balancing_continuous=null",
+                             "redpandaClusterSettings.partition_autobalancing_mode=null")
+report(rc == 0 and got == ["enable_metrics_reporter=false"], "L one-key map: %r" % got)
 
 # H: the script against a fake rpk. The stub dir is outside the repo.
 SCRIPT = os.path.join(CHART, "scripts", "redpanda-auto-create-off.sh")
