@@ -380,6 +380,42 @@ jobs:
           grep -qF -- "FAIL: D: call sites no render reaches: regional.yaml:" /tmp/bl-site.log || { cat /tmp/bl-site.log; echo "RED CHECK FAILED: failed, but without the D line"; exit 1; }
           echo "red-check green: FAIL D names the unreached site"
 
+      # Two more plants for case D, each on its own copy. The first joins
+      # a loader include onto the line before it, so the marking cannot
+      # place a comment there and must refuse by name. The second makes the
+      # loader helper emit two loaders per include, so a pod holds more
+      # loaders than site comments.
+      - name: Bundle loader marking and per-pod count red-checks
+        run: |
+          cp -r openddil-demo /tmp/bl-line
+          cp -r openddil-demo /tmp/bl-two
+          python3 - /tmp/bl-line/templates/regional.yaml <<'PY'
+          import re, sys
+          p = sys.argv[1]; s = open(p).read()
+          new, n = re.subn(r'initContainers:\n[ ]+\{\{- include "openddil\.bundleInit"',
+                           'initContainers: {{- include "openddil.bundleInit"', s, count=1)
+          assert n == 1, "no loader include to join"
+          open(p, "w").write(new)
+          PY
+          python3 - /tmp/bl-two/templates/_helpers.tpl <<'PY'
+          import sys
+          p = sys.argv[1]; s = open(p).read()
+          old = '{{- define "openddil.bundleInit" -}}\n'
+          assert s.count(old) == 1, "loader define not found once"
+          s = s.replace(old, old + '{{ include "openddil.bundleInitOne" . }}\n'
+                        '{{ include "openddil.bundleInitOne" . }}\n{{- end -}}\n'
+                        '{{- define "openddil.bundleInitOne" -}}\n')
+          open(p, "w").write(s)
+          PY
+          if CHART=/tmp/bl-line bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-line.log 2>&1; then
+            cat /tmp/bl-line.log; echo "RED CHECK FAILED: the mid-line plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: cannot mark: regional.yaml:" /tmp/bl-line.log || { cat /tmp/bl-line.log; echo "RED CHECK FAILED: failed, but without the cannot-mark line"; exit 1; }
+          echo "red-check green: FAIL D names the include it cannot mark"
+          if CHART=/tmp/bl-two bash scripts/tests/test_bundle_loader_security_context.sh > /tmp/bl-two.log 2>&1; then
+            cat /tmp/bl-two.log; echo "RED CHECK FAILED: the two-loader plant passed"; exit 1; fi
+          grep -qF -- "FAIL: D: pods whose loaders and site comments differ:" /tmp/bl-two.log || { cat /tmp/bl-two.log; echo "RED CHECK FAILED: failed, but without the per-pod line"; exit 1; }
+          echo "red-check green: FAIL D names the pods with more loaders than sites"
+
       # Does the render actually carry the DIS entity allow-list that
       # sensorIngest.entityAssignment (values.yaml) declares?
       # templates/edge.yaml's own render-time validation already refuses a
