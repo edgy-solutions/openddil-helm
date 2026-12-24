@@ -14,7 +14,12 @@ egress:
     config:
       - {name: g13-a1, trigger_topic: g13-t1, output_topic: g13-out}
       - {name: g13-a2, trigger_topic: g13-t2, output_topic: g13-out}
+  # The intake refuses an entry whose kind or answers.kind is not a key of
+  # egress.kinds, so the fixture declares both. They add no topic.
+  kinds:
+    G13Artifact: {type: object}
+    G13Record: {type: object}
   intake:
     enabled: true
     config:
-      - {name: g13-i1, onward_topic: g13-onward}
+      - {name: g13-i1, kind: G13Artifact, answers: {kind: G13Record}, onward_topic: g13-onward}

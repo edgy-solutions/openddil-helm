@@ -401,6 +401,35 @@ spec:
 {{- end }}
 {{- end }}
 {{- if .Values.egress.intake.enabled }}
+{{- /* Each intake entry's kind and answers.kind must be keys of
+     egress.kinds: the intake reads both declarations from the kinds folder,
+     which holds only egress.kinds and is mounted only when it is set.
+     intake.py refuses such an entry at start; this refuses it at render. */}}
+{{- $intakeKinds := .Values.egress.kinds | default dict }}
+{{- range $i, $e := .Values.egress.intake.config }}
+{{- if not (kindIs "map" $e) }}
+{{- fail (printf "egress.intake.config[%d] is not an object: the intake reads each entry's kind and answers.kind" $i) }}
+{{- end }}
+{{- $label := printf "egress.intake.config[%d]" $i }}
+{{- if hasKey $e "name" }}
+{{- $label = printf "%s (%v)" $label $e.name }}
+{{- end }}
+{{- if not (hasKey $e "kind") }}
+{{- fail (printf "%s has no kind: the intake reads its kind's declaration, which must be a key of egress.kinds" $label) }}
+{{- end }}
+{{- $kind := get $e "kind" }}
+{{- if not (and (kindIs "string" $kind) (hasKey $intakeKinds $kind)) }}
+{{- fail (printf "%s: kind %s is not a key of egress.kinds, so the kinds folder the intake reads holds no declaration for it" $label (toJson $kind)) }}
+{{- end }}
+{{- $answers := get $e "answers" }}
+{{- if not (and (kindIs "map" $answers) (hasKey $answers "kind")) }}
+{{- fail (printf "%s has no answers.kind: the intake reads the answered record's declaration, which must be a key of egress.kinds" $label) }}
+{{- end }}
+{{- $answersKind := get $answers "kind" }}
+{{- if not (and (kindIs "string" $answersKind) (hasKey $intakeKinds $answersKind)) }}
+{{- fail (printf "%s: answers.kind %s is not a key of egress.kinds, so the kinds folder the intake reads holds no declaration for it" $label (toJson $answersKind)) }}
+{{- end }}
+{{- end }}
 ---
 # egress-intake (ADR-0046 §5) — polls a destination's artifacts by kind and
 # turns each into a record the rest of the pipeline can carry. It PRODUCES
