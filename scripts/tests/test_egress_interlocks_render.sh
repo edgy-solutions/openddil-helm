@@ -204,9 +204,22 @@ refuse "variant value a string" 'egress: {intake: {interlocks: {variant-a: oops}
 refuse "variant key with a space" 'egress: {intake: {interlocks: {"variant a": {rules: []}}}}' "variant a" ""
 refuse "variant key with a slash" 'egress: {intake: {interlocks: {"variant/a": {rules: []}}}}' "variant/a" ""
 
-# G
-printf '%s\n' 'egress: {intake: {interlocks: {variant-a: {rules: [{task_ref: task-x, refuse_while: [bogus_state]}]}}}}' > "$TMP/g.yaml"
-if run "$TMP/g.err" cmcount -- -f "$TMP/g.yaml" >/dev/null; then echo "PASS G intake disabled: a bad rule is not checked"
+# G: the rest of the egress renders, the intake is off, and a bad rule is given.
+cat > "$TMP/g.yaml" <<'YEOF'
+releasability:
+  enabled: true
+egress:
+  intake:
+    enabled: false
+    interlocks:
+      variant-a:
+        rules:
+          - task_ref: task-x
+            refuse_while: [bogus_state]
+YEOF
+if out="$(run "$TMP/g.err" cmcount -- -f "$TMP/g.yaml")"; then
+  if [ "$out" = "0" ]; then echo "PASS G intake disabled: a bad rule is not checked and no ConfigMap renders"
+  else echo "FAIL G: intake disabled yet $out interlocks ConfigMap(s) rendered"; FAIL=1; fi
 else echo "FAIL G: the render failed"; head -3 "$TMP/g.err"; FAIL=1; fi
 
 exit "$FAIL"
