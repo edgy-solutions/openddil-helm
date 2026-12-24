@@ -33,7 +33,9 @@ chart checks and in every other workflow file, with or without a run body. A
 step's variable hands a path to code this test never sees. The runner's temp
 folder is allowed there, since an upload or download path under it is how a
 file crosses from one step to a later one. Job-level and workflow-level env:
-are not read.
+values are read the same way, and a /tmp name there fails named by file and
+job, or by file alone at workflow level: every step of the job, or of the
+workflow, inherits it.
 
 The check also runs on copies of the workflow with one fault planted in
 each, held in memory, and on a copy of the publish workflow. Each copy must
@@ -163,11 +165,24 @@ def value_keys(step):
     return keys
 
 
+def tmp_keys(values):
+    """Each key of an env: block whose value is a string holding a /tmp name."""
+    if not isinstance(values, dict):
+        return []
+    return [key for key, value in values.items() if isinstance(value, str) and "/tmp" in value]
+
+
 def value_fails(doc, fname):
-    """A failure for each /tmp name in a step's with: or env: values, named by
-    file, step and key."""
-    return ["%s: %s: %s holds a fixed /tmp name" % (fname, step.get("name") or "(unnamed step)", key)
-            for step in steps_of(doc) for key in value_keys(step)]
+    """A failure for each /tmp name in an env: value at workflow level, named
+    by file; in a job's env:, named by file and job; and in a step's with: or
+    env: values, named by file, step and key."""
+    fails = ["%s: env.%s holds a fixed /tmp name" % (fname, key) for key in tmp_keys(doc.get("env"))]
+    for job_id, job in (doc.get("jobs") or {}).items():
+        if isinstance(job, dict):
+            fails += ["%s: job %s: env.%s holds a fixed /tmp name" % (fname, job_id, key)
+                      for key in tmp_keys(job.get("env"))]
+    return fails + ["%s: %s: %s holds a fixed /tmp name" % (fname, step.get("name") or "(unnamed step)", key)
+                    for step in steps_of(doc) for key in value_keys(step)]
 
 
 def check_other(doc, fname):
@@ -355,6 +370,15 @@ def main():
     plants.append(("a stale exception", unlisted, lambda s: None,
                    "%s: is an exception but holds no fixed /tmp name" % unlisted))
     plant_fail = 0
+    # A plant on the workflow itself, not on a step: a /tmp name in its own env:.
+    wdoc = copy.deepcopy(doc)
+    wdoc["env"] = dict(wdoc.get("env") or {}, PLANTED="/tmp/planted.log")
+    want = "%s: env.PLANTED holds a fixed /tmp name" % FULL
+    if want in check(wdoc)[0]:
+        print("PASS plant (a fixed name in a workflow-level env: value): caught")
+    else:
+        print("FAIL plant (a fixed name in a workflow-level env: value): not caught, want %r" % want)
+        plant_fail = 1
     for label, step, edit, want in plants:
         try:
             got, _ = check(planted(doc, step, edit),
@@ -387,6 +411,22 @@ def main():
          lambda s: s.update(run=s["run"] + '\necho x > "${{ runner.temp }}/planted.log"\n'), 1,
          "%s: %s: names the runner's temp folder" % (PUBLISH, quiet)),
     ]
+    # A plant on a job of the publish workflow: a /tmp name in the job's env:.
+    job_id = next(iter(pub.get("jobs") or {}), None)
+    if job_id is None:
+        print("FAIL plant (a fixed name in a job-level env: value in another workflow file): "
+              "no job in %s to plant in" % PUBLISH)
+        plant_fail = 1
+    else:
+        jdoc = copy.deepcopy(pub)
+        jdoc["jobs"][job_id]["env"] = dict(jdoc["jobs"][job_id].get("env") or {}, PLANTED="/tmp/planted.log")
+        want = "%s: job %s: env.PLANTED holds a fixed /tmp name" % (PUBLISH, job_id)
+        if want in check_other(jdoc, PUBLISH)[0]:
+            print("PASS plant (a fixed name in a job-level env: value in another workflow file): caught")
+        else:
+            print("FAIL plant (a fixed name in a job-level env: value in another workflow file): "
+                  "not caught, want %r" % want)
+            plant_fail = 1
     for label, step, edit, kind, want in other_plants:
         try:
             if step is None:
