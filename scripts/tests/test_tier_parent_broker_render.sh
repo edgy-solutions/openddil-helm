@@ -13,7 +13,11 @@
 #   1. a release with no parent renders none of the broker's objects: the
 #      default render and a replica-on render with no parent hold no
 #      tier-broker.json key, no broker env and no broker marker; the same
-#      check fails on a render that declares parents, naming all three.
+#      check fails on a render that declares parents, naming all three. The
+#      import script's text in each tier ConfigMap must be the chart's file
+#      as it ships and carry no marker that only a broker input brings; a
+#      marker planted in the file, and a line the render adds to it, each
+#      fail the check.
 #   2. a to n: each declared-parent mistake fails the render, naming the
 #      tier: a parent set but empty or null, a missing issuer, two equal
 #      client ids in the root realm or in a tier's realm, and a child whose
@@ -28,6 +32,11 @@
 #      carries flows are refused.
 #   6. red: cases 2 to 4 all FAIL on the base commit's chart. Cases 5i and 6
 #      use the base commit, so a shallow checkout skips them and says so.
+#      BASE_REF is the commit before the parent broker, fixed on purpose: a
+#      merge base would become this change itself once it is merged. So 5i
+#      and 6 show this change against the chart before it, and 5i goes red
+#      the first time the import script changes after that commit; it is
+#      then to be re-based on the new script or retired, not loosened.
 # ===========================================================================
 set -u
 
@@ -189,22 +198,45 @@ case_4() { reset_fixture; fixture "$TMP/fx.yaml"; render_to "$1" "$TMP/fx.yaml" 
 # ---- case 1: a release with no parent renders none of the broker ---------
 # A failed render gives the extractor nothing to read, so each case also
 # requires the render itself to succeed.
-absent_on() {  # $1 = values file or "", $2 = output file; rc of the extractor
-  local r
-  r="$(helm template t "$CHART" ${1:+-f "$1"} 2>/dev/null)" || { echo "bad render failed" > "$2"; return 3; }
-  printf '%s\n' "$r" | "$PY" -I "$EXTRACT" absent > "$2"
+absent_on() {  # $1 = values file or "", $2 = output file, $3 = chart; rc of the extractor
+  local r chart="${3:-$CHART}"
+  r="$(helm template t "$chart" ${1:+-f "$1"} 2>/dev/null)" || { echo "bad render failed" > "$2"; return 3; }
+  printf '%s\n' "$r" | "$PY" -I "$EXTRACT" absent "$chart/files/tier-realm-import.py" > "$2"
 }
 absent_on "" "$TMP/c1a.out"; rc=$?
 ok "1a default render: no broker key, env or marker" "$rc" "$(grep '^bad' "$TMP/c1a.out" | tr '\n' ';')"
 reset_fixture; NOPARENT=1; fixture "$TMP/fx0.yaml"
 absent_on "$TMP/fx0.yaml" "$TMP/c1b.out"; rc=$?
-ok "1b replica-on, no parent: no broker key, env or marker" "$rc" "$(grep '^bad' "$TMP/c1b.out" | tr '\n' ';')"
+n="$(sed -n 's/^import scripts read: \([0-9]*\)$/\1/p' "$TMP/c1b.out")"
+ok "1b replica-on, no parent: no broker key, env or marker, and the import script read" \
+  "$([ "$rc" = 0 ] && [ "${n:-0}" -ge 1 ] && echo 0 || echo 1)" "rc=$rc scripts=${n:-none} $(grep '^bad' "$TMP/c1b.out" | tr '\n' ';')"
 # The same check must fail where parents are declared, on all three counts.
 reset_fixture; fixture "$TMP/fx1.yaml"
 absent_on "$TMP/fx1.yaml" "$TMP/c1c.out"; rc=$?
 n="$(grep -c -E '^bad no (ConfigMap key tier-broker.json|broker env in any pod|broker marker in a ConfigMap value or command) \(' "$TMP/c1c.out")"
 ok "1c with parents declared the check fails on key, env and marker" \
   "$([ "$rc" = 1 ] && [ "$n" = 3 ] && echo 0 || echo 1)" "rc=$rc bad=$n"
+# And it must see the import script's own text: a broker marker planted in
+# the script file (1d), and a line the render adds to the script (1e), each
+# fail it with no parent declared.
+plant_chart() {  # $1 = folder; a copy of the chart to plant in
+  mkdir -p "$1" && cp -R "$CHART/." "$1/"
+}
+plant_chart "$TMP/plant-d"
+printf '%s\n' "# openddil-parent-link" >> "$TMP/plant-d/files/tier-realm-import.py"
+absent_on "$TMP/fx0.yaml" "$TMP/c1d.out" "$TMP/plant-d"; rc=$?
+ok "1d a broker marker in the import script fails the check" \
+  "$([ "$rc" = 1 ] && grep -q '^bad import script text .*openddil-parent-link' "$TMP/c1d.out" && echo 0 || echo 1)" "rc=$rc"
+plant_chart "$TMP/plant-e"
+"$PY" -I -c 'import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+a = "{{- $root.Files.Get \"files/tier-realm-import.py\" | nindent 4 }}"
+assert s.count(a) == 1
+open(p, "w", encoding="utf-8").write(s.replace(a, a + "\n    # added by the render"))' "$TMP/plant-e/templates/tier-identity.yaml"
+absent_on "$TMP/fx0.yaml" "$TMP/c1e.out" "$TMP/plant-e"; rc=$?
+ok "1e a line the render adds to the import script fails the check" \
+  "$([ "$rc" = 1 ] && grep -q '^bad import script text .*differs from the chart' "$TMP/c1e.out" && echo 0 || echo 1)" "rc=$rc"
 
 # ---- cases 2 to 4 on the new chart -----------------------------------------
 CASES="2a 2b 2c 2d 2e 2f 2g 2h 2i 2j 2k 2l 2m 2n 3 4"

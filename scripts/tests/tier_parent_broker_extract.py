@@ -15,10 +15,12 @@ Run with `python3 -I`:
       checksum/policy annotation, in a canonical order, for hashing
   tier_parent_broker_extract.py annotation <deployment-name>
       that deployment's checksum/policy value
-  tier_parent_broker_extract.py absent
+  tier_parent_broker_extract.py absent <chart>/files/tier-realm-import.py
       one `ok`/`bad` line for each kind of object the parent broker
       adds (the tier-broker.json key, the broker env, the broker markers
-      in ConfigMap values and command lines); rc 1 when any is present
+      in ConfigMap values and command lines, and the import script's text
+      held to the chart's file), then the number of import scripts read;
+      rc 1 when any is present
   tier_parent_broker_extract.py assert-root
   tier_parent_broker_extract.py assert-replica
       one `ok <what>` or `bad <what>` line per assertion; rc 1 on any bad
@@ -234,14 +236,25 @@ def containers(d):
     return pod.get("initContainers", []) + pod.get("containers", [])
 
 
-def absent(ds):
+# The import script ships on every tier, parent or not, and reads the broker
+# env and fills its placeholders when it is given a broker input, so it holds
+# those names by design. The rest of BROKER_TEXT comes only from a broker
+# input, so the script holds none of it.
+SCRIPT_TEXT = tuple(m for m in BROKER_TEXT if m not in BROKER_ENV + ("__BROKER_CLIENT_SECRET_", "__PARENT_CLIENT_SECRET__"))
+
+
+def absent(ds, script_path):
     """Fails when any object the parent broker adds is in the render: a
     ConfigMap key tier-broker.json, a broker env name in any pod, or a broker
     marker in a ConfigMap value or a container command line. The import
-    script's own text is left out, because it ships whether or not a parent
-    is declared."""
+    script's text is held to the chart's own file, byte for byte bar trailing
+    newlines, and must carry none of SCRIPT_TEXT; the number of import
+    scripts read is printed, so a caller can require one."""
     check, finish = checker()
-    keys, envs, texts = [], [], []
+    with open(script_path, encoding="utf-8") as f:
+        script = f.read().rstrip("\n")
+    keys, envs, texts, scripts = [], [], [], []
+    seen = 0
     for d in ds:
         name = d["metadata"]["name"]
         if d["kind"] == "ConfigMap":
@@ -250,6 +263,12 @@ def absent(ds):
                 keys.append(name)
             for k, v in data.items():
                 if k == "tier-realm-import.py":
+                    seen += 1
+                    if str(v).rstrip("\n") != script:
+                        scripts.append("%s: differs from the chart's file" % name)
+                    for m in SCRIPT_TEXT:
+                        if m in str(v):
+                            scripts.append("%s: %s" % (name, m))
                     continue
                 for m in BROKER_TEXT:
                     if m in str(v):
@@ -266,6 +285,8 @@ def absent(ds):
     check("no ConfigMap key tier-broker.json%s" % (" (in %s)" % ", ".join(keys) if keys else ""), not keys)
     check("no broker env in any pod%s" % (" (%s)" % "; ".join(sorted(set(envs))) if envs else ""), not envs)
     check("no broker marker in a ConfigMap value or command%s" % (" (%s)" % "; ".join(sorted(set(texts))) if texts else ""), not texts)
+    check("import script text as the chart ships it, no broker marker%s" % (" (%s)" % "; ".join(sorted(set(scripts))) if scripts else ""), not scripts)
+    print("import scripts read: %d" % seen)
     finish()
 
 
@@ -331,7 +352,7 @@ def main(argv):
     elif mode == "strip":
         strip(ds)
     elif mode == "absent":
-        absent(ds)
+        absent(ds, argv[2])
     elif mode == "assert-root":
         assert_root(ds)
     elif mode == "assert-replica":
