@@ -2,6 +2,10 @@
 """test_realm_user_passwords.py -- offline proof for
 releasability.deploymentLayer.realmUserPasswords.
 
+  R0. unset: the render equals the base commit's render byte for byte, with
+      and without a users overlay. The base is R0_BASE, else the merge base
+      with origin/master or master. The base takes the head's chart version,
+      and generated credentials are compared with their values blanked.
   R1. unset: no password init container, volume or script anywhere, with and
       without a users overlay.
   R2. set: the root and every tier identity replica run merge (when there is
@@ -90,6 +94,97 @@ def notes(docs):
 OV = json.dumps(OVERLAY)
 ON = {"existingSecret": "realm-passwords", "version": "1"}
 NAMES = {"t-keycloak", "t-tier-keycloak-edge-01", "t-tier-keycloak-edge-02"}
+
+# ---------------------------------------------------------------- R0
+# R1 finds the feature's name absent; R0 finds the whole unset render unchanged.
+REPO = os.environ.get("R0_REPO", os.path.join(HERE, "..", ".."))
+
+
+def git(*args):
+    p = subprocess.run(["git", "-C", REPO] + list(args), capture_output=True)
+    return p.returncode, p.stdout
+
+
+def raw(chart, layer):
+    vals = yaml.safe_load(TIERS)
+    vals["releasability"]["deploymentLayer"] = layer
+    p = subprocess.run(["helm", "template", "t", chart, "-f", "-"], input=yaml.safe_dump(vals),
+                       capture_output=True, text=True)
+    return p.returncode, p.stdout
+
+
+def by_source(out):
+    """The render's documents, keyed by their Source path and their place under it."""
+    docs, seen = {}, {}
+    for part in out.split("\n---\n"):
+        src = next((l for l in part.splitlines() if l.startswith("# Source:")), "# Source: ?")
+        seen[src] = seen.get(src, 0) + 1
+        docs["%s #%d" % (src[len("# Source: "):], seen[src])] = part
+    return docs
+
+
+def blank_values(part):
+    """A Secret with every data value emptied and its keys kept, for comparison only."""
+    d = yaml.safe_load(part)
+    for f in ("data", "stringData"):
+        d[f] = {k: "" for k in (d.get(f) or {})}
+    return yaml.safe_dump(d, sort_keys=True)
+
+
+def r0_base():
+    if os.environ.get("R0_BASE"):
+        return os.environ["R0_BASE"]
+    for ref in ("origin/master", "master"):
+        rc, out = git("merge-base", "HEAD", ref)
+        if rc == 0:
+            return out.decode().strip()
+    return ""
+
+
+base = r0_base()
+here_rc, here = git("rev-parse", "HEAD")
+base_rc, base_full = git("rev-parse", base + "^{commit}") if base else (1, b"")
+if base_rc != 0:
+    check("R0 a base commit to compare with (R0_BASE, origin/master or master)", False, base or "none found")
+elif here_rc == 0 and here.strip() == base_full.strip():
+    print("  SKIP: R0 the base is this commit (the branch is merged), so there is no base to compare with")
+else:
+    tmp = tempfile.mkdtemp()
+    try:
+        arc = subprocess.run(["git", "-C", REPO, "archive", base, "openddil-demo"], capture_output=True)
+        untar = subprocess.run(["tar", "-x", "-C", tmp], input=arc.stdout, capture_output=True)
+        bchart = os.path.join(tmp, "openddil-demo")
+        check("R0 the base chart is unpacked (%s)" % base[:7], arc.returncode == 0 and untar.returncode == 0,
+              arc.stderr.decode("utf-8", "replace") + untar.stderr.decode("utf-8", "replace"))
+        with open(os.path.join(CHART, "Chart.yaml"), encoding="utf-8") as f:
+            hc = f.read()
+        with open(os.path.join(bchart, "Chart.yaml"), encoding="utf-8") as f:
+            bc = f.read()
+        strip = lambda t: [l for l in t.splitlines() if not l.startswith("version:")]
+        check("R0 Chart.yaml differs from the base in version only", strip(hc) == strip(bc))
+        # The chart version is in every helm.sh/chart label, so the base takes the head's.
+        with open(os.path.join(bchart, "Chart.yaml"), "w", encoding="utf-8") as f:
+            f.write(hc)
+        for label, layer in (("no overlay", {}), ("overlay", {"realmUsersJson": OV})):
+            rc_a, a = raw(CHART, layer)
+            rc_a2, a2 = raw(CHART, layer)
+            rc_b, b = raw(bchart, layer)
+            if rc_a or rc_a2 or rc_b:
+                check("R0 %s: the head and base render" % label, False, "rc %d %d %d" % (rc_a, rc_a2, rc_b))
+                continue
+            da, da2, db = by_source(a), by_source(a2), by_source(b)
+            # Documents that differ between two renders of the same chart are generated
+            # values. They are compared with their values blanked, and named.
+            gen = sorted(k for k in da if da.get(k) != da2.get(k))
+            gen_ok = all(yaml.safe_load(da[k]).get("kind") == "Secret" for k in gen)
+            check("R0 %s: only generated credentials differ between two renders (%d: %s)"
+                  % (label, len(gen), ", ".join(gen)), gen_ok)
+            diff = [k for k in sorted(set(da) | set(db))
+                    if (blank_values(da[k]) != blank_values(db[k]) if k in gen and k in db else da.get(k) != db.get(k))]
+            check("R0 %s: the render equals the base's, byte for byte (%d documents, %d with values blanked)"
+                  % (label, len(da), len(gen)), not diff, "differs: %s" % ", ".join(diff))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 for label, layer in (("no overlay", {}), ("overlay", {"realmUsersJson": OV})):
     docs, err = render(layer)
