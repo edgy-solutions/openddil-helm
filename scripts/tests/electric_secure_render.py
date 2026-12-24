@@ -5,6 +5,7 @@ Runs `helm template` through a pipe and parses the YAML in memory: no render
 is ever written to disk. Failures name kind/name/field only, never values.
 Exit 0 when every case passes, 1 otherwise.
 """
+import copy
 import json
 import os
 import shutil
@@ -286,6 +287,27 @@ def t5():
     case("T5 guard (releasability off)", p)
 
 
+def pane_admits_every_pep(docs, np):
+    """Every PEP given the pane URL is admitted; no other Deployment is."""
+    p = []
+    ing = np["spec"].get("ingress") or []
+    if len(ing) != 1:
+        return ["egress-pane policy: %d ingress rules, want 1" % len(ing)]
+    sels = [(f.get("podSelector") or {}).get("matchLabels") or {} for f in ing[0].get("from") or []]
+    pod_labels = {d["metadata"]["name"]: d["spec"]["template"]["metadata"]["labels"]
+                  for d in docs if d.get("kind") == "Deployment"}
+    callers = {n for n, (_, c) in peps(docs).items() if "OPENDDIL_EGRESS_PANE_URL" in envmap(c)}
+    if not any(n.startswith(REL + "-tier-pep-") for n in callers):
+        p.append("egress-pane policy: no tier PEP has the pane URL (nothing to check)")
+    for n, labels in pod_labels.items():
+        admitted = any(matches(labels, s) for s in sels)
+        if n in callers and not admitted:
+            p.append("egress-pane policy: %s has the pane URL but is not admitted" % n)
+        if n not in callers and admitted:
+            p.append("egress-pane policy: %s is admitted but is not a pane caller" % n)
+    return p
+
+
 def t6():
     docs = must_render(BASE + ["--set", "releasability.lockDownElectric=true"])
     p = []
@@ -296,6 +318,8 @@ def t6():
         p.append("no tier Electric policy")
     if REL + "-egress-pane-pep-only" not in nps:
         p.append("egress-pane policy missing")
+    else:
+        p += pane_admits_every_pep(docs, nps[REL + "-egress-pane-pep-only"])
     for n, (key, c) in electric_deploys(docs).items():
         env = envmap(c)
         if env.get("ELECTRIC_INSECURE", {}).get("value") != "true" or "ELECTRIC_SECRET" in env:
@@ -308,6 +332,119 @@ def t6():
     if direct_test_pod(docs):
         p.append("direct electric test pod rendered")
     case("T6 lockDownElectric alone", p)
+
+
+def pane_selectors(np):
+    """The label map of each pod selector the egress-pane policy admits."""
+    ing = np["spec"].get("ingress") or [{}]
+    return [(f.get("podSelector") or {}).get("matchLabels") or {} for f in ing[0].get("from") or []]
+
+
+def labels_text(sel):
+    return ",".join("%s=%s" % kv for kv in sorted(sel.items()))
+
+
+def tier_peps(docs):
+    pre = REL + "-tier-pep-"
+    return sorted(n[len(pre):] for n in named(docs, "Deployment") if n.startswith(pre))
+
+
+def t6_scoped_problems(docs, want_tiers):
+    """The pane policy has one ingress rule, admitting the hub PEP and exactly
+    the tier PEPs that render.
+
+    T6 checks only pods that render, so a selector for a tier PEP that does not
+    render would pass it; this compares the selector list itself. The selectors
+    are read from the one rule, so a second rule would go unread: its count is
+    checked first.
+    """
+    p = []
+    nps = named(docs, "NetworkPolicy")
+    np = nps.get(REL + "-egress-pane-pep-only")
+    if np is None:
+        return ["egress-pane policy missing"]
+    rules = np["spec"].get("ingress") or []
+    if len(rules) != 1:
+        p.append("egress-pane policy: %d ingress rules, want 1" % len(rules))
+    got_tiers = tier_peps(docs)
+    if got_tiers != sorted(want_tiers):
+        p.append("tier PEPs rendered: %s, want %s" % (got_tiers, sorted(want_tiers)))
+    # Every label in each selector is compared, not only the component: a
+    # selector whose other labels (the chart name, or an instance label if
+    # one is added) match no pod admits nothing. The wanted maps are written
+    # here, not taken from the template.
+    sels = pane_selectors(np)
+    want_from = sorted(labels_text({"app.kubernetes.io/name": "openddil-demo",
+                                    "app.kubernetes.io/component": c})
+                       for c in ["pep"] + ["tier-pep-" + t for t in got_tiers])
+    got_from = sorted(labels_text(s) for s in sels)
+    if got_from != want_from:
+        p.append("egress-pane policy admits %s, want %s" % (got_from, want_from))
+    pod_labels = {d["metadata"]["name"]: d["spec"]["template"]["metadata"]["labels"]
+                  for d in docs if d.get("kind") == "Deployment"}
+    for s in sels:
+        comp = s.get("app.kubernetes.io/component", "")
+        n = REL + "-" + comp
+        if n not in pod_labels or not matches(pod_labels[n], s):
+            p.append("egress-pane policy: the selector %s does not match the pods of %s" % (labels_text(s), n))
+    callers = sorted(n for n, (_, c) in peps(docs).items() if "OPENDDIL_EGRESS_PANE_URL" in envmap(c))
+    want_callers = sorted([REL + "-pep"] + [REL + "-tier-pep-" + t for t in got_tiers])
+    if callers != want_callers:
+        p.append("pane callers %s, want %s" % (callers, want_callers))
+    return p
+
+
+def scoped_render(args):
+    return must_render(BASE + ["--set", "releasability.lockDownElectric=true"] + args)
+
+
+SCOPED = (
+    ("T6b lockDownElectric over a tierNode.tiers subset",
+     ["--set", "tierNode.tiers={edge-02,region-west}"], ["edge-02", "region-west"]),
+    ("T6c lockDownElectric with tierNode.enabled false",
+     ["--set", "tierNode.enabled=false"], []),
+    ("T6d lockDownElectric with tierNode.enabled false and tierNode.tiers listed",
+     ["--set", "tierNode.enabled=false", "--set", "tierNode.tiers={edge-02,region-west}"], []),
+)
+
+
+def t6_scoped(i):
+    name, args, want_tiers = SCOPED[i]
+    case(name, t6_scoped_problems(scoped_render(args), want_tiers))
+
+
+def t6b():
+    t6_scoped(0)
+
+
+def t6c():
+    t6_scoped(1)
+
+
+def t6d():
+    t6_scoped(2)
+
+
+def t6p():
+    """A second ingress rule planted in the pane policy fails each scoped case.
+
+    The plant is made on a copy of the parsed render, not in a template: it
+    proves the scoped check reads the rule count, whatever the chart does.
+    """
+    p = []
+    want = "egress-pane policy: 2 ingress rules, want 1"
+    for name, args, want_tiers in SCOPED:
+        docs = copy.deepcopy(scoped_render(args))
+        np = named(docs, "NetworkPolicy").get(REL + "-egress-pane-pep-only")
+        if np is None:
+            p.append("%s: egress-pane policy missing, nothing to plant in" % name.split()[0])
+            continue
+        np["spec"].setdefault("ingress", []).append({"from": [{"podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "openddil-demo", "app.kubernetes.io/component": "planted"}}}]})
+        got = t6_scoped_problems(docs, want_tiers)
+        if want not in got:
+            p.append("%s with a planted second rule: not failed on the rule count (%s)" % (name.split()[0], got))
+    case("T6p a planted second pane ingress rule fails T6b, T6c and T6d", p)
 
 FLAG = "ELECTRIC_ENABLE_INTEGRATION_TESTING"
 ALLOW = ["--set", "electric.allowShapeDeletion=true"]
@@ -517,6 +654,6 @@ def t12():
 
 
 if __name__ == "__main__":
-    for t in (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17):
+    for t in (t1, t2, t3, t4, t5, t6, t6b, t6c, t6d, t6p, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17):
         t()
     sys.exit(0 if all(RESULTS) else 1)
