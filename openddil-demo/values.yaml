@@ -1881,9 +1881,11 @@ tierNode:
   #                  one Secret key holds the credential both sides share: the
   #                  identity provider sends it and the ancestor's client
   #                  checks it, so both read this name and key. The render
-  #                  fails on a parent without a replica, an empty or non-https
-  #                  issuer, a missing Secret name or key, an issuer that is
-  #                  no tier's, or one that is not the nearest ancestor's.
+  #                  fails on a parent that is set but empty, a parent without
+  #                  a replica, an empty or non-https issuer, a missing Secret
+  #                  name or key, an issuer that is no tier's or not the
+  #                  nearest ancestor's, a tier publicOrigin that is not
+  #                  https, or two equal client ids in one realm.
   #
   # NOTE the shape fields are read as SHAPE, never as name: nothing branches
   # on `id`. That is what makes a fourth tier render with no code change —

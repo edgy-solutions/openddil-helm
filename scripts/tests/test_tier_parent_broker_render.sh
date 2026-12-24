@@ -10,11 +10,14 @@
 # import case needs; none holds a rendered secret.
 #
 # Cases:
-#   1. a release with no parent renders what the base commit rendered: the
-#      default render byte for byte, and a replica-on render with no parent,
-#      where the only differences are the import script text a tier Keycloak
-#      ConfigMap carries and the checksum/policy annotation that hashes it.
-#   2. a to h: each declared-parent mistake fails the render, naming the tier.
+#   1. a release with no parent renders none of the broker's objects: the
+#      default render and a replica-on render with no parent hold no
+#      tier-broker.json key, no broker env and no broker marker; the same
+#      check fails on a render that declares parents, naming all three.
+#   2. a to n: each declared-parent mistake fails the render, naming the
+#      tier: a parent set but empty or null, a missing issuer, two equal
+#      client ids in the root realm or in a tier's realm, and a child whose
+#      own origin is not https among them.
 #   3. the root ancestor: the broker client, the guard and the sed line, and
 #      the credential env of the child that brokers through the root.
 #   4. a replica ancestor and its child: the client list, every field of the
@@ -23,7 +26,8 @@
 #      input; with it, the clients, provider, mappers, flow and protocol
 #      mapper, no placeholder; a bad credential and a bundle that already
 #      carries flows are refused.
-#   6. red: cases 2 to 4 all FAIL on the base commit's chart.
+#   6. red: cases 2 to 4 all FAIL on the base commit's chart. Cases 5i and 6
+#      use the base commit, so a shallow checkout skips them and says so.
 # ===========================================================================
 set -u
 
@@ -68,21 +72,37 @@ A_SKEY=client-secret
 A_PARENT_LINE=""
 NOPARENT=""
 B_ISSUER=https://root.example.test/idp/realms/openddil
+#   RA_ID names region-a's tier; A_RAW replaces edge-a's whole parent block
+#   ("none" leaves it out); A_NOISSUER=1 leaves its issuer line out;
+#   EXTRA_REGION adds a region with that id; TIER_SCHEME is every tier's
+#   origin scheme; TLS="" leaves the root ingress without a TLS block.
+RA_ID=region-a
+A_RAW=""
+A_NOISSUER=""
+EXTRA_REGION=""
+TIER_SCHEME=https
+TLS=1
 fixture() {
-  local out="$1" apar="" bpar=""
+  local out="$1" apar="" bpar="" aiss="" extra="" ingress=""
+  [ -z "$TLS" ] || ingress="ingress:
+  tls:
+    - secretName: fixture-tls
+      hosts: [openddil.local]"
+  [ -n "$A_NOISSUER" ] || aiss="
+        issuer: \"$A_ISSUER\""
+  [ -z "$EXTRA_REGION" ] || extra="  - id: $EXTRA_REGION
+    publicOrigin: $TIER_SCHEME://$EXTRA_REGION.example.test"
   if [ -z "$NOPARENT" ]; then
-    apar="      parent:
-        issuer: \"$A_ISSUER\"
+    apar="      parent:$aiss
         existingSecret: { name: \"$A_SNAME\", key: \"$A_SKEY\" }"
+    [ -z "$A_RAW" ] || apar="$A_RAW"
+    [ "$A_RAW" != none ] || apar=""
     bpar="      parent:
         issuer: \"$B_ISSUER\"
         existingSecret: { name: broker-edge-b, key: client-secret }"
   fi
   cat > "$out" <<EOF
-ingress:
-  tls:
-    - secretName: fixture-tls
-      hosts: [openddil.local]
+$ingress
 tierNode:
   enabled: true
 releasability:
@@ -93,17 +113,18 @@ releasability:
   keycloak:
     enabled: true
 regions:
-  - id: region-a
-    publicOrigin: https://region-a.example.test
+  - id: $RA_ID
+    publicOrigin: $TIER_SCHEME://region-a.example.test
     identity:
       replica: true
   - id: region-b
-    publicOrigin: https://region-b.example.test
+    publicOrigin: $TIER_SCHEME://region-b.example.test
+$extra
 edges:
   - id: edge-a
-    region: region-a
+    region: $RA_ID
     udpPort: 62040
-    publicOrigin: https://edge-a.example.test
+    publicOrigin: $TIER_SCHEME://edge-a.example.test
 $A_PARENT_LINE
     identity:
       replica: $A_REPLICA
@@ -111,7 +132,7 @@ $apar
   - id: edge-b
     region: region-b
     udpPort: 62041
-    publicOrigin: https://edge-b.example.test
+    publicOrigin: $TIER_SCHEME://edge-b.example.test
     identity:
       replica: true
 $bpar
@@ -119,7 +140,8 @@ EOF
 }
 reset_fixture() { A_REPLICA=true; A_ISSUER=https://region-a.example.test/idp/realms/openddil
   A_SNAME=broker-edge-a; A_SKEY=client-secret; A_PARENT_LINE=""; NOPARENT=""
-  B_ISSUER=https://root.example.test/idp/realms/openddil; }
+  B_ISSUER=https://root.example.test/idp/realms/openddil
+  RA_ID=region-a; A_RAW=""; A_NOISSUER=""; EXTRA_REGION=""; TIER_SCHEME=https; TLS=1; }
 
 # render <chart> <values> <extractor args...> : render piped into the extractor.
 render_to() {
@@ -143,38 +165,49 @@ case_2f() { reset_fixture; A_ISSUER=https://nowhere.example.test/idp/realms/open
 # The root's issuer is a tier's, but region-a is edge-a's nearest.
 case_2g() { reset_fixture; A_ISSUER=https://root.example.test/idp/realms/openddil; fixture "$TMP/fx.yaml"; refusal "$1" edge-a "is not the nearest ancestor region-a"; }
 case_2h() { reset_fixture; A_PARENT_LINE="    parent: ghost-tier"; fixture "$TMP/fx.yaml"; refusal "$1" edge-a "the ancestor walk reached \"ghost-tier\""; }
+# A parent key that is there but empty, or null, is not read as no parent.
+case_2i() { reset_fixture; A_RAW="      parent: {}"; fixture "$TMP/fx.yaml"; refusal "$1" edge-a "identity.parent is set but is not a map"; }
+case_2j() { reset_fixture; A_RAW="      parent: null"; fixture "$TMP/fx.yaml"; refusal "$1" edge-a "identity.parent is set but is not a map"; }
+# A map with a secret reference and no issuer line.
+case_2k() { reset_fixture; A_NOISSUER=1; fixture "$TMP/fx.yaml"; refusal "$1" edge-a "identity.parent.issuer is empty or missing"; }
+# Tier broker-edge-b's client and edge-b's broker client share an id in the
+# root realm, where edge-b brokers.
+case_2l() { reset_fixture; EXTRA_REGION=broker-edge-b; fixture "$TMP/fx.yaml"; refusal "$1" edge-b "is given twice in the root realm: by the client of tier broker-edge-b and by the broker client of tier edge-b"; }
+# Region broker-edge-a's own client and edge-a's broker client share an id
+# in that region's realm.
+case_2m() { reset_fixture; RA_ID=broker-edge-a; fixture "$TMP/fx.yaml"; refusal "$1" edge-a "is given twice in tier broker-edge-a's realm: by the client of tier broker-edge-a and by the broker client of tier edge-a"; }
+# The root ancestor's client for edge-b redirects to edge-b's origin. With
+# no TLS block on the root ingress the scheme check takes http tiers, while
+# the root's issuer stays https; edge-a's parent is left out, since its
+# issuer would follow region-a onto http.
+case_2n() { reset_fixture; TLS=""; TIER_SCHEME=http; A_RAW=none; fixture "$TMP/fx.yaml"; refusal "$1" edge-b "needs the tier's publicOrigin to start with https://"; }
 
 # ---- cases 3 and 4: the render holds the wiring
 case_3() { reset_fixture; fixture "$TMP/fx.yaml"; render_to "$1" "$TMP/fx.yaml" assert-root >"$TMP/c3.out"; }
 case_4() { reset_fixture; fixture "$TMP/fx.yaml"; render_to "$1" "$TMP/fx.yaml" assert-replica >"$TMP/c4.out"; }
 
-# ---- case 1: a release with no parent is unchanged -------------------------
-if [ -n "$BASE_CHART" ]; then
-  # Two failed renders hash alike, so an empty render never counts as equal.
-  empty="$(printf '' | sha256sum | cut -d' ' -f1)"
-  a="$(helm template t "$CHART" 2>/dev/null | sha256sum | cut -d' ' -f1)"
-  b="$(helm template t "$BASE_CHART" 2>/dev/null | sha256sum | cut -d' ' -f1)"
-  ok "1a default render equals the base commit's" "$([ "$a" != "$empty" ] && [ "$a" = "$b" ] && echo 0 || echo 1)" "new=$a base=$b"
-
-  reset_fixture; NOPARENT=1; fixture "$TMP/fx0.yaml"
-  a="$(render_to "$CHART" "$TMP/fx0.yaml" strip | sha256sum | cut -d' ' -f1)"
-  b="$(render_to "$BASE_CHART" "$TMP/fx0.yaml" strip | sha256sum | cut -d' ' -f1)"
-  ok "1b replica-on, no parent: equal but for the import script text and the tier Keycloak checksum/policy" \
-    "$([ "$a" != "$empty" ] && [ "$a" = "$b" ] && echo 0 || echo 1)" "new=$a base=$b"
-  na="$(render_to "$CHART" "$TMP/fx0.yaml" annotation t-tier-keycloak-edge-a)"
-  nb="$(render_to "$BASE_CHART" "$TMP/fx0.yaml" annotation t-tier-keycloak-edge-a)"
-  ok "1c that annotation does move (the import script is hashed into it)" \
-    "$([ -n "$na" ] && [ -n "$nb" ] && [ "$na" != "$nb" ] && echo 0 || echo 1)" "new=$na base=$nb"
-  ra="$(render_to "$CHART" "$TMP/fx0.yaml" annotation t-keycloak)"
-  rb="$(render_to "$BASE_CHART" "$TMP/fx0.yaml" annotation t-keycloak)"
-  ok "1d the root Keycloak annotation does not" "$([ -n "$ra" ] && [ "$ra" = "$rb" ] && echo 0 || echo 1)" "new=$ra base=$rb"
-else
-  echo "SKIP 1: base commit $BASE_REF not present (shallow checkout); not counted as a pass"
-  SKIPPED=$((SKIPPED + 1))
-fi
+# ---- case 1: a release with no parent renders none of the broker ---------
+# A failed render gives the extractor nothing to read, so each case also
+# requires the render itself to succeed.
+absent_on() {  # $1 = values file or "", $2 = output file; rc of the extractor
+  local r
+  r="$(helm template t "$CHART" ${1:+-f "$1"} 2>/dev/null)" || { echo "bad render failed" > "$2"; return 3; }
+  printf '%s\n' "$r" | "$PY" -I "$EXTRACT" absent > "$2"
+}
+absent_on "" "$TMP/c1a.out"; rc=$?
+ok "1a default render: no broker key, env or marker" "$rc" "$(grep '^bad' "$TMP/c1a.out" | tr '\n' ';')"
+reset_fixture; NOPARENT=1; fixture "$TMP/fx0.yaml"
+absent_on "$TMP/fx0.yaml" "$TMP/c1b.out"; rc=$?
+ok "1b replica-on, no parent: no broker key, env or marker" "$rc" "$(grep '^bad' "$TMP/c1b.out" | tr '\n' ';')"
+# The same check must fail where parents are declared, on all three counts.
+reset_fixture; fixture "$TMP/fx1.yaml"
+absent_on "$TMP/fx1.yaml" "$TMP/c1c.out"; rc=$?
+n="$(grep -c -E '^bad no (ConfigMap key tier-broker.json|broker env in any pod|broker marker in a ConfigMap value or command) \(' "$TMP/c1c.out")"
+ok "1c with parents declared the check fails on key, env and marker" \
+  "$([ "$rc" = 1 ] && [ "$n" = 3 ] && echo 0 || echo 1)" "rc=$rc bad=$n"
 
 # ---- cases 2 to 4 on the new chart -----------------------------------------
-CASES="2a 2b 2c 2d 2e 2f 2g 2h 3 4"
+CASES="2a 2b 2c 2d 2e 2f 2g 2h 2i 2j 2k 2l 2m 2n 3 4"
 for c in $CASES; do
   if "case_$c" "$CHART"; then ok "case $c" 0 ""; else
     detail=""

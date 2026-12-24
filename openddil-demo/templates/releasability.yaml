@@ -839,6 +839,8 @@ data:
 {{- if $root.Values.releasability.oidc.enabled }}
 {{- include "openddil.keycloakExternalClients" $root }}
 {{- end }}
+{{- /* No two clients in one realm, root or tier, share a client id. */ -}}
+{{- include "openddil.realmClientIdsValidate" $root }}
 {{- /* One client per child tier that brokers its sign-in through the root. */ -}}
 {{- include "openddil.keycloakBrokerClients" (dict "ancestor" (default "root" $root.Values.tierNode.rootId) "root" $root) }}
 

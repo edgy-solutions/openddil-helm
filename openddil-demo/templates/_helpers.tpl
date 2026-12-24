@@ -1090,23 +1090,29 @@ issuer>} of the nearest ancestor that runs an issuer: the first tier up the
 parent chain with a replica Keycloak, or the root when the chain reaches it.
 The declared issuer must equal that ancestor's issuer exactly; a tier that is
 no ancestor, or a farther one, would let this tier trust a realm that does not
-hold its client. The render fails, naming the tier, on a parent without a
-replica, an empty or non-https issuer, a missing secret reference, an issuer
+hold its client. The render fails, naming the tier, on a parent that is set
+but empty, null or not a map, a parent without a replica, an empty, missing
+or non-https issuer, a missing secret reference, a tier publicOrigin that is
+not https (the ancestor's client for this tier redirects there), an issuer
 that is no tier's, an issuer that is not the nearest ancestor's, and a parent
 chain that leaves the tier list or does not end.
 */}}
 {{- define "openddil.tierParentBroker" -}}
 {{- $tier := .tier -}}
 {{- $root := .root -}}
-{{- $declared := (default dict $tier.identity).parent -}}
-{{- if $declared -}}
+{{- $ident := default dict $tier.identity -}}
+{{- $declared := get $ident "parent" -}}
+{{- if hasKey $ident "parent" -}}
+{{- if not (and (kindIs "map" $declared) $declared) -}}{{- fail (printf "tier %s: identity.parent is set but is not a map with an issuer and an existingSecret; give both, or leave identity.parent out" $tier.id) -}}{{- end -}}
 {{- $es := default dict $declared.existingSecret -}}
 {{- $issuer := toString (default "" $declared.issuer) -}}
 {{- if ne (include "openddil.tierIdentityReplica" (dict "tier" $tier "root" $root)) "true" -}}{{- fail (printf "tier %s: identity.parent needs identity.replica: true, because the parent identity provider lives in this tier's own Keycloak" $tier.id) -}}{{- end -}}
-{{- if not $issuer -}}{{- fail (printf "tier %s: identity.parent.issuer is empty" $tier.id) -}}{{- end -}}
+{{- if not $issuer -}}{{- fail (printf "tier %s: identity.parent.issuer is empty or missing" $tier.id) -}}{{- end -}}
 {{- if not (hasPrefix "https://" $issuer) -}}{{- fail (printf "tier %s: identity.parent.issuer %q must start with https://" $tier.id $issuer) -}}{{- end -}}
 {{- if not $es.name -}}{{- fail (printf "tier %s: identity.parent.existingSecret.name is empty" $tier.id) -}}{{- end -}}
 {{- if not $es.key -}}{{- fail (printf "tier %s: identity.parent.existingSecret.key is empty" $tier.id) -}}{{- end -}}
+{{- $origin := toString (default "" $tier.publicOrigin) -}}
+{{- if not (hasPrefix "https://" $origin) -}}{{- fail (printf "tier %s: identity.parent needs the tier's publicOrigin to start with https:// (it is %q), because the ancestor's client for this tier redirects there" $tier.id $origin) -}}{{- end -}}
 {{- $kc := $root.Values.releasability.keycloak -}}
 {{- $rootId := default "root" $root.Values.tierNode.rootId -}}
 {{- $tiers := include "openddil.tierList" $root | fromYamlArray -}}
@@ -2750,6 +2756,61 @@ already carries (the PEP clients, the tier clients, the picture service clients)
 {{- if hasKey $seen $c.clientId -}}{{- fail (printf "releasability.keycloak.externalClients[%d]: duplicate clientId %q" $i $c.clientId) -}}{{- end -}}
 {{- if hasKey $taken $c.clientId -}}{{- fail (printf "releasability.keycloak.externalClients[%d] (%s): clientId collides with an existing realm client" $i $c.clientId) -}}{{- end -}}
 {{- $_ := set $seen $c.clientId true -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.realmClientIdsValidate -- fail the render when two clients in one
+realm would carry the same client id, naming both. Emits nothing. Takes $.
+The realms are the root's (the bundle realm's PEP client, the PEP client the
+release names, every tier client keycloakTierClients renders, the picture
+service clients, the external clients, and the broker clients of the root's
+own children) and each replica tier's (its own client and the broker clients
+of the tiers that broker through it, as tier-realm-import.py assembles them).
+A tier id that begins with "broker-" can make a tier client's id equal to a
+broker client's: tier broker-x's client and tier x's broker client are both
+<clientId>-broker-x.
+*/}}
+{{- define "openddil.realmClientIdsValidate" -}}
+{{- $root := . -}}
+{{- $oidc := $root.Values.releasability.oidc -}}
+{{- $rootId := default "root" $root.Values.tierNode.rootId -}}
+{{- $tiers := include "openddil.tierList" $root | fromYamlArray -}}
+{{- $r := list (list "openddil-pep" "the bundle realm's PEP client") -}}
+{{- if ne (toString $oidc.clientId) "openddil-pep" -}}{{- $r = append $r (list (toString $oidc.clientId) "releasability.oidc.clientId") -}}{{- end -}}
+{{- range $t := $tiers -}}
+{{- if and $oidc.enabled (include "openddil.isTierManaged" (dict "id" $t.id "root" $root)) $t.publicOrigin -}}
+{{- $r = append $r (list (include "openddil.tierClientId" (dict "id" $t.id "root" $root)) (printf "the client of tier %s" $t.id)) -}}
+{{- end -}}
+{{- end -}}
+{{- if $root.Values.picture.enabled -}}
+{{- range $i, $p := $root.Values.picture.serviceClients -}}{{- $r = append $r (list (toString (default "" $p.clientId)) (printf "picture.serviceClients[%d]" $i)) -}}{{- end -}}
+{{- end -}}
+{{- if $oidc.enabled -}}
+{{- range $i, $c := $root.Values.releasability.keycloak.externalClients -}}{{- $r = append $r (list (toString (default "" $c.clientId)) (printf "releasability.keycloak.externalClients[%d]" $i)) -}}{{- end -}}
+{{- end -}}
+{{- range $c := (include "openddil.tierBrokerChildren" (dict "ancestor" $rootId "root" $root) | fromJsonArray) -}}
+{{- $r = append $r (list (include "openddil.tierBrokerClientId" (dict "id" $c.id "root" $root)) (printf "the broker client of tier %s" $c.id)) -}}
+{{- end -}}
+{{- $realms := list (list "the root realm" $r) -}}
+{{- range $t := $tiers -}}
+{{- if eq (include "openddil.tierIdentityReplica" (dict "tier" $t "root" $root)) "true" -}}
+{{- $tr := list (list (include "openddil.tierClientId" (dict "id" $t.id "root" $root)) (printf "the client of tier %s" $t.id)) -}}
+{{- range $c := (include "openddil.tierBrokerChildren" (dict "ancestor" $t.id "root" $root) | fromJsonArray) -}}
+{{- $tr = append $tr (list (include "openddil.tierBrokerClientId" (dict "id" $c.id "root" $root)) (printf "the broker client of tier %s" $c.id)) -}}
+{{- end -}}
+{{- $realms = append $realms (list (printf "tier %s's realm" $t.id) $tr) -}}
+{{- end -}}
+{{- end -}}
+{{- range $realm := $realms -}}
+{{- $owner := dict -}}
+{{- range $e := index $realm 1 -}}
+{{- $id := index $e 0 -}}
+{{- if $id -}}
+{{- if hasKey $owner $id -}}{{- fail (printf "client id %q is given twice in %s: by %s and by %s" $id (index $realm 0) (get $owner $id) (index $e 1)) -}}{{- end -}}
+{{- $_ := set $owner $id (index $e 1) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end }}
 

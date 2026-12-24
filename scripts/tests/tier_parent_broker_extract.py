@@ -15,6 +15,10 @@ Run with `python3 -I`:
       checksum/policy annotation, in a canonical order, for hashing
   tier_parent_broker_extract.py annotation <deployment-name>
       that deployment's checksum/policy value
+  tier_parent_broker_extract.py absent
+      one `ok`/`bad` line for each kind of object the parent broker
+      adds (the tier-broker.json key, the broker env, the broker markers
+      in ConfigMap values and command lines); rc 1 when any is present
   tier_parent_broker_extract.py assert-root
   tier_parent_broker_extract.py assert-replica
       one `ok <what>` or `bad <what>` line per assertion; rc 1 on any bad
@@ -214,6 +218,57 @@ def strip(ds):
     sys.stdout.write(yaml.safe_dump_all(ds, sort_keys=True))
 
 
+POD_KINDS = ("Deployment", "StatefulSet", "DaemonSet", "Job")
+BROKER_ENV = ("OPENDDIL_TIER_BROKER", "OPENDDIL_PARENT_CLIENT_SECRET", "OPENDDIL_BROKER_CLIENT_SECRET_")
+BROKER_TEXT = BROKER_ENV + (
+    "__BROKER_CLIENT_SECRET_",
+    "__PARENT_CLIENT_SECRET__",
+    "Tier identity broker (",
+    "/broker/parent/endpoint",
+    "openddil-parent-link",
+)
+
+
+def containers(d):
+    pod = d["spec"]["template"]["spec"]
+    return pod.get("initContainers", []) + pod.get("containers", [])
+
+
+def absent(ds):
+    """Fails when any object the parent broker adds is in the render: a
+    ConfigMap key tier-broker.json, a broker env name in any pod, or a broker
+    marker in a ConfigMap value or a container command line. The import
+    script's own text is left out, because it ships whether or not a parent
+    is declared."""
+    check, finish = checker()
+    keys, envs, texts = [], [], []
+    for d in ds:
+        name = d["metadata"]["name"]
+        if d["kind"] == "ConfigMap":
+            data = d.get("data") or {}
+            if "tier-broker.json" in data:
+                keys.append(name)
+            for k, v in data.items():
+                if k == "tier-realm-import.py":
+                    continue
+                for m in BROKER_TEXT:
+                    if m in str(v):
+                        texts.append("%s/%s: %s" % (name, k, m))
+        elif d["kind"] in POD_KINDS:
+            for c in containers(d):
+                for e in c.get("env", []) or []:
+                    if e["name"].startswith(BROKER_ENV):
+                        envs.append("%s/%s: %s" % (name, c["name"], e["name"]))
+                line = "\n".join(str(x) for x in (c.get("command") or []) + (c.get("args") or []))
+                for m in BROKER_TEXT:
+                    if m in line:
+                        texts.append("%s/%s command: %s" % (name, c["name"], m))
+    check("no ConfigMap key tier-broker.json%s" % (" (in %s)" % ", ".join(keys) if keys else ""), not keys)
+    check("no broker env in any pod%s" % (" (%s)" % "; ".join(sorted(set(envs))) if envs else ""), not envs)
+    check("no broker marker in a ConfigMap value or command%s" % (" (%s)" % "; ".join(sorted(set(texts))) if texts else ""), not texts)
+    finish()
+
+
 def check_import(out_path, summary_path):
     """Checks the realm tier-realm-import.py wrote for a tier that has one
     child client and a parent, and the summary it printed. Prints the defects
@@ -275,12 +330,14 @@ def main(argv):
         print(dep["spec"]["template"]["metadata"]["annotations"]["checksum/policy"])
     elif mode == "strip":
         strip(ds)
+    elif mode == "absent":
+        absent(ds)
     elif mode == "assert-root":
         assert_root(ds)
     elif mode == "assert-replica":
         assert_replica(ds)
     else:
-        sys.exit("usage: tier_parent_broker_extract.py cm|annotation|strip|assert-root|assert-replica|merge")
+        sys.exit("usage: tier_parent_broker_extract.py cm|annotation|strip|absent|assert-root|assert-replica|merge")
 
 
 if __name__ == "__main__":
