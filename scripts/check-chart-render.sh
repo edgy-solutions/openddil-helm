@@ -913,7 +913,11 @@ print(f"  brokers: {len(broker_ids)}, topic-init Jobs: {len(job_ids)}, common sp
 sys.exit(1 if bad else 0)
 '; }
 
-for variant in "default:" "default-upgrade:--is-upgrade" "tiernode-all:--set tierNode.enabled=true" "tiernode-subset:--set tierNode.enabled=true --set tierNode.tiers={edge-01\\,edge-03}"; do
+# The subset names two tiers as two list entries. An escaped comma makes one
+# entry, the text "edge-01,edge-03", which is no tier id: the render used to
+# ignore it and build no tier node, so this variant tested no subset, and
+# the render now refuses it.
+for variant in "default:" "default-upgrade:--is-upgrade" "tiernode-all:--set tierNode.enabled=true" "tiernode-subset:--set tierNode.enabled=true --set tierNode.tiers={edge-01,edge-03}"; do
   vname="${variant%%:*}"
   vargs="${variant#*:}"
   # shellcheck disable=SC2086
@@ -3270,6 +3274,205 @@ g20_bad "elevationUrl without a 16-hex hash" "frontend.terrain.elevationUrl must
 g20_bad "waterUrl with a different hash" "frontend.terrain.waterUrl must carry the same bundle hash" "$(g20_body "    elevationUrl: \"$g20_ok\"" '    waterUrl: "/deployment-overlay/terrain/fedcba9876543210/water.json"' ", tag: t")"
 g20_bad "no tag and no digest" "frontend.terrain.image.tag or frontend.terrain.image.digest" "$(g20_body "    elevationUrl: \"$g20_ok\"" "" "")"
 rm -f "$g20_vals"
+
+# --- guard 31: every broker address names a broker the render has ----------
+# A region's parent defaults to the root node id ("root"), which is no tier.
+# With tierNode.tiers empty, openddil.isTierManaged answered "true" for any
+# id, so effectiveParent took "root" for a managed parent and each region's
+# uplink, and with link control its proxy, dialled t-redpanda-root, a
+# Service that never renders. Nothing failed at render time; the relay would
+# have retried a name that does not resolve. Checked here: every
+# <host>:<port> whose host names a redpanda broker, and every env value that
+# is exactly such a host, must be a Service in the same render. Secrets are
+# skipped and never printed. Hosts carry the release prefix "t-" of render().
+echo
+echo "guard 31: every broker address names a rendered broker Service"
+g31_py='
+import sys, re, yaml
+ADDR = re.compile(r"(?<![\w/.-])(t-[a-z0-9-]*redpanda[a-z0-9-]*)(?:\.[a-z0-9.-]+)?:\d+")
+HOST = re.compile(r"t-[a-z0-9-]*redpanda[a-z0-9-]*")
+svcs, refs = set(), []
+def envs(spec):
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        for e in c.get("env") or []:
+            v = e.get("value")
+            if isinstance(v, str) and HOST.fullmatch(v):
+                yield c.get("name"), e.get("name"), v
+for d in yaml.safe_load_all(sys.stdin):
+    if not d: continue
+    kind, name = d.get("kind"), d["metadata"]["name"]
+    if kind == "Service": svcs.add(name)
+    if kind == "Secret": continue
+    for m in ADDR.finditer(yaml.safe_dump(d)):
+        refs.append((m.group(1), "%s/%s names %s" % (kind, name, m.group(0))))
+    spec = ((d.get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c, e, v in envs(spec):
+        refs.append((v, "%s/%s container %s env %s=%s" % (kind, name, c, e, v)))
+if not refs:
+    print("  FAIL [%s]: the render names no broker address -- this guard proved nothing" % sys.argv[1])
+    sys.exit(1)
+bad = sorted({w for h, w in refs if h not in svcs})
+for w in bad:
+    print("  FAIL [%s]: %s, and the render has no such Service" % (sys.argv[1], w))
+if bad:
+    sys.exit(1)
+print("  ok   [%s]: %d broker address(es), each a rendered Service" % (sys.argv[1], len(refs)))
+'
+render | "$PY" -c "$g31_py" default || fail=1
+render --set tierNode.enabled=true | "$PY" -c "$g31_py" tiernode || fail=1
+render --set tierNode.enabled=true --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-linkcontrol || fail=1
+render --set tierNode.enabled=true --set 'tierNode.tiers={region-east}' | "$PY" -c "$g31_py" tiernode-one-region || fail=1
+render --set tierNode.enabled=true --set cmReports.enabled=true | "$PY" -c "$g31_py" tiernode-cmreports || fail=1
+# The root node is no tier under any spelling: a root node with another id
+# must not send a region to a broker of that name. (A tier list that names
+# the root fails the render; see the refusals at the end of this guard.)
+render --set tierNode.enabled=true --set tierNode.rootId=top | "$PY" -c "$g31_py" tiernode-root-renamed || fail=1
+# Two shapes no line above renders: a list of the edges alone, and the list of
+# every tier with link control (the link control render above has the empty
+# list). The list of every tier is address-checked too, so the comparison
+# below never rests on two renders nobody parsed.
+g31_all='tierNode.tiers={edge-01,edge-02,edge-03,region-east,region-west}'
+render --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,edge-02,edge-03}' | "$PY" -c "$g31_py" tiernode-edges-only || fail=1
+# With the edges alone in the list no region is managed, so every relay goes
+# to hq. The address check cannot see a relay sent to the wrong broker when
+# that broker exists, and a region's broker always does: a helper that
+# ignored the list passed every line of this guard until this one.
+g31_dest_py='
+import sys, yaml
+label, want = sys.argv[1], sys.argv[2]
+seen = []
+for d in yaml.safe_load_all(sys.stdin):
+    if not d or d.get("kind") == "Secret": continue
+    spec = ((d.get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        for e in c.get("env") or []:
+            if e.get("name") == "DEST_HOST":
+                seen.append(("%s/%s" % (d.get("kind"), d["metadata"]["name"]), e.get("value")))
+if len(seen) < 3:
+    print("  FAIL [%s]: %d relay destination(s) in the render, fewer than the three edges -- this check proved nothing" % (label, len(seen)))
+    sys.exit(1)
+bad = ["%s goes to %s" % s for s in seen if s[1] != want]
+for b in bad:
+    print("  FAIL [%s]: %s, not to %s" % (label, b, want))
+if bad:
+    sys.exit(1)
+print("  ok   [%s]: %d relay destination(s), each %s" % (label, len(seen), want))
+'
+render --set tierNode.enabled=true --set 'tierNode.tiers={edge-01,edge-02,edge-03}' | "$PY" -c "$g31_dest_py" tiernode-edges-only-go-to-hq t-redpanda-hq || fail=1
+render --set tierNode.enabled=true --set "$g31_all" | "$PY" -c "$g31_py" tiernode-every-tier || fail=1
+render --set tierNode.enabled=true --set "$g31_all" --set linkControl.enabled=true | "$PY" -c "$g31_py" tiernode-every-tier-linkcontrol || fail=1
+# A region whose parent is an id that is no tier has no broker to dial. It
+# was sent to hq without a word; the render now fails and names the region,
+# the field and the id (see the refusals at the end of this guard).
+g31_orphan=(--set 'regions[0].id=region-east' --set 'regions[0].parent=nowhere' --set 'regions[1].id=region-west')
+# An empty tier list means every derived tier, so it renders exactly what the
+# list naming each of them renders. The ids are the default values' edges and
+# regions. An empty render cannot pass: the shapes above refuse one, and the
+# hash of nothing is refused here.
+g31_none=$(printf '' | sha256sum)
+g31_empty=$(render --set tierNode.enabled=true | sha256sum)
+g31_named=$(render --set tierNode.enabled=true --set "$g31_all" | sha256sum)
+if [ "$g31_empty" = "$g31_none" ] || [ "$g31_named" = "$g31_none" ]; then
+  echo "  FAIL [empty-list-equals-all]: a render came back empty -- this check proved nothing"; fail=1
+elif [ "$g31_empty" = "$g31_named" ]; then
+  echo "  ok   [empty-list-equals-all]: the empty tier list renders the same bytes as the list naming every tier"
+else
+  echo "  FAIL [empty-list-equals-all]: the empty tier list and the list naming every tier render differently"; fail=1
+fi
+# g31_same <label> <what is the same> <args of render one> -- <args of render two>
+# passes when the two renders are the same bytes and neither is empty.
+g31_same() {
+  local label="$1" what="$2"; shift 2
+  local one=() two=() side=one a
+  for a in "$@"; do
+    if [ "$a" = "--" ]; then side=two; elif [ "$side" = one ]; then one+=("$a"); else two+=("$a"); fi
+  done
+  local h1 h2
+  h1=$(render "${one[@]}" | sha256sum); h2=$(render "${two[@]}" | sha256sum)
+  if [ "$h1" = "$g31_none" ] || [ "$h2" = "$g31_none" ]; then
+    echo "  FAIL [$label]: a render came back empty -- this check proved nothing"; fail=1
+  elif [ "$h1" = "$h2" ]; then
+    echo "  ok   [$label]: $what"
+  else
+    echo "  FAIL [$label]: expected the same bytes ($what), and the two renders differ"; fail=1
+  fi
+}
+# The same holds with link control on.
+g31_same empty-list-equals-all-linkcontrol "with link control, the empty tier list renders the same bytes as the list naming every tier" \
+  --set tierNode.enabled=true --set linkControl.enabled=true -- \
+  --set tierNode.enabled=true --set linkControl.enabled=true --set "$g31_all"
+# An id in the tier list that is no tier fails the render and names the id,
+# with tier nodes on or off, the root's id and a region's unknown parent
+# included. It used to be ignored without a word, so a mistyped id dropped
+# that tier's kit and sent the tiers below it to hq. Only the error stream
+# is kept; the render is thrown away.
+g31_refuse() { # LABEL ID [helm args]
+  local label="$1" id="$2" err; shift 2
+  if err=$(helm template t "$CHART" "$@" 2>&1 >/dev/null); then
+    echo "  FAIL [$label]: the render went through with \"$id\" in the tier list"; fail=1
+  elif printf '%s' "$err" | grep -qF "tierNode.tiers names \"$id\", which is no tier"; then
+    echo "  ok   [$label]: the render fails and names \"$id\""
+  else
+    echo "  FAIL [$label]: the render failed, but not naming \"$id\": $(printf '%s' "$err" | head -c 200 | tr '\n' ' ')"; fail=1
+  fi
+}
+g31_refuse unknown-id-refused edge-99 --set tierNode.enabled=true --set 'tierNode.tiers={region-east,edge-99}'
+g31_refuse only-an-unknown-id-refused edge-99 --set tierNode.enabled=true --set 'tierNode.tiers={edge-99}'
+g31_refuse unknown-id-refused-tier-nodes-off edge-99 --set 'tierNode.tiers={edge-99}'
+g31_refuse root-in-list-refused root --set tierNode.enabled=true --set 'tierNode.tiers={region-east,root}'
+g31_refuse unknown-parent-in-list-refused nowhere --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east,nowhere}'
+# The list is held to its shape before its ids: a tierNode.tiers that is not
+# a list, an entry that is not text, and an id named twice each fail and
+# name what they found. A number is refused rather than compared as text: the
+# managed test compares the raw entry, so a number matching an edge id would
+# pass a text comparison and leave that tier unmanaged without a word.
+g31_refuse_text() { # LABEL TEXT [helm args]
+  local label="$1" text="$2" err; shift 2
+  if err=$(helm template t "$CHART" "$@" 2>&1 >/dev/null); then
+    echo "  FAIL [$label]: the render went through"; fail=1
+  elif printf '%s' "$err" | grep -qF "$text"; then
+    echo "  ok   [$label]: the render fails: $text"
+  else
+    echo "  FAIL [$label]: the render failed, but not with \"$text\": $(printf '%s' "$err" | head -c 200 | tr '\n' ' ')"; fail=1
+  fi
+}
+g31_refuse_text tiers-a-text-refused 'tierNode.tiers must be a list of tier ids, and it is a string: "edge-01"' \
+  --set-json 'tierNode.tiers="edge-01"'
+g31_refuse_text tiers-a-map-refused 'tierNode.tiers must be a list of tier ids, and it is a map: {"a":"edge-01"}' \
+  --set-json 'tierNode.tiers={"a":"edge-01"}'
+g31_refuse_text entry-a-number-refused 'tierNode.tiers[0] is 7, which is not text' \
+  --set tierNode.enabled=true --set-string 'edges[0].id=7' --set-json 'tierNode.tiers=[7]'
+g31_refuse_text repeated-id-refused 'tierNode.tiers names "edge-01" twice' \
+  --set tierNode.enabled=true --set-json 'tierNode.tiers=["edge-01","edge-01"]'
+# A parent that names no tier fails, with tier nodes on or off, for a
+# region's parent, an edge's region, an edge's own parent and the parent of
+# an entry in an explicit top-level tiers list alike. (An unknown parent that
+# is also in the tier list fails on the tier list first; see above.)
+g31_refuse_text unknown-parent-refused 'tier "region-east": parent "nowhere" names no tier' \
+  --set tierNode.enabled=true "${g31_orphan[@]}" --set 'tierNode.tiers={region-east}'
+g31_refuse_text unknown-parent-refused-tier-nodes-off 'tier "region-east": parent "nowhere" names no tier' \
+  "${g31_orphan[@]}"
+g31_refuse_text unknown-edge-region-refused 'tier "edge-01": region "nowhere" names no tier' \
+  --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=nowhere' --set 'edges[0].udpPort=62040'
+g31_refuse_text unknown-edge-parent-refused 'tier "edge-01": parent "nowhere" names no tier' \
+  --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=region-east' --set 'edges[0].parent=nowhere' --set 'edges[0].udpPort=62040'
+g31_refuse_text unknown-tiers-parent-refused 'tier "region-east": parent "nowhere" names no tier' \
+  --set tierNode.enabled=true --set-json 'tiers=[{"id":"edge-01","kind":"edge","parent":"region-east"},{"id":"region-east","kind":"region","parent":"nowhere"}]'
+# A parent field naming the tier's own id fails, and so does a loop of
+# parents, naming each tier in it in walk order. A region's own id in its
+# `region` field beside a parent is not read, so it is not a self-parent.
+g31_refuse_text self-parent-refused 'tier "region-east": parent "region-east" is its own id' \
+  --set tierNode.enabled=true --set 'regions[0].id=region-east' --set 'regions[0].parent=region-east' --set 'regions[1].id=region-west'
+g31_refuse_text self-region-refused 'tier "edge-01": region "edge-01" is its own id' \
+  --set tierNode.enabled=true --set 'edges[0].id=edge-01' --set 'edges[0].region=edge-01' --set 'edges[0].udpPort=62040'
+g31_refuse_text two-tier-loop-refused 'tier "region-east": its parents form a loop: region-east -> region-west -> region-east' \
+  --set tierNode.enabled=true --set 'regions[0].id=region-east' --set 'regions[0].parent=region-west' --set 'regions[1].id=region-west' --set 'regions[1].parent=region-east'
+g31_refuse_text three-tier-loop-refused 'tier "edge-01": its parents form a loop: edge-01 -> region-east -> region-west -> edge-01' \
+  --set tierNode.enabled=true --set 'regions[0].id=region-east' --set 'regions[0].parent=region-west' --set 'regions[1].id=region-west' --set 'regions[1].parent=edge-01'
+# Already refused as ids that are no tier; held here so a change to the
+# comparison cannot let them through.
+g31_refuse empty-string-refused "" --set-json 'tierNode.tiers=[""]'
+g31_refuse different-case-refused Edge-01 --set-json 'tierNode.tiers=["Edge-01"]'
 
 echo
 [ "$fail" -eq 0 ] && echo "chart render guards: clean" || echo "chart render guards: FAILED"

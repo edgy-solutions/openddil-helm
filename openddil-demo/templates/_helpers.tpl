@@ -1144,11 +1144,27 @@ home_tiers names an id outside this list.
 {{- toJson $ids -}}
 {{- end }}
 
+{{- /*
+openddil.isTierManaged -- "true" when the id is a configured tier (an entry
+of openddil.tierList) and tierNode.tiers is empty or names it.
+
+AN ID OUTSIDE THE TIER LIST IS NEVER MANAGED. With tierNode.tiers empty this
+used to answer "true" for ANY id, and a region's parent defaults to the root
+node id ("root"), which is no tier and has no broker. effectiveParent then
+took "root" for a managed parent, and every region's uplink dialled
+<release>-redpanda-root, a Service that never renders. Guard 31 in
+scripts/check-chart-render.sh holds every broker address to a rendered
+Service.
+*/ -}}
 {{- define "openddil.isTierManaged" -}}
-{{- if .root.Values.tierNode.enabled -}}
-{{- if empty .root.Values.tierNode.tiers -}}true
-{{- else if has .id .root.Values.tierNode.tiers -}}true
+{{- $id := .id | toString -}}
+{{- $root := .root -}}
+{{- if $root.Values.tierNode.enabled -}}
+{{- $known := false -}}
+{{- range (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- if eq (.id | toString) $id -}}{{- $known = true -}}{{- end -}}
 {{- end -}}
+{{- if and $known (or (empty $root.Values.tierNode.tiers) (has $id $root.Values.tierNode.tiers)) -}}true{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -1236,6 +1252,138 @@ Usage: {{ include "openddil.validateEdgeAttachment" . }}
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
+
+{{/*
+openddil.validateTierList -- render-time guard for `tierNode.tiers`.
+
+Every id in tierNode.tiers must be a tier that openddil.tierList derives:
+each edge and each region, or each entry of `tiers` when that is set. The
+root node is never a tier. An id outside that list used to be ignored
+without a word, so a mistyped id dropped that tier's kit and sent the
+tiers below it to hq. It fails the render instead, and names the id. It is
+checked whether or not tierNode.enabled is set, so a values file cannot
+carry an id that would only fail on the day the switch is turned on.
+
+The list itself is held to its shape first: a tierNode.tiers that is not
+a list, an entry that is not text, and an id named twice each fail and
+name what they found. A number is refused rather than compared in text
+form, because the managed test compares the raw entry and would not match
+it, so the tier would be dropped without a word.
+
+Called unconditionally from hub.yaml.
+*/}}
+{{- define "openddil.validateTierList" -}}
+{{- $known := list -}}
+{{- range (include "openddil.tierList" . | fromYamlArray) -}}
+{{- $known = append $known (.id | toString) -}}
+{{- end -}}
+{{- $tiers := .Values.tierNode.tiers -}}
+{{- if not (or (kindIs "invalid" $tiers) (kindIs "slice" $tiers)) -}}
+{{- fail (printf "tierNode.tiers must be a list of tier ids, and it is a %s: %s" (kindOf $tiers) (toJson $tiers)) -}}
+{{- end -}}
+{{- $seen := list -}}
+{{- range $i, $id := ($tiers | default list) -}}
+{{- if not (kindIs "string" $id) -}}
+{{- fail (printf "tierNode.tiers[%d] is %s, which is not text: write each id in quotes" $i (toJson $id)) -}}
+{{- end -}}
+{{- if has $id $seen -}}
+{{- fail (printf "tierNode.tiers names %q twice" $id) -}}
+{{- end -}}
+{{- $seen = append $seen $id -}}
+{{- if not (has $id $known) -}}
+{{- fail (printf "tierNode.tiers names %q, which is no tier: the tiers are %s (each edge and each region; the root node is never a tier)" $id (join ", " $known)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.validateTierParents -- render-time guard for the field that names
+a tier's parent: a region's `parent`, an edge's `parent` or else its
+`region`, and the `parent` of each `.Values.tiers` entry when that is set.
+
+The parent must be empty, "hq", the root's id (tierNode.rootId, default
+"root", which also means hq), or the id of a tier that openddil.tierList
+derives. Any
+other id has no broker, and openddil.effectiveParent sent that tier's relay
+to hq without a word, so a mistyped parent moved a whole subtree under the
+root. It fails the render instead, and names the tier, the field and the
+id. Like openddil.validateTierList it is checked whether or not
+tierNode.enabled is set.
+
+The same field naming the tier's own id fails too: effectiveParent drops
+a self-parent and sends the tier to hq without a word. So does a loop of
+two or more tiers, each naming the next as its parent: each bridge relays
+up to the next broker and the topics go round. The loop is walked from
+each tier for at most as many steps as there are entries, and the message
+names every tier in it in walk order. Only the field read above is held,
+so a region's `region: <own id>` beside its `parent` is not a self-parent.
+A region whose parent is an edge is not refused: the edge's broker Service
+carries the port a child's bridge dials.
+
+Called unconditionally from hub.yaml, after openddil.validateTierList.
+*/}}
+{{- define "openddil.validateTierParents" -}}
+{{- $known := list -}}
+{{- range (include "openddil.tierList" . | fromYamlArray) -}}
+{{- $known = append $known (.id | toString) -}}
+{{- end -}}
+{{- $rootId := default "root" .Values.tierNode.rootId | toString -}}
+{{- $entries := list -}}
+{{- if .Values.tiers -}}
+{{- range .Values.tiers -}}
+{{- $entries = append $entries (dict "id" .id "field" "parent" "value" .parent) -}}
+{{- end -}}
+{{- else -}}
+{{- range .Values.edges -}}
+{{- if .parent -}}
+{{- $entries = append $entries (dict "id" .id "field" "parent" "value" .parent) -}}
+{{- else -}}
+{{- $entries = append $entries (dict "id" .id "field" "region" "value" .region) -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.regions -}}
+{{- $entries = append $entries (dict "id" .id "field" "parent" "value" .parent) -}}
+{{- end -}}
+{{- end -}}
+{{- range $entries -}}
+{{- $v := .value | default "" | toString -}}
+{{- if and $v (ne $v "hq") (ne $v $rootId) (not (has $v $known)) -}}
+{{- fail (printf "tier %q: %s %q names no tier (the tiers are %s; \"hq\" and %q, the root's id, mean hq)" (.id | toString) .field $v (join ", " $known) $rootId) -}}
+{{- end -}}
+{{- end -}}
+{{- $up := dict -}}
+{{- range $entries -}}
+{{- $id := .id | toString -}}
+{{- $v := .value | default "" | toString -}}
+{{- if eq $v $id -}}
+{{- fail (printf "tier %q: %s %q is its own id; a tier cannot be its own parent" $id .field $v) -}}
+{{- end -}}
+{{- if and $v (ne $v "hq") (ne $v $rootId) -}}
+{{- $_ := set $up $id $v -}}
+{{- end -}}
+{{- end -}}
+{{- range $entries -}}
+{{- $start := .id | toString -}}
+{{- $path := list $start -}}
+{{- $cur := $start -}}
+{{- $walking := true -}}
+{{- range until (len $entries) -}}
+{{- if $walking -}}
+{{- $next := get $up $cur -}}
+{{- if not $next -}}
+{{- $walking = false -}}
+{{- else if eq $next $start -}}
+{{- fail (printf "tier %q: its parents form a loop: %s -> %s" $start (join " -> " $path) $start) -}}
+{{- else if has $next $path -}}
+{{- $walking = false -}}
+{{- else -}}
+{{- $path = append $path $next -}}
+{{- $cur = $next -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 

@@ -14,6 +14,8 @@
      * frontend (nginx-served static + /proxies/ proxy to the PEP)
 */}}
 {{- include "openddil.validateEdgeAttachment" . }}
+{{- include "openddil.validateTierList" . }}
+{{- include "openddil.validateTierParents" . }}
 {{- include "openddil.validateLinkStatus" . }}
 {{- include "openddil.validateSiteTable" . }}
 {{- $hqBroker := printf "%s-redpanda-hq%s:%d" .Release.Name (include "openddil.svcDomain" .) (int .Values.redpandaHq.kafkaPort) }}
