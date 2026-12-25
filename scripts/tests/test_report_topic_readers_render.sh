@@ -176,6 +176,10 @@ for i, phrase in enumerate((
         "never on the hub broker",
         "a tier without direct ingest"), 5):
     check("T%d the idle entry's reason says '%s'" % (i, phrase), phrase in reason)
+revisit = " ".join(str(entry.get("revisit", "")).split())
+check("T9 the idle entry's revisit text says the hub reads an attached edge's broker, where nothing writes the topic",
+      "subscribes to this topic on that edge's broker, and nothing in the chart writes it there" in revisit
+      and "only ever consumed where it is ingested" not in revisit)
 
 sys.path.insert(0, str(scripts))
 import check_tier_feed as ctf

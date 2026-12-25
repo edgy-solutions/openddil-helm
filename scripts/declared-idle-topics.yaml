@@ -131,7 +131,10 @@ topics:
       A deployment with a real CM/PDM feed makes this expected-flowing, and
       the entry should be removed rather than amended. Note the asymmetry:
       cm-service-cm-events is gated OFF at a tier without direct ingest, so
-      this topic is only ever consumed where it is ingested.
+      a tier's cm-service reads this topic only where the tier ingests
+      directly. An edge attached to the hub (one with no tier node) is the
+      other way round: the hub's cm-service subscribes to this topic on that
+      edge's broker, and nothing in the chart writes it there.
 
   effector-events:
     status: declared
