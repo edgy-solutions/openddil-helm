@@ -1039,6 +1039,8 @@ spec:
             {{- toYaml $root.Values.bundle.initResources | nindent 12 }}
           volumeMounts:
             - { name: subst,         mountPath: /subst, readOnly: true }
+            # Writable on purpose: the merge script replaces the staged realm
+            # copy in this folder with the merged one.
             - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm }
         {{- end }}
         - name: prepare-realm
@@ -1074,7 +1076,9 @@ spec:
             {{- end }}
           volumeMounts:
             - { name: subst,         mountPath: /subst }
-            - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm }
+            # The script only reads the staged realm copy; its output goes
+            # to /tmp and then /import.
+            - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm, readOnly: true }
             - { name: import,        mountPath: /import }
         # THE SIGN-IN THEME, ASSEMBLED FROM THE FRONTEND IMAGE. The OpenDDIL
         # default images ship in that image under /brand/ (the UIs serve

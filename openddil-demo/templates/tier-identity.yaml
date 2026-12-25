@@ -141,7 +141,9 @@ spec:
             {{- toYaml $root.Values.bundle.initResources | nindent 12 }}
           volumeMounts:
             - { name: subst,         mountPath: /subst, readOnly: true }
-            - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm }
+            # The import script only reads the staged realm copy; its output
+            # goes to /import.
+            - { name: bundle-shared, mountPath: /bundle-realm, subPath: bundle-realm, readOnly: true }
             - { name: import,        mountPath: /import }
         # The sign-in theme, assembled exactly as the root Keycloak does.
         - name: theme

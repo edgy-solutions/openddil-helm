@@ -111,6 +111,8 @@ spec:
             - name: bundle-shared
               mountPath: /schema
               subPath: schema
+              # atlas only reads the migrations folder.
+              readOnly: true
         # (4) Create the ElectricSQL publication. Separate from atlas-apply
         # because Atlas owns DDL; this owns publications + replication-role
         # grants. Uses the postgres-hq image so psql is available.
@@ -136,6 +138,8 @@ spec:
             - name: bundle-shared
               mountPath: /electric
               subPath: electric
+              # psql only reads the publication script.
+              readOnly: true
       # Main container is a no-op. All real work is in the initContainers,
       # which run sequentially. When all initContainers succeed, the pod
       # reaches Ready, the main container runs to completion immediately,

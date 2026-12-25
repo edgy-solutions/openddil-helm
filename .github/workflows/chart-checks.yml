@@ -335,8 +335,8 @@ jobs:
             || { cat /tmp/ltr-red.log; echo "RED CHECK FAILED: failed, but without the tiers line"; exit 1; }
           echo "red-check green: FAIL H tiers rendered with parents"
 
-      # Main containers that only read their bundle copy mount it read-only. Exit 2 (no python with PyYAML)
-      # fails the step: a skip would read green.
+      # Every container that only reads its bundle copy, init or main, mounts it read-only; a bundle mount no
+      # case renders fails too. Exit 2 (no python with PyYAML) fails the step: a skip would read green.
       - name: Bundle mounts read-only test
         run: bash scripts/tests/test_bundle_mounts_read_only.sh
 
