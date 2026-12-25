@@ -41,6 +41,8 @@ kubectl-exec red-check documented at the top of that file are, byte for
 byte, the same script. BROKERS is supplied here from the chart's own
 tier-list derivation; SETTINGS is built from .Values.redpandaClusterSettings
 (keys sorted, values via toString) as space-separated name=value pairs;
+a null value fails the render, naming its key (a null on a key the chart
+defaults never gets here: Helm drops that key at the merge);
 ASSERT_ONLY is left unset (0) for the enforcing run —
 the script also supports ASSERT_ONLY=1 (skip the `set`, read-back + report
 only) for a standalone red-check against brokers suspected still at `true`.
@@ -68,7 +70,11 @@ start arg is the path that holds; this Job is for clusters that persist.
 {{- $acAdminBrokers = append $acAdminBrokers (printf "%s-redpanda-hq:%d" .Release.Name (int .Values.redpandaHq.adminPort)) }}
 {{- $acSettings := list }}
 {{- range $k := keys .Values.redpandaClusterSettings | sortAlpha }}
-{{- $acSettings = append $acSettings (printf "%s=%s" $k (toString (get $.Values.redpandaClusterSettings $k))) }}
+{{- $acValue := get $.Values.redpandaClusterSettings $k }}
+{{- if kindIs "invalid" $acValue }}
+{{- fail (printf "redpandaClusterSettings.%s is null and the chart has no default for it, so there is nothing to drop: give it a value or remove the key (as text it would be set on every broker and fail the read-back)" $k) }}
+{{- end }}
+{{- $acSettings = append $acSettings (printf "%s=%s" $k (toString $acValue)) }}
 {{- end }}
 apiVersion: batch/v1
 kind: Job

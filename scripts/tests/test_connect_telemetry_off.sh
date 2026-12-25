@@ -33,6 +33,7 @@
 #   J. a null redpandaClusterSettings fails the render, naming it.
 #   K. one value overridden keeps the other three defaults.
 #   L. a one-key map (the other keys nulled) passes exactly that one setting.
+#   M. a null on a key with no default fails the render, naming the key.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -178,6 +179,12 @@ rc, err, got = hook_settings("redpandaClusterSettings.auto_create_topics_enabled
                              "redpandaClusterSettings.core_balancing_continuous=null",
                              "redpandaClusterSettings.partition_autobalancing_mode=null")
 report(rc == 0 and got == ["enable_metrics_reporter=false"], "L one-key map: %r" % got)
+
+# M: a null on a key the chart does not default stays in the map (Helm drops a null only where
+# there is a default to drop). It is refused, naming the key, rather than reaching the hook as text.
+rc, err, got = hook_settings("redpandaClusterSettings.key_with_no_default=null")
+report(rc != 0 and "redpandaClusterSettings.key_with_no_default" in err and got == [],
+       "M null value refused, naming the key: rc=%d, %s %r" % (rc, err[:160], got))
 
 # H: the script against a fake rpk. The stub dir is outside the repo.
 SCRIPT = os.path.join(CHART, "scripts", "redpanda-auto-create-off.sh")
