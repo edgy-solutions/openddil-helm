@@ -72,6 +72,37 @@ egress:
   stubSink:
     enabled: true
 
+# --- appearance table on one edge ------------------------------------------
+# edge-01's sensor-ingest gets an appearance table of its own. The chart mounts
+# it as one file at /ontology/dis_appearance.yaml, inside the bundle's
+# read-only /ontology mount, and a file mounted inside a read-only folder needs
+# that file to be there already. So this container starts only if the bundle
+# the chart pins ships ontology/dis_appearance.yaml. A bundle that drops the
+# file fails here, and not first on a deployment that sets a table.
+#
+# The table is a stand-in that declares no source. The service reads the table
+# when it first decodes an entity, which never happens here, so this says
+# nothing about a table's content.
+#
+# A list in a values file replaces the chart's list, so all three default
+# edges are restated. scripts/tests/test_dis_appearance_render.sh fails when
+# they differ from the chart's defaults in anything but the table.
+edges:
+  - id: edge-01
+    region: region-east
+    udpPort: 62040
+    sensorIngest:
+      disAppearance: |
+        # Stand-in for the start check: no source declared, nothing decoded.
+        populating_sources: {}
+        appearance: {}
+  - id: edge-02
+    region: region-east
+    udpPort: 62041
+  - id: edge-03
+    region: region-west
+    udpPort: 62042
+
 # --- Left off on purpose ---------------------------------------------------
 # exerciseControl.stubAdapter (dis-sim): the image is built outside this
 # repository, so this check cannot say which build it should run.
