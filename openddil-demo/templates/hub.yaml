@@ -922,12 +922,18 @@ spec:
             - name: http
               containerPort: {{ .Values.logisticsFusion.port }}
           volumeMounts:
+            # Read-only: the service reads the generated stubs and the
+            # ontology files and writes neither. The image runs as root with
+            # /proto on its import path, so a writable mount would leave
+            # bytecode folders in the tree the bundle-loader replaces.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
           resources:

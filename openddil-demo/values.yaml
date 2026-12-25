@@ -584,6 +584,13 @@ relayGate:
   pollSeconds: 2
 
 sensorIngest:
+  # The service's two mounts of the runtime bundle, /proto and /ontology, are
+  # read-only. The service's source opens /ontology only for reading and
+  # writes files only under its spool folder, so leave this on. Set false
+  # only for an image that must write into one of the two mounts; with a
+  # writable /proto, the bundle-loader can fail when it runs again in the
+  # same pod. Must be true or false.
+  bundleMountsReadOnly: true
   # Spool: sensor-ingest writes each one-shot DIS PDU (Fire, Detonation,
   # Event Report, Remove Entity, Resupply Received) to a directory before
   # producing it, deletes it on confirmed delivery, and replays leftovers.
@@ -1136,6 +1143,14 @@ logisticsSim:
   # data exists, so the demo still looks alive without this -- it just
   # won't reflect the customer-sim operational_state / tx / rx state.
   enabled: true
+  # The simulator's two mounts of the runtime bundle, /proto and /ontology,
+  # are read-only. The simulator's source holds no call that writes a file,
+  # so leave this on. Its image sets no user and leaves bytecode writing on:
+  # with a writable /proto, importing the generated module can leave bytecode
+  # folders there, and the bundle-loader can then fail when it runs again in
+  # the same pod. Set false only for an image that must write into one of
+  # the two mounts. Must be true or false.
+  bundleMountsReadOnly: true
   image:
     name: logistics-sim
     tag: ""

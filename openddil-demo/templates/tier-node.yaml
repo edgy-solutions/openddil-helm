@@ -1689,12 +1689,15 @@ spec:
           resources:
             {{- toYaml $root.Values.logisticsFusion.resources | nindent 12 }}
           volumeMounts:
+            # Read-only, as on the hub's own fusion pod (hub.yaml).
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
       volumes:

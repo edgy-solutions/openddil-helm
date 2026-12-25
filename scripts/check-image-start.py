@@ -30,6 +30,12 @@ How a pod is emulated
     temp dir of the rendered ConfigMap data (items and subPath honoured);
     secret -> temp dir of placeholder files (never any Secret data);
     projected -> the union of its sources; hostPath -> an empty temp dir.
+  * An emptyDir's top folder is made mode 0777, as the kubelet makes it, so
+    a container that runs as another user can write there as it can on a
+    cluster. docker makes a new volume's top folder root-owned 0755. The
+    chmod runs as root from the image of the first container that mounts the
+    volume; an image with no chmod leaves the folder as docker made it, and
+    a line on stderr says so. A PVC's volume stays as docker made it.
   * initContainers of ours run first, in order; each must exit 0 in 120 s.
   * Main containers run detached with `--network none`; after --wait seconds a
     container still running passes, one that exited 0 passes, one that exited
@@ -518,7 +524,25 @@ class Pod:
         self.vols = {v["name"]: v for v in w["spec"].get("volumes") or []}
         self.handles = {}
 
-    def handle(self, name):
+    def open_top(self, name, vn, ref):
+        """chmod 0777 the top folder of an emptyDir's volume, as root, from `ref`."""
+        helper = "%s-v%d" % (self.tag, len(self.handles))
+        self.cleanup.containers.append(helper)
+        try:
+            rc, out = self.docker.run(
+                ["run", "--rm", "--name", helper, "--network", "none", "--user", "0:0",
+                 "--entrypoint", "chmod", "-v", "%s:/v" % vn, ref, "0777", "/v"],
+                timeout=INIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            rc, out = 124, "chmod exceeded %d s" % INIT_TIMEOUT
+        if rc == 127:
+            print("image-start: emptyDir %s of %s/%s keeps docker's root-owned 0755 top folder: "
+                  "%s has no chmod" % (name, self.w["kind"], self.w["name"], ref), file=sys.stderr)
+        elif rc != 0:
+            raise ConfigError("cannot make emptyDir %s writable by any user: exit=%d %s"
+                              % (name, rc, out.strip()[-200:]))
+
+    def handle(self, name, ref):
         if name in self.handles:
             return self.handles[name]
         vol = self.vols.get(name)
@@ -530,6 +554,8 @@ class Pod:
             if rc != 0:
                 raise ConfigError("docker volume create failed: %s" % out.strip()[-200:])
             self.cleanup.volumes.append(vn)
+            if "emptyDir" in vol:
+                self.open_top(name, vn, ref)
             h = ("named", vn)
         else:
             d = tempfile.mkdtemp(prefix="start-check-")
@@ -540,10 +566,10 @@ class Pod:
         self.handles[name] = h
         return h
 
-    def mount_args(self, c):
+    def mount_args(self, c, image):
         args = []
         for m in sorted(c.get("volumeMounts") or [], key=lambda m: m["mountPath"]):
-            kind, ref = self.handle(m["name"])
+            kind, ref = self.handle(m["name"], image)
             ro = bool(m.get("readOnly"))
             sub = safe_rel(m.get("subPath") or "")
             if kind == "dir":
@@ -570,7 +596,7 @@ def container_args(c, w, pod, ref, rend, label):
         a.append("--read-only")
     for n, v in env:
         a += ["-e", "%s=%s" % (n, v)]
-    a += pod.mount_args(c)
+    a += pod.mount_args(c, ref)
     if cmd:
         a += ["--entrypoint", cmd[0]]
     return a, cmd[1:] + args

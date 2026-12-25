@@ -230,6 +230,13 @@
    name carries a short hash of the content. */ -}}
 {{- $disAppearance := dig "sensorIngest" "disAppearance" "" $edge }}
 {{- $disAppearanceName := printf "%s-sensor-ingest-%s-dis-appearance-%s" $root.Release.Name $edge.id ($disAppearance | sha256sum | trunc 10) }}
+{{- /* sensorIngest.bundleMountsReadOnly: the /proto and /ontology mounts are
+   read-only unless it is set to false. A missing key means read-only. */ -}}
+{{- $sensorBundleRO := $root.Values.sensorIngest.bundleMountsReadOnly }}
+{{- if kindIs "invalid" $sensorBundleRO }}{{- $sensorBundleRO = true }}{{- end }}
+{{- if not (kindIs "bool" $sensorBundleRO) }}
+{{- fail (printf "sensorIngest.bundleMountsReadOnly must be true or false, got %q" (toString $sensorBundleRO)) }}
+{{- end }}
 
 # ===========================================================================
 # sensor-ingest-{{ $edge.id }} — DIS UDP ingestion
@@ -385,9 +392,21 @@ spec:
             timeoutSeconds: 5
           {{- end }}
           volumeMounts:
+            # Both bundle mounts are read-only unless
+            # sensorIngest.bundleMountsReadOnly is false. /proto is on the
+            # import path, and a writable one would let a process leave
+            # bytecode folders in the tree the bundle-loader replaces: the
+            # loader runs as its own user and cannot remove a folder another
+            # user filled, so its next run in this pod would fail. The
+            # service's source opens /ontology only for reading, and writes
+            # files only under its spool folder. The appearance table below
+            # is mounted over a file the bundle ships, and under a read-only
+            # parent the mount needs that file to be there: without it the
+            # container does not start.
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: {{ $sensorBundleRO }}
             # The init container COPIES the ontology into the shared volume;
             # this is what makes it visible to the process. Both halves are
             # required and only one of them is obvious — adding the copy alone
@@ -396,6 +415,7 @@ spec:
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: {{ $sensorBundleRO }}
             {{- if $disAppearance }}
             - name: dis-appearance
               mountPath: /ontology/dis_appearance.yaml
