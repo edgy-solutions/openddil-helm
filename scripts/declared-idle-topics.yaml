@@ -109,13 +109,24 @@ topics:
   cm-events:
     status: declared
     reason: >-
-      This deployment has NO CM event source. Verified rather than assumed:
-      no cm-ingest workload exists in the namespace, and `cm-items` — the
-      other topic on that path — is also at watermark 0. Configuration
-      baselines are seeded statically (coverage measured at 3 of 14 assets),
-      so there is no stream of configuration CHANGES for cm-service to apply.
-      Found by the flowing rung on its first run, on a tier the three-rung
-      check had been reporting as 15 of 15.
+      With reports off (cmReports.enabled, the default) nothing in the chart
+      writes this topic: there is NO CM event source. Verified rather than
+      assumed on the deployment where this was found: no cm-ingest workload
+      exists in the namespace, and `cm-items` — the other topic on that
+      path — is also at watermark 0. Configuration baselines are seeded
+      statically (coverage measured at 3 of 14 assets), so there is no stream
+      of configuration CHANGES for cm-service to apply. Found by the flowing
+      rung on its first run, on a tier the three-rung check had been
+      reporting as 15 of 15.
+      With reports on, the only workloads the chart marks as writing it are
+      the intakes, one per managed tier and one at the hub, each on its own
+      broker. An intake writes only when a report arrives, so the topic still
+      sits at watermark 0 until the first one. On the hub broker the hub's
+      intake writes the topic and nothing in the chart reads it: the hub's
+      cm-service subscribes on the brokers of the edges that have no tier
+      node, never on the hub broker. The same holds at a tier without direct
+      ingest (a region by default): its intake writes the topic and its
+      cm-service does not subscribe to it.
     revisit: >-
       A deployment with a real CM/PDM feed makes this expected-flowing, and
       the entry should be removed rather than amended. Note the asymmetry:

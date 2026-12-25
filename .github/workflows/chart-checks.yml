@@ -19,6 +19,9 @@ on:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
       - "scripts/check-entity-assignment.sh"
+      - "scripts/tests/test_report_topic_readers_render.sh"
+      - "scripts/declared-idle-topics.yaml"
+      - "scripts/check_tier_feed.py"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
@@ -50,6 +53,9 @@ on:
       - "openddil-demo/**"
       - "scripts/check-chart-render.sh"
       - "scripts/check-entity-assignment.sh"
+      - "scripts/tests/test_report_topic_readers_render.sh"
+      - "scripts/declared-idle-topics.yaml"
+      - "scripts/check_tier_feed.py"
       - "scripts/tests/test_entity_assignment.sh"
       - "scripts/tests/sensor_ingest_docs.py"
       - "scripts/tests/test_projector_groups_render.sh"
@@ -303,6 +309,12 @@ jobs:
       # the theater topology draws). Exit 2 (no python with PyYAML) fails the step: a skip would read green.
       - name: Link traffic and tier tree render test
         run: bash scripts/tests/test_link_traffic_render.sh
+
+      # Who writes and who reads the report topic: the hub's intake writes it on the hub broker and the hub's
+      # cm bootstrap is handed only the attached edges' brokers. Also holds the backfill header and the idle
+      # entry to saying so. Piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
+      - name: Report topic readers render test
+        run: bash scripts/tests/test_report_topic_readers_render.sh
 
       # The per-element band events stay on an edge-local topic: routed by a tier-managed edge only, read by the
       # owning leaf tier projector, on no bridge or uplink list. Exit 2 (no python with PyYAML) fails the step.
