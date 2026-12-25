@@ -389,6 +389,7 @@ spec:
           volumeMounts:
             - name: bundle-shared
               mountPath: /bundle
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -813,6 +814,7 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
             {{- if $root.Values.edgeAssignment.configMap }}
@@ -1409,12 +1411,15 @@ spec:
             - name: bundle-shared
               mountPath: /app
               subPath: app
+              readOnly: true
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: bundle-shared
               mountPath: /baselines
               subPath: baselines
+              readOnly: true
             {{- with (include "openddil.baselinesLayerMount" $root) }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -1796,9 +1801,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /baselines
               subPath: baselines
+              readOnly: true
             {{- with (include "openddil.baselinesLayerMount" $root) }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -1891,9 +1898,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /connect.yaml
               subPath: connect.yaml
+              readOnly: true
           resources:
             {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
       volumes:
@@ -2061,6 +2070,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil_bootstrap
               subPath: openddil_bootstrap
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -2343,6 +2353,7 @@ spec:
             - name: bundle-shared
               mountPath: /policy
               subPath: policy
+              readOnly: true
             {{- else }}
             # subPath -> a REAL FILE. A whole-ConfigMap mount produces a
             # symlink farm (..data -> ..<timestamp>/) and OPA's bundle loader

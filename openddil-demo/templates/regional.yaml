@@ -178,6 +178,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil
               subPath: app-openddil
+              readOnly: true
           resources:
             {{- toYaml $root.Values.faustRegional.resources | nindent 12 }}
       volumes:

@@ -610,15 +610,19 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /ontology
               subPath: ontology
+              readOnly: true
             - name: bundle-shared
               mountPath: /connect.yaml
               subPath: connect.yaml
+              readOnly: true
             - name: bundle-shared
               mountPath: /mappings
               subPath: mappings
+              readOnly: true
             {{- if $root.Values.relayStallProbe.enabled }}
             - name: stall-probe
               mountPath: /probe
@@ -756,6 +760,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil
               subPath: app-openddil
+              readOnly: true
             # The runner loads units from here. Units are data plus guarded
             # code shipped in the bundle, not in the image.
             - name: bundle-shared
@@ -1137,6 +1142,7 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
             {{- if $root.Values.edgeAssignment.configMap }}

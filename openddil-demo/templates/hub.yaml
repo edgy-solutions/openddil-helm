@@ -381,6 +381,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/restate_hub.py
               subPath: restate_hub.py
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -473,9 +474,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /baselines
               subPath: baselines
+              readOnly: true
             {{- with (include "openddil.baselinesLayerMount" .) }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -565,9 +568,11 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: bundle-shared
               mountPath: /connect.yaml
               subPath: connect.yaml
+              readOnly: true
           resources:
             {{- toYaml .Values.redpandaConnect.resources | nindent 12 }}
       volumes:
@@ -738,6 +743,7 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             {{- if .Values.edgeAssignment.configMap }}
             {{- include "openddil.edgeAssignmentBackendMount" . | nindent 12 }}
             {{- end }}
@@ -815,6 +821,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil_bootstrap
               subPath: openddil_bootstrap
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -1001,6 +1008,7 @@ spec:
             - name: bundle-shared
               mountPath: /app/openddil_bootstrap
               subPath: openddil_bootstrap
+              readOnly: true
       volumes:
         - name: bundle-shared
           emptyDir: {}
@@ -1131,6 +1139,7 @@ spec:
             - name: bundle-shared
               mountPath: /proto
               subPath: proto
+              readOnly: true
             - name: effector-declared-load
               mountPath: /etc/openddil/effector-declared-load
             {{- if .Values.edgeAssignment.configMap }}

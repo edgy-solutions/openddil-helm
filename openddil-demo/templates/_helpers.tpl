@@ -3114,6 +3114,7 @@ spec:
             - name: bundle-shared
               mountPath: /connect.yaml
               subPath: connect.yaml
+              readOnly: true
           resources:
             {{- toYaml $root.Values.redpandaConnect.resources | nindent 12 }}
       volumes:
