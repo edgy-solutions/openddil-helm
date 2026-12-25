@@ -882,11 +882,15 @@ if broker_ids != job_ids:
         bad.append(f"FAIL: topic-init Job(s) with NO matching broker: {sorted(extra)}")
 
 SPEC_RE = re.compile(r"\"([a-z0-9][a-z0-9.-]*\|[^\"]*)\"")
+BUDGET_RE = re.compile(r" -c retention[.]bytes=[0-9]+ -c segment[.]bytes=[0-9]+$")
 
 def specs_of(d):
     # <region>-fan-in specs are per-broker by design (only the aggregator
     # broker carries one); guard 29 checks them. Everything else is common.
-    return {x for x in SPEC_RE.findall(script_text(d)) if not x.split("|", 1)[0].endswith("-fan-in")}
+    # edgeTopicBudget adds its two size configs, always as this pair at the
+    # end of the spec, on edge brokers only; tests/test_edge_topic_budget.sh
+    # checks who carries them. Only the pair is ignored here.
+    return {BUDGET_RE.sub("", x) for x in SPEC_RE.findall(script_text(d)) if not x.split("|", 1)[0].endswith("-fan-in")}
 
 for tid, d in job_by_id.items():
     text = script_text(d)

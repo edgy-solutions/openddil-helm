@@ -27,6 +27,7 @@ on:
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
+      - "scripts/tests/test_edge_topic_budget.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
@@ -59,6 +60,7 @@ on:
       - "scripts/tests/test_failure_episodes_backfill_render.sh"
       - "scripts/tests/test_restate_wipe_backfill_block.sh"
       - "scripts/tests/test_bundle_sources_lock.sh"
+      - "scripts/tests/test_edge_topic_budget.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
       - "scripts/bundle-sources.sh"
@@ -320,6 +322,10 @@ jobs:
       # owning leaf tier projector, on no bridge or uplink list. Exit 2 (no python with PyYAML) fails the step.
       - name: Element band events render test
         run: bash scripts/tests/test_element_band_events_render.sh
+      # edgeTopicBudget: each edge topic-init script, run against a stub rpk, bounds every enforced topic by its
+      # share and caps no P0 topic; other brokers unchanged; the refusals. The renders are never saved.
+      - name: Edge topic budget test
+        run: bash scripts/tests/test_edge_topic_budget.sh
 
       # One plant: the tier tree helper with every parent forced to root (the declared tree, not the uplink
       # tree, would fail the same check). The test must exit non-zero AND print the tiers check it breaks.

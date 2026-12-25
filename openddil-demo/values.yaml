@@ -142,6 +142,238 @@ regions:
 regionFanIn:
   retentionBytes: 2147483648   # 2 GiB
 
+# What an EDGE broker keeps when its disk is short, topic by topic. Edges only:
+# a region broker has regionFanIn above, and the root is not cut off.
+#
+# Edge topics were bounded by time alone. Time does not bound bytes: a flood
+# fills the volume inside the retention window, and a broker out of disk
+# refuses EVERY producer, alarms and custody records included. (That is the
+# broker's documented behaviour as understood when this was written: its
+# free-space threshold is described as the least free space before it
+# rejects producers. No test of this chart fills a volume.) The shares
+# below decide instead, so a flood on a P1 or P2 topic costs only that topic.
+# A P0 topic and a compacted topic have NO size limit: a flood on one of
+# those can still fill the volume. Their shares are room kept free, not a cap.
+#
+# Each topic gets `percent` of the edge's budget:
+#     budget = the volume size less fsOverheadPercent, less minFreeBytes
+# so a larger edge disk raises every share with no other change. At the
+# default 10Gi the budget is 4.3 GiB and 1 percent is 44 MiB.
+#
+# THE VOLUME SIZE IS A VALUE, NOT A READING. It is volumeSize below when that
+# is set and persistence.redpandaSize otherwise. A render cannot see the
+# volume a broker really has, and nothing in this chart compares the two.
+# Where they differ (a claim made at an older size, which a StatefulSet does
+# not let an upgrade change; a storage class that does not enforce the
+# claim), the shares follow the value: too small a value trims topics the
+# disk had room for, too large a value lets the topics fill the disk.
+#
+# Two ways to read the real size before the first upgrade:
+#   - Without an exec: the capacity of an edge broker's volume claim,
+#       kubectl get pvc -o custom-columns=NAME:.metadata.name,CAP:.status.capacity.storage
+#     It is the real size where the storage class makes a volume of the
+#     claimed size. It is NOT where the class hands out a folder on the
+#     node's own disk (a host-path or local-path provisioner): there the
+#     capacity only repeats the request, and the filesystem is the node's,
+#     larger or smaller than the claim.
+#   - In the pod: the data filesystem of one edge broker,
+#       df -B1 /var/lib/redpanda/data
+#     which is the size the broker itself sees. It needs an exec.
+# Where the two differ, the filesystem is the true one. Brokers whose folders
+# sit on one node share that node's disk: divide it between them.
+#
+# A CHANGED VALUE MOVES LIVE TOPICS. topic-init sets every share's limits on
+# every upgrade, on topics that already hold data. Setting volumeSize, or
+# changing it, changes those limits at the next upgrade; a smaller budget
+# trims at once, because a partition over its new limit loses its oldest
+# closed segments. How far is under WHAT THE BROKER DOES, below.
+#
+# Classes, first kept to last kept:
+#   P0  kept at full rate: alarms, faults, commands, custody and audit
+#       records, events. NO SIZE LIMIT: the broker never deletes a P0 record
+#       for size, and custody records never age out either. The share is room
+#       the limits on P1 and P2 leave free for P0. It has to last the longest
+#       severance, seven days, at peak. Watch it: a P0 topic near its share
+#       is the warning, because past it P0 eats the other reserves.
+#   P1  history that can be thinned: windows, summaries, tracks. Enforced.
+#   P2  dropped first: raw samples, duplicates, diagnostics. Enforced.
+#
+# WHAT A SHARE IS NOT. The broker trims each topic against its own share; it
+# does not trim P2 further to make room for P1. The order is in the sizes.
+# Nor is a drop counted here: an enforced share deletes the oldest records
+# whether or not the uplink has forwarded them.
+#
+# A STORAGE CLASS THAT DOES NOT ENFORCE THE VOLUME SIZE (node-local folders,
+# for one) lets other pods use the same disk. The shares still hold, but the
+# free room then depends on the node, not on redpandaSize.
+#
+# topic-init turns an enforced share into retention.bytes and segment.bytes
+# per partition, on every install and upgrade: the segment is a quarter of
+# the share divided by the partition count, and retention.bytes is the other
+# three quarters. ON A LIVE BROKER THAT DELETES closed segments above the
+# limit, for good. Before the first upgrade, compare each partition's size
+# (`rpk cluster logdirs describe`, a read, run by whoever does the upgrade:
+# it needs an exec into a broker pod or rpk pointed at that broker) with the
+# limits the new render carries:
+#     helm template <release> <chart> -f <values> | grep retention.bytes
+# Compare partition by partition, not topic by topic: partitions are not
+# even, and a topic under its share can still have partitions over the limit.
+#
+# WHAT THE BROKER DOES WHEN THE LIMITS DROP. Tested three times on the
+# broker version this chart pins, in one container: one broker, one partition a
+# topic, the broker's default 128 MiB segments on disk, then the limits this
+# chart gives ingress-dis-raw at 10Gi (41 MiB, and a 14 MiB segment).
+#   - A closed segment goes, oldest first, only while what is left of the
+#     partition is still at or above retention.bytes. A partition is never
+#     cut below its limit for size. It loses what is above its limit or
+#     less, and never more.
+#   - It goes within seconds of the change, with nothing written. A
+#     partition whose open segment already holds the limit loses every
+#     closed segment at the upgrade; one whose open segment holds less
+#     keeps its newest closed segment until writes bring it up to the limit.
+#   - The segment that is open at the change keeps the size it was opened
+#     with. It fills to the old segment size (128 MiB, give or take the
+#     broker's jitter, a little over 5 percent) before it closes, and only
+#     segments opened after it are the small size. Until that segment has
+#     closed and gone, a partition can hold one old-size segment, plus its
+#     limit, plus what is written between two of the broker's passes: not
+#     its limit plus one small segment. The shares are reached only after
+#     that, partition by partition.
+#   UNTIL THEN THE BUDGET DOES NOT HOLD THE VOLUME. Every partition of every
+#   enforced topic can be in that state, and nothing tested says they cannot
+#   all be in it at once. A partition in it holds more than its share by
+#   one old-size segment less one small segment. Add that up over an edge's
+#   enforced partitions. Where the sum is larger than minFreeBytes and the
+#   other topics sit at their shares, the edge's topics no longer fit the
+#   stated size: the volume can fill, and a broker out of disk refuses
+#   every producer (documented behaviour, not tested here: see the top of
+#   this comment). The sum shrinks as the stated size grows,
+#   because the small segment grows with the share.
+#   minFreeBytes is the least room on paper, not reserved room. On paper
+#   the P0 and compacted shares add to it for as long as those topics hold
+#   less than their shares. On the disk nothing reserves it: this chart
+#   does not set the broker's own floor, and another user of the same disk
+#   can take it.
+#   Whether a real edge gets there is not known: it takes every partition
+#   filling an old-size segment after the upgrade, and only one partition
+#   a topic has been tested. The same partitions had no size limit before
+#   the upgrade. What bounded them was the write rate times the topic's
+#   own time limit, and that bound stays: retention.ms as this chart
+#   creates the topic, 24 hours on the enforced topics but two, 7 days on
+#   ingress-dlq and 1 hour on link-heartbeat. So this is the budget not
+#   holding yet, not a new way to fill the disk.
+#   THE SIZE READ AFTER THE UPGRADE. Whoever performs the upgrade runs the
+#   same read again after it, on every edge broker, and compares each
+#   enforced partition's size with its limit in the new render. The budget
+#   holds once no partition is above its limit by more than one small
+#   segment. Until that read says so, count on neither the budget nor the
+#   freed room. The chart runs no such read.
+#   Not tested: a segment closing by its time limit (segment.ms: a setting
+#   read on the tested broker as 14 days, not a time that was waited out,
+#   and not set by this chart on these topics) or going by age, more than
+#   one partition or broker, and a broker under load. One segment of the
+#   small size was seen to close.
+#
+# MEASURED on two lab edges (78 GiB volumes; 24 h time limits on the P1
+# and P2 topics, and the broker's default 128 MiB segments, so those limits
+# trim only closed segments), three reads over 32 hours; first, second,
+# third (MiB):
+#     ingress-dis-raw          edge A 473 498 451, edge B 209 231 304   P2 10 %
+#     raw-sensor-stream        edge A  97 120 194, edge B  77  98 167   P2 12 %
+#     derived-sustainment      edge A 190  85 161, edge B  99 120 187   P1  5 %
+#     asset-telemetry-windows  12-25                                    P1  5 %
+#     link-heartbeat           11-33 at an edge, 62-100 at a region     P2  1 %
+#     every P0 topic           under 4 MiB in all                       P0 25 %
+#     compacted, changelogs and consumer offsets, per edge:
+#                              edge A 618 686 653, edge B 620 682 646
+# The P2 and P1 topics grow about 3 MiB/h a topic and drop by whole
+# segments: a partition below 128 MiB is never trimmed at all, which is
+# why the sizes swing by a segment between reads. This chart's smaller
+# segment (a quarter of the share) is what makes their limits bite, for
+# segments opened after the upgrade.
+# At those rates one day of each enforced topic fits its share at the
+# default 10Gi, except ingress-dis-raw, and by more than those three reads
+# of whole topics show. Its limit at 10Gi is 41 MiB for each of its eight
+# partitions, 330 MiB in all. Five later reads over 72 hours, partition by
+# partition: the topic held 533-642 MiB on edge A and 377-591 MiB on edge B,
+# its largest partition 123-155 and 53-79 MiB, and 285-394 and 46-261 MiB
+# sat above the limits. What sits above a limit is the most the first
+# upgrade removes for size: at 10Gi about three fifths of what this topic
+# held on edge A and over two fifths on edge B, as P2 may be, and not a
+# tenth. By the tested rule it is that or less: the segments already on
+# disk are 128 MiB, go whole, and go only while the partition keeps its
+# limit. Two more topics were above their limit at some of
+# those reads, by less: link-heartbeat on edge A (4-16 MiB of 37-49) and
+# derived-sustainment on edge B (up to 10 MiB of 175). A third edge of the
+# same lab, on a smaller volume, was under every limit at every read.
+# A volumeSize stated high enough puts every partition under its limit.
+# How high is a reading and not a rule: it rises as the largest partition
+# grows, so take your own on the day.
+# volumeSize is one value for every edge, so the edge whose disk has the
+# least room sets its ceiling. The budget at a stated size is that size
+# less fsOverheadPercent, less minFreeBytes: 0.93 of it less 5 GiB at the
+# defaults. It has to fit what that disk can give the broker, and a disk
+# shared with another broker gives less than its free space. So with F GiB
+# to give, the ceiling is (F + 5) / 0.93. When no value is both high enough
+# to keep every partition and low enough for that disk, there are three
+# ways out:
+#   - state the highest size that disk allows, and accept that the first
+#     upgrade trims the partitions still above their limit. Whether their
+#     reader has already read what goes is something no script here reads
+#     today;
+#   - raise that topic's percent by lowering another's. Only a P1 or P2
+#     topic frees room that way, because its limit drops with its percent.
+#     A P0 topic and the compacted room have a share and no limit: lowering
+#     one of those frees room on paper only;
+#   - give that edge a larger disk. A larger claim alone does nothing
+#     where the storage class does not enforce a claim's size.
+# Seven days of P1 do not fit at
+# 10Gi (derived-sustainment needs about 1.3 GiB against 220 MiB); they fit
+# from about 35Gi. P0 at seven days needs under 30 MiB. The compacted
+# room levels off: over the last 24 hours it fell on both edges (by 33 and
+# 36 MiB) as compaction caught up, at 650-690 MiB, inside the 1.25 GiB it
+# has at 10Gi. A region's compacted topics are not sized here; on the lab
+# region they grew 295 MiB in the same 24 hours.
+#
+# The render fails when the percents pass 100, when an edge topic with
+# cleanup.policy delete has no entry here, and when an entry names a topic
+# that does not exist or is compacted only (a size cap has no effect there).
+edgeTopicBudget:
+  # The size of an edge broker's data volume, as the budget should count it:
+  # a whole number with Mi, Gi, Ti, M, G or T ("78Gi"), or a byte count in
+  # quotes ("83751862272"). Empty (default) = use persistence.redpandaSize.
+  # Always a string: 0, false or a number without quotes fails the render.
+  # Setting it changes the shares only; the volume claim is still made from
+  # persistence.redpandaSize.
+  volumeSize: ""
+  # What the filesystem keeps for itself: its own metadata, and the blocks
+  # many filesystems reserve for root.
+  fsOverheadPercent: 7
+  # Free room no topic is given. 5 GiB is Redpanda's documented default for
+  # storage_min_free_bytes, under which it refuses producers. This chart does
+  # not set that property, and a broker may run with a much lower one.
+  minFreeBytes: 5368709120     # 5 GiB
+  # Compacted topics, stream changelogs and consumer offsets. They are bounded
+  # by how many keys they hold, not by bytes, so this is room kept for them.
+  compactedPercent: 29
+  topics:
+    tactical-events:                {class: P0, percent: 5}
+    failure-episodes:               {class: P0, percent: 5}
+    cm-events:                      {class: P0, percent: 5}
+    element-band-events:            {class: P0, percent: 5}
+    effector-events:                {class: P0, percent: 3}
+    failure-episodes-withheld:      {class: P0, percent: 2}
+    asset-telemetry-windows:        {class: P1, percent: 5}
+    munition-tracks:                {class: P1, percent: 3}
+    derived-sustainment:            {class: P1, percent: 5}
+    raw-sensor-stream:              {class: P2, percent: 12}
+    ingress-dis-raw:                {class: P2, percent: 10}
+    ingress-proprietary-raw:        {class: P2, percent: 3}
+    ingress-sim-a-raw:              {class: P2, percent: 3}
+    ingress-weapons-capability-raw: {class: P2, percent: 3}
+    ingress-dlq:                    {class: P2, percent: 1}
+    link-heartbeat:                 {class: P2, percent: 1}
+
 # --- Persistence ------------------------------------------------------------
 # storageClass is the default StorageClass for EVERY PersistentVolumeClaim
 # the chart creates (redpanda-edge x N, redpanda-hq, postgres-hq,
