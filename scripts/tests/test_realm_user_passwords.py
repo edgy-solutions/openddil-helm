@@ -2,11 +2,18 @@
 """test_realm_user_passwords.py -- offline proof for
 releasability.deploymentLayer.realmUserPasswords.
 
-  R0. unset: the render equals the base commit's render byte for byte, with
-      and without a users overlay. The base is R0_BASE, else the merge base
-      with origin/master or master. The base takes the head's chart version.
-      Exactly the two per-tier admin credentials differ between two renders
-      of the same chart, and only their generated key is blanked to compare.
+  R0. unset: the render equals, byte for byte, the render of a copy of this
+      chart in which the feature cannot turn on (its one helper returns "",
+      its script is gone), with and without a users overlay. Every spelling
+      of unset renders the same, and the copy renders the same with the
+      values set. Exactly the two per-tier admin credentials differ between
+      two renders of the same chart, and only their generated key is blanked
+      to compare. R0 compares this chart with itself, never with another
+      commit, so it holds on a branch that changes the render elsewhere.
+  R0B. only when R0_BASE names a commit: the unset render equals that
+      commit's, byte for byte (the base takes the head's chart version).
+      For a hand run on this change alone: it fails, by design, once another
+      render change sits between the two.
   R1. unset: no password init container, volume or script anywhere, with and
       without a users overlay.
   R2. set: the root and every tier identity replica run merge (when there is
@@ -97,8 +104,17 @@ ON = {"existingSecret": "realm-passwords", "version": "1"}
 NAMES = {"t-keycloak", "t-tier-keycloak-edge-01", "t-tier-keycloak-edge-02"}
 
 # ---------------------------------------------------------------- R0
-# R1 finds the feature's name absent; R0 finds the whole unset render unchanged.
+# R1 finds the feature's name absent; R0 finds that unset values change nothing: the
+# unset render is what a copy of this chart with the feature shut off renders. R0
+# compares this chart with itself, so a branch that changes the render for another
+# reason does not fail it. R0B, the comparison with an earlier commit, is by hand.
 REPO = os.environ.get("R0_REPO", os.path.join(HERE, "..", ".."))
+# Every use of the feature goes through this helper: it returns the Secret's name, or "".
+GATE = '{{- define "openddil.realmUserPasswordsSecret" -}}'
+SCRIPT = os.path.join("files", "realm-user-passwords.py")
+ABSENT = object()
+UNSET = (("the key absent", ABSENT), ("an empty map", {}), ("null", None),
+         ("both fields empty", {"existingSecret": "", "version": ""}))
 
 
 def git(*args):
@@ -112,6 +128,10 @@ def raw(chart, layer):
     p = subprocess.run(["helm", "template", "t", chart, "-f", "-"], input=yaml.safe_dump(vals),
                        capture_output=True, text=True)
     return p.returncode, p.stdout
+
+
+def with_pw(layer, value):
+    return dict(layer) if value is ABSENT else dict(layer, realmUserPasswords=value)
 
 
 def by_source(out):
@@ -145,37 +165,97 @@ def blank_generated(part):
     return yaml.safe_dump(d, sort_keys=True)
 
 
-def r0_base():
-    if os.environ.get("R0_BASE"):
-        return os.environ["R0_BASE"]
-    for ref in ("origin/master", "master"):
-        rc, out = git("merge-base", "HEAD", ref)
-        if rc == 0:
-            return out.decode().strip()
-    return ""
+def generated(a, a2):
+    """The documents that differ between two renders of one chart with one set of values."""
+    da, da2 = by_source(a), by_source(a2)
+    return sorted(k for k in set(da) | set(da2) if da.get(k) != da2.get(k))
 
 
-base = r0_base()
-here_rc, here = git("rev-parse", "HEAD")
-base_rc, base_full = git("rev-parse", base + "^{commit}") if base else (1, b"")
-if base_rc != 0:
-    check("R0 a base commit to compare with (R0_BASE, origin/master or master)", False, base or "none found")
-elif here_rc == 0 and here.strip() == base_full.strip():
-    print("  SKIP: R0 the base is this commit (the branch is merged), so there is no base to compare with")
-else:
-    tmp = tempfile.mkdtemp()
-    try:
+def differing(a, b, gen):
+    """The documents that differ between two renders. One in gen is compared with its generated key blanked."""
+    da, db = by_source(a), by_source(b)
+    return [k for k in sorted(set(da) | set(db))
+            if (blank_generated(da[k]) != blank_generated(db[k]) if k in gen and k in da and k in db
+                else da.get(k) != db.get(k))]
+
+
+def off_copy(tmp):
+    """A copy of the chart in which the feature cannot turn on: the helper returns ""
+    whatever the values say, and the feature's script is gone. "" when the helper or
+    the script is not where this test expects it, so that R0 would compare nothing."""
+    dst = os.path.join(tmp, "off")
+    shutil.copytree(CHART, dst)
+    path = os.path.join(dst, "templates", "_helpers.tpl")
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    script = os.path.join(dst, SCRIPT)
+    if lines.count(GATE) != 1 or not os.path.exists(script):
+        return ""
+    start = lines.index(GATE)
+    ends = [i for i in range(start + 1, len(lines)) if lines[i] == "{{- end }}"]
+    if not ends:
+        return ""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines[:start + 1] + lines[ends[0]:]))
+    os.remove(script)
+    return dst
+
+
+tmp = tempfile.mkdtemp()
+try:
+    off = off_copy(tmp)
+    check("R0 the off copy: the feature's helper is emptied and its script removed", bool(off),
+          "the helper or the script was not found under %s" % CHART)
+    for label, layer in ((("no overlay", {}), ("overlay", {"realmUsersJson": OV})) if off else ()):
+        on = dict(layer, realmUserPasswords=ON)
+        runs = {"unset": raw(CHART, layer), "unset again": raw(CHART, layer), "set": raw(CHART, on),
+                "off copy": raw(off, layer), "off copy set": raw(off, on)}
+        runs.update((name, raw(CHART, with_pw(layer, value))) for name, value in UNSET)
+        if any(rc for rc, _ in runs.values()):
+            check("R0 %s: every render succeeds" % label, False,
+                  ", ".join("%s rc %d" % (n, rc) for n, (rc, _) in sorted(runs.items()) if rc))
+            continue
+        a = runs["unset"][1]
+        # Documents that differ between two renders of the same chart are generated
+        # values: exactly GENERATED, compared with the generated key blanked.
+        gen = generated(a, runs["unset again"][1])
+        got = sorted(kind_name(by_source(a)[k]) for k in gen)
+        check("R0 %s: exactly the %d admin credentials differ between two renders"
+              % (label, len(GENERATED)), got == sorted(GENERATED),
+              "differ: %s" % ", ".join("%s/%s" % g for g in got) if got else "differ: none")
+        bad = ["%s: %s" % (name, ", ".join(d)) for name, d in
+               ((name, differing(a, runs[name][1], gen)) for name, _ in UNSET) if d]
+        check("R0 %s: every spelling of unset renders the same (%d spellings)" % (label, len(UNSET)),
+              not bad, "; ".join(bad))
+        diff = differing(a, runs["off copy"][1], gen)
+        check("R0 %s: the unset render equals the off copy's, byte for byte (%d documents, %d with the generated key blanked)"
+              % (label, len(by_source(a)), len(gen)), not diff, "differs: %s" % ", ".join(diff))
+        diff = differing(runs["off copy"][1], runs["off copy set"][1], gen)
+        check("R0 %s: the off copy renders the same with the values set, so the helper is the only way in" % label,
+              not diff, "differs: %s" % ", ".join(diff))
+        diff = differing(runs["set"][1], runs["off copy"][1], gen)
+        check("R0 %s: with the values set the chart differs from the off copy, so the comparison sees the feature"
+              % label, bool(diff), "no document differs")
+
+    # ------------------------------------------------------------ R0B
+    base = os.environ.get("R0_BASE", "")
+    if not base:
+        print("  SKIP: R0B compares with an earlier commit only when R0_BASE names one")
+    elif git("rev-parse", "--verify", "-q", base + "^{commit}")[0] != 0:
+        check("R0B R0_BASE names a commit", False, base)
+    else:
+        os.mkdir(os.path.join(tmp, "base"))
         arc = subprocess.run(["git", "-C", REPO, "archive", base, "openddil-demo"], capture_output=True)
-        untar = subprocess.run(["tar", "-x", "-C", tmp], input=arc.stdout, capture_output=True)
-        bchart = os.path.join(tmp, "openddil-demo")
-        check("R0 the base chart is unpacked (%s)" % base[:7], arc.returncode == 0 and untar.returncode == 0,
+        untar = subprocess.run(["tar", "-x", "-C", os.path.join(tmp, "base")], input=arc.stdout, capture_output=True)
+        bchart = os.path.join(tmp, "base", "openddil-demo")
+        check("R0B the base chart is unpacked (%s)" % base[:7], arc.returncode == 0 and untar.returncode == 0,
               arc.stderr.decode("utf-8", "replace") + untar.stderr.decode("utf-8", "replace"))
         with open(os.path.join(CHART, "Chart.yaml"), encoding="utf-8") as f:
             hc = f.read()
         with open(os.path.join(bchart, "Chart.yaml"), encoding="utf-8") as f:
             bc = f.read()
         strip = lambda t: [l for l in t.splitlines() if not l.startswith("version:")]
-        check("R0 Chart.yaml differs from the base in version only", strip(hc) == strip(bc))
+        check("R0B Chart.yaml differs from the base in version only", strip(hc) == strip(bc))
         # The chart version is in every helm.sh/chart label, so the base takes the head's.
         with open(os.path.join(bchart, "Chart.yaml"), "w", encoding="utf-8") as f:
             f.write(hc)
@@ -184,22 +264,14 @@ else:
             rc_a2, a2 = raw(CHART, layer)
             rc_b, b = raw(bchart, layer)
             if rc_a or rc_a2 or rc_b:
-                check("R0 %s: the head and base render" % label, False, "rc %d %d %d" % (rc_a, rc_a2, rc_b))
+                check("R0B %s: the head and base render" % label, False, "rc %d %d %d" % (rc_a, rc_a2, rc_b))
                 continue
-            da, da2, db = by_source(a), by_source(a2), by_source(b)
-            # Documents that differ between two renders of the same chart are generated
-            # values: exactly GENERATED, compared with the generated key blanked.
-            gen = sorted(k for k in da if da.get(k) != da2.get(k))
-            got = sorted(kind_name(da[k]) for k in gen)
-            check("R0 %s: exactly the %d admin credentials differ between two renders"
-                  % (label, len(GENERATED)), got == sorted(GENERATED),
-                  "differ: %s" % ", ".join("%s/%s" % g for g in got) if got else "differ: none")
-            diff = [k for k in sorted(set(da) | set(db))
-                    if (blank_generated(da[k]) != blank_generated(db[k]) if k in gen and k in db else da.get(k) != db.get(k))]
-            check("R0 %s: the render equals the base's, byte for byte (%d documents, %d with the generated key blanked)"
-                  % (label, len(da), len(gen)), not diff, "differs: %s" % ", ".join(diff))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+            gen = generated(a, a2)
+            diff = differing(a, b, gen)
+            check("R0B %s: the render equals the base's, byte for byte (%d documents, %d with the generated key blanked)"
+                  % (label, len(by_source(a)), len(gen)), not diff, "differs: %s" % ", ".join(diff))
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
 
 for label, layer in (("no overlay", {}), ("overlay", {"realmUsersJson": OV})):
     docs, err = render(layer)
