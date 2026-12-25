@@ -1872,7 +1872,7 @@ spec:
         - name: connect
           image: "{{ include "openddil.thirdPartyImage" $root.Values.redpandaConnect.image }}"
           imagePullPolicy: {{ include "openddil.pullPolicy" (dict "policy" $root.Values.redpandaConnect.image.pullPolicy "root" $root) }}
-          args: ["--chilled", "run", "/connect.yaml"]
+          args: ["--chilled", "run", "--disable-telemetry", "/connect.yaml"]
           env:
             - name: REDPANDA_BROKER
               value: {{ $broker | quote }}
@@ -2519,7 +2519,7 @@ spec:
               {{- include "openddil.relayGateScript" $root | nindent 14 }}
             - relay-gate
           {{- end }}
-          args: ["-c", "/connect/connect.yaml"]
+          args: ["--disable-telemetry", "-c", "/connect/connect.yaml"]
           resources:
             {{- toYaml $root.Values.edgeHqBridge.resources | nindent 12 }}
           # DEST_HOST/DEST_PORT are unconditional: the relay gate (relayGate in

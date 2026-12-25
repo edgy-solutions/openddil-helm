@@ -280,6 +280,26 @@ redpandaHq:
 redpandaAutoCreateTopics:
   enforceOff: true
 
+# Cluster properties the hook Job (hook-redpanda-auto-create-off.yaml) sets with
+# `rpk cluster config set` on every broker, on every install/upgrade/rollback,
+# and reads back (a mismatch fails the Job). The broker `--set redpanda.<name>`
+# start args only seed a NEW cluster; this reaches clusters that already exist.
+#   auto_create_topics_enabled   a produce to a missing topic fails, not creates.
+#   partition_autobalancing_mode off|node_add|continuous. `continuous` is an
+#                                Enterprise feature; node_add is not.
+#   core_balancing_continuous    continuous core rebalancing. Enterprise
+#                                feature: on without a licence is a licence
+#                                violation.
+#   enable_metrics_reporter      the broker's daily usage report to the vendor.
+# We run without a licence, so the two balancing properties stay at the
+# non-Enterprise values. Keys are applied in sorted order; values are rendered
+# as strings.
+redpandaClusterSettings:
+  auto_create_topics_enabled: false
+  core_balancing_continuous: false
+  enable_metrics_reporter: false
+  partition_autobalancing_mode: node_add
+
 # --- Postgres HQ ------------------------------------------------------------
 postgresHq:
   image:
