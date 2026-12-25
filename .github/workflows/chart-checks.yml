@@ -233,6 +233,13 @@ jobs:
           REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
         run: bash scripts/tests/test_deployment_layer_users.sh
 
+      # Realm user passwords from a Secret (releasability.deploymentLayer.realmUserPasswords): the render and
+      # the script that puts the passwords in, against the same realm template. Exit 2 (not run) fails too.
+      - name: Realm user passwords test
+        env:
+          REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
+        run: python scripts/tests/test_realm_user_passwords.py
+
       # The projectors' declared consumer groups: openddil.projectorGroupIds as the rendered
       # openddil.io/consumer-groups annotation on projector-hq and each per-edge projector. The render is
       # piped, never saved. Exit 2 (no python with PyYAML) fails the step too.
@@ -294,8 +301,8 @@ jobs:
           plant "clash refusal removed" "FAIL R3 username clash with a bundle user is refused" /tmp/dlu-clash
           cp -r openddil-demo /tmp/dlu-args
           sed -i 's#"/bundle-realm/realm-openddil.json", "/subst/realm-users-overlay.json"\]#"/subst/realm-users-overlay.json", "/bundle-realm/realm-openddil.json"]#' \
-            /tmp/dlu-args/templates/releasability.yaml
-          cmp -s openddil-demo/templates/releasability.yaml /tmp/dlu-args/templates/releasability.yaml \
+            /tmp/dlu-args/templates/_helpers.tpl
+          cmp -s openddil-demo/templates/_helpers.tpl /tmp/dlu-args/templates/_helpers.tpl \
             && { echo "plant target not found: the red-check would test nothing"; exit 1; }
           plant "merge arguments swapped" "FAIL R1 merge container runs the script on the staged realm" /tmp/dlu-args
 
