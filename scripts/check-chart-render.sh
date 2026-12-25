@@ -913,7 +913,11 @@ print(f"  brokers: {len(broker_ids)}, topic-init Jobs: {len(job_ids)}, common sp
 sys.exit(1 if bad else 0)
 '; }
 
-for variant in "default:" "default-upgrade:--is-upgrade" "tiernode-all:--set tierNode.enabled=true" "tiernode-subset:--set tierNode.enabled=true --set tierNode.tiers={edge-01\\,edge-03}"; do
+# The subset names two tiers as two list entries. An escaped comma makes one
+# entry, the text "edge-01,edge-03", which is no tier id: the render used to
+# ignore it and build no tier node, so this variant tested no subset, and
+# the render now refuses it.
+for variant in "default:" "default-upgrade:--is-upgrade" "tiernode-all:--set tierNode.enabled=true" "tiernode-subset:--set tierNode.enabled=true --set tierNode.tiers={edge-01,edge-03}"; do
   vname="${variant%%:*}"
   vargs="${variant#*:}"
   # shellcheck disable=SC2086
