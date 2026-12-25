@@ -71,7 +71,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      - run: pip install pyyaml==6.0.2
+      - run: pip install pyyaml==6.0.2 pytest==9.2.0
+
+      # The check's own unit tests, against a fake docker and a fake helm. They
+      # run before the login and before any image is pulled: a check that fails
+      # its own tests is not trusted to judge the images, so the job stops here.
+      - name: Start check unit tests
+        run: python -m pytest -q scripts/test_check_image_start.py
 
       - name: Log in to ghcr.io
         env:
