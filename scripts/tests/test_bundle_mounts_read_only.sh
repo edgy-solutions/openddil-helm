@@ -172,6 +172,8 @@ exerciseControl:
 cmService:
   failureEpisodesBackfill:
     enabled: true
+  usageMeters:
+    enabled: true
 cmReports:
   enabled: true
 YAML

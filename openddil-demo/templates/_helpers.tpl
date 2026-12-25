@@ -2994,6 +2994,20 @@ adds the same names merges onto these.
 {{- end }}
 
 {{/*
+openddil.cmUsageMetersEnv -- the cm-service env for the usage-meter
+declarations (cmService.usageMeters.enabled). Empty when the value is off.
+Takes the root context. The folder is the bundle's contracts/ontology, copied
+to /shared/usage-meters by bundleInit. Its read-only mount is written in each
+cm-service container, where the read-only mounts test can name the container.
+*/}}
+{{- define "openddil.cmUsageMetersEnv" -}}
+{{- if ((.Values.cmService.usageMeters | default dict).enabled) -}}
+- name: CM_USAGE_METERS_DIR
+  value: /usage-meters
+{{- end -}}
+{{- end }}
+
+{{/*
 openddil.pepCompactionEnv -- whether this PEP asks Electric for compacted
 shape logs. The PEP adds experimental_compaction=true to every shape it creates
 unless OPENDDIL_ELECTRIC_COMPACTION is false, and drops the param when a client
