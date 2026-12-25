@@ -8,9 +8,9 @@ The hub's pair also covers the assets of every edge that has no tier node:
 the hub's cm reads those edges' brokers directly, so their AssetCM state,
 closed episodes included, is in the hub's Restate and in no tier's. Today a
 fault reported through the hub's gateway for such an asset reaches no cm
-object, so no episode exists for the backfill to find: the hub's intake
-writes cm-events on the hub broker, and nothing in the chart reads that topic
-there.
+object, so no episode exists for the backfill to find: the hub's gateway
+refuses the filing, since the edge owns the asset, and an edge that has no
+tier node has no gateway to file it at.
 
 Why post-upgrade: the restate-wipe hook (pre-upgrade) clears am_state before
 the Deployments roll. --file carries episodes closed before the wipe. --admin

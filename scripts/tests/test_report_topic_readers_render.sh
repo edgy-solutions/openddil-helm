@@ -2,12 +2,14 @@
 # test_report_topic_readers_render.sh -- who writes and who reads the report topic (cm-events),
 # and whether the two texts that describe it still say so.
 #
-# The backfill template's header and the declared-idle entry for cm-events both state a limit:
-# the hub's intake writes the topic on the hub broker, and the hub's cm bootstrap is handed only
-# the brokers of the edges that have no tier node, so nothing in the chart reads it there. This
-# test pins the rendered facts behind that statement and the statement itself. If a render check
-# here fails because the chart now gives the topic a reader, both texts are out of date: change
-# them with the chart.
+# The declared-idle entry for cm-events states a limit: the hub's intake writes the topic on the
+# hub broker, and the hub's cm bootstrap is handed only the brokers of the edges that have no tier
+# node, so nothing in the chart reads it there. The backfill template's header states what that
+# means for a fault filed at the hub for such an edge's asset: the gateway refuses it, since the
+# edge owns the asset. The refusal is the gateway's own rule and is tested with the gateway; this
+# test pins the rendered facts behind the idle entry's statement, and both texts. If a render
+# check here fails because the chart now gives the topic a reader, both texts are out of date:
+# change them with the chart.
 #
 # Every render is held in memory: helm's output goes straight into a Python lister that prints
 # one line per fact and nothing else, so no render and no Secret is written anywhere. helm's own
@@ -163,7 +165,7 @@ header = " ".join(template.read_text(encoding="utf-8").split("{{- define", 1)[0]
 for i, phrase in enumerate((
         "every edge that has no tier node",
         "reaches no cm object, so no episode exists for the backfill to find",
-        "nothing in the chart reads that topic there"), 1):
+        "the hub's gateway refuses the filing, since the edge owns the asset"), 1):
     check("T%d the backfill header says '%s'" % (i, phrase), phrase in header)
 
 idle = scripts / "declared-idle-topics.yaml"
