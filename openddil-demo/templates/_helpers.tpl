@@ -3833,6 +3833,11 @@ strategy:
 {{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "labelPolicy.%s must be true or false, got the %s %v" $k (kindOf $v) (toJson $v)) -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if hasKey $lp "regionalAggregator" -}}
+{{- $v := get $lp "regionalAggregator" -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}{{- fail (printf "labelPolicy.regionalAggregator must be true or false, got the %s %v" (kindOf $v) (toJson $v)) -}}{{- end -}}
+{{- if and $v (eq $index "") -}}{{- fail "labelPolicy.regionalAggregator needs the policy set: set labelPolicy.policySet.index" -}}{{- end -}}
+{{- end -}}
 {{- range $id, $o := ($lp.tiers | default dict) -}}
 {{- if not (has $id $ids) -}}{{- fail (printf "labelPolicy.tiers: %q is neither hq nor a tier id" $id) -}}{{- end -}}
 {{- if not (kindIs "map" $o) -}}{{- fail (printf "labelPolicy.tiers.%s must be a map of switches" $id) -}}{{- end -}}
@@ -3847,6 +3852,21 @@ strategy:
 {{- $p := include "openddil.labelPolicyFor" (dict "id" $id "root" $root) | fromYaml -}}
 {{- if and $p.projectorSticky (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorSticky needs projectorAppend at tier %q" $id) -}}{{- end -}}
 {{- if and $p.keyFilter (not $p.policySet) -}}{{- fail (printf "labelPolicy: keyFilter needs the policy set at tier %q" $id) -}}{{- end -}}
+{{- end -}}
+{{- /* With labelPolicy.regionalAggregator on, the region rows carry class keys,
+       and a gateway with the key filter off reads them by the nation rule
+       alone. So the switch is refused unless the key filter is on at every
+       tier that serves region reads: hq, and each rendered tier node with
+       children (its projector maps the three region tables). */ -}}
+{{- if get $lp "regionalAggregator" -}}
+{{- $readers := list "hq" -}}
+{{- range (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- if and .hasChildren (include "openddil.isTierManaged" (dict "id" .id "root" $root)) -}}{{- $readers = append $readers .id -}}{{- end -}}
+{{- end -}}
+{{- range $id := $readers -}}
+{{- $p := include "openddil.labelPolicyFor" (dict "id" $id "root" $root) | fromYaml -}}
+{{- if not $p.keyFilter -}}{{- fail (printf "labelPolicy.regionalAggregator needs the key filter at tier %q, which serves region reads: set labelPolicy.keyFilter, or labelPolicy.tiers.%s.keyFilter" $id $id) -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -3886,5 +3906,25 @@ strategy:
 {{- $p := include "openddil.labelPolicyFor" . | fromYaml -}}
 {{- if $p.policySet -}}
 {{- toYaml (list (dict "name" "label-policy" "mountPath" "/labels" "readOnly" true)) -}}
+{{- end -}}
+{{- end }}
+
+{{- /* The regional aggregator's share of the label policy set: one switch,
+       labelPolicy.regionalAggregator, for every region. Not a per-tier key. */ -}}
+{{- define "openddil.labelPolicyRegionalEnv" -}}
+{{- if ((.Values.labelPolicy | default dict).regionalAggregator) -}}
+{{- toYaml (list (dict "name" "OPENDDIL_LABEL_POLICY_SET" "value" (printf "/labels/%s" (((.Values.labelPolicy | default dict).policySet | default dict).index | default "")))) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyRegionalMount" -}}
+{{- if ((.Values.labelPolicy | default dict).regionalAggregator) -}}
+{{- toYaml (list (dict "name" "label-policy" "mountPath" "/labels" "readOnly" true)) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "openddil.labelPolicyRegionalVolume" -}}
+{{- if ((.Values.labelPolicy | default dict).regionalAggregator) -}}
+{{- toYaml (list (dict "name" "label-policy" "configMap" (dict "name" (include "openddil.labelPolicyConfigMapName" .)))) -}}
 {{- end -}}
 {{- end }}
