@@ -30,6 +30,10 @@
 {{- $known := include "openddil.knownTierIds" $root }}
 {{- $overlay := include "openddil.realmUsersOverlay" $root }}
 {{- $realmVersion := include "openddil.realmVersion" $root }}
+{{- $pwSecret := include "openddil.realmUserPasswordsSecret" $root }}
+{{- /* With a passwords Secret the overlay is merged before the passwords go
+       in, so the import step gets a merged realm and no overlay of its own. */}}
+{{- $importOverlay := and $overlay (not $pwSecret) }}
 ---
 # Per-tier bootstrap admin password: GENERATED PER TIER AND NEVER COPIED FROM
 # THE ROOT (ADR-0045 §2: admin credentials are not replicated). An existing
@@ -66,6 +70,12 @@ data:
   {{- end }}
   tier-realm-import.py: |
     {{- $root.Files.Get "files/tier-realm-import.py" | nindent 4 }}
+  {{- if $pwSecret }}
+  merge-realm-users.py: |
+    {{- $root.Files.Get "files/merge-realm-users.py" | nindent 4 }}
+  realm-user-passwords.py: |
+    {{- $root.Files.Get "files/realm-user-passwords.py" | nindent 4 }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -114,11 +124,17 @@ spec:
       {{- end }}
       initContainers:
         {{- include "openddil.bundleInit" (dict "pin" true "paths" $bundlePaths "root" $root) | nindent 8 }}
+        {{- if $pwSecret }}
+        {{- if $overlay }}
+        {{- include "openddil.mergeRealmUsersInit" (dict "root" $root) | nindent 8 }}
+        {{- end }}
+        {{- include "openddil.realmUserPasswordsInit" (dict "root" $root "tier" $tier.id) | nindent 8 }}
+        {{- end }}
         # Stages this tier's realm from the bundle's realm artefact. Refuses
         # (exit 1, reason printed) before Keycloak starts.
         - name: import-realm
           image: {{ include "openddil.thirdPartyImage" (dict "repository" $root.Values.releasability.pep.image.repository "tag" $root.Values.releasability.pep.image.tag "digest" $root.Values.releasability.pep.image.digest "root" $root) }}
-          command: ["python", "-I", "/subst/tier-realm-import.py", "/bundle-realm/realm-openddil.json", "/subst/tier-client.json", "/subst/known-tiers.json", {{ if $overlay }}"/subst/realm-users-overlay.json"{{ else }}"-"{{ end }}, "/import/realm-openddil.json"]
+          command: ["python", "-I", "/subst/tier-realm-import.py", "/bundle-realm/realm-openddil.json", "/subst/tier-client.json", "/subst/known-tiers.json", {{ if $importOverlay }}"/subst/realm-users-overlay.json"{{ else }}"-"{{ end }}, "/import/realm-openddil.json"]
           env:
             - name: OPENDDIL_TIER_ID
               value: {{ $tier.id | quote }}
@@ -198,6 +214,12 @@ spec:
         - name: subst
           configMap:
             name: {{ $name }}
+        {{- with $pwSecret }}
+        # One key per realm user id; only this tier's own users' keys are read.
+        - name: realm-user-passwords
+          secret:
+            secretName: {{ . | quote }}
+        {{- end }}
         - name: bundle-shared
           emptyDir:
             sizeLimit: {{ $root.Values.releasability.keycloak.realmVolumeSize }}
