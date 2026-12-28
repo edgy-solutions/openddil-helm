@@ -3853,6 +3853,21 @@ strategy:
 {{- if and $p.projectorSticky (not $p.projectorAppend) -}}{{- fail (printf "labelPolicy: projectorSticky needs projectorAppend at tier %q" $id) -}}{{- end -}}
 {{- if and $p.keyFilter (not $p.policySet) -}}{{- fail (printf "labelPolicy: keyFilter needs the policy set at tier %q" $id) -}}{{- end -}}
 {{- end -}}
+{{- /* With labelPolicy.regionalAggregator on, the region rows carry class keys,
+       and a gateway with the key filter off reads them by the nation rule
+       alone. So the switch is refused unless the key filter is on at every
+       tier that serves region reads: hq, and each rendered tier node with
+       children (its projector maps the three region tables). */ -}}
+{{- if get $lp "regionalAggregator" -}}
+{{- $readers := list "hq" -}}
+{{- range (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- if and .hasChildren (include "openddil.isTierManaged" (dict "id" .id "root" $root)) -}}{{- $readers = append $readers .id -}}{{- end -}}
+{{- end -}}
+{{- range $id := $readers -}}
+{{- $p := include "openddil.labelPolicyFor" (dict "id" $id "root" $root) | fromYaml -}}
+{{- if not $p.keyFilter -}}{{- fail (printf "labelPolicy.regionalAggregator needs the key filter at tier %q, which serves region reads: set labelPolicy.keyFilter, or labelPolicy.tiers.%s.keyFilter" $id $id) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{- define "openddil.labelPolicyPepEnv" -}}

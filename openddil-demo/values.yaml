@@ -2071,7 +2071,9 @@ labelPolicy:
   # OPENDDIL_LABEL_POLICY_SET there. Turn it on only after cm-service pull request 7
   # (cm-service carries the stamp's label body beside the nation pair) runs at every
   # tier that feeds the region: before that the aggregator sees CM records with no
-  # label. Needs policySet.index. A single switch for all regions, not a per-tier key.
+  # label. Needs policySet.index, and keyFilter on at hq and at every tier node with
+  # children: those tiers serve region reads, and with the filter off a gateway reads
+  # the class rows by the nation rule alone. A single switch for all regions, not a per-tier key.
   regionalAggregator: false
   tiers: {}              # per-tier overrides, keyed by tier id ("hq" = the hub): any of policySet (bool),
                          # keyFilter, arrivalsDims, projectorAppend, projectorSticky, declarationDims

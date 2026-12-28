@@ -17,7 +17,10 @@
 #   4. switch on: every object other than the faust-regional Deployments is
 #      identical to the render with the switch off.
 #   5. refusals: no index; the string "yes"; the string "true", by
-#      --set-string and quoted in a values file.
+#      --set-string and quoted in a values file; the key filter off at a tier
+#      that serves region reads: hq (unset, or off by its own override), and a
+#      tier node with children.
+#   5p. the key filter off only at a leaf tier node: renders.
 #   6. a failed or empty render fails each case with a short reason.
 # ===========================================================================
 set -u
@@ -39,7 +42,8 @@ SET_ON='labelPolicy:
     index: index.json
     files:
       index.json: "{}"
-      nation.yaml: "a: 1"'
+      nation.yaml: "a: 1"
+  keyFilter: true'
 SW_ON="$SET_ON
   regionalAggregator: true"
 SW_NULL="$SET_ON
@@ -157,6 +161,20 @@ VALS='labelPolicy: {regionalAggregator: true}' refuse "switch on without an inde
 VALS= refuse 'the string "yes" by --set-string' 'labelPolicy.regionalAggregator must be true or false, got the string "yes"' --set-string labelPolicy.regionalAggregator=yes
 VALS="$SET_ON" refuse 'the string "true" by --set-string' 'labelPolicy.regionalAggregator must be true or false, got the string "true"' --set-string labelPolicy.regionalAggregator=true
 VALS="$SW_QUOTED" refuse 'the string "true" quoted in a values file' 'labelPolicy.regionalAggregator must be true or false, got the string "true"'
+SW_NO_FILTER="$(printf %s "$SW_ON" | grep -v '^  keyFilter: true$')"
+VALS="$SW_NO_FILTER" refuse "key filter unset" 'labelPolicy.regionalAggregator needs the key filter at tier "hq", which serves region reads'
+VALS="$SW_ON
+  tiers: {hq: {keyFilter: false}}" refuse "key filter off at hq by its override" 'labelPolicy.regionalAggregator needs the key filter at tier "hq", which serves region reads'
+VALS="$SW_ON
+  tiers: {region-east: {keyFilter: false}}" refuse "key filter off at a tier node with children" 'labelPolicy.regionalAggregator needs the key filter at tier "region-east", which serves region reads' --set tierNode.enabled=true
+# 5p: a leaf serves no region reads, so its key filter may be off
+VALS="$SW_ON
+  tiers: {edge-01: {keyFilter: false}}"
+if summarise 5p "$VALS" --set tierNode.enabled=true; then echo "PASS 5p the key filter off only at a leaf tier node renders"; fi
+# 5n: the same tier override with tier nodes off refers to no rendered tier node
+VALS="$SW_ON
+  tiers: {region-east: {keyFilter: false}}"
+if summarise 5n "$VALS"; then echo "PASS 5n with tier nodes off a region override is not a reader"; fi
 
 if [ "$FAIL" -ne 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: all PASS"
