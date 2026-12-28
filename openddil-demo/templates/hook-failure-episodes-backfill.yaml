@@ -78,7 +78,7 @@ metadata:
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
     {{- end }}
 spec:
-  backoffLimit: 0
+  backoffLimit: 0{{ include "openddil.hookJobDeadline" $root }}
   template:
     metadata:
       labels:

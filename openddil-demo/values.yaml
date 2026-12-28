@@ -1685,6 +1685,18 @@ imagesPullable:
   enabled: true
   deadlineSeconds: 600
 
+# --- Hook Job deadline --------------------------------------------------------
+# Every other hook Job has no deadline by default. Pods that cannot pull their
+# image, cannot be scheduled or hang never fail, so the Job runs on until helm's
+# wait for the hook ends. hookJobs.deadlineSeconds, when set, gives each of those
+# Jobs an activeDeadlineSeconds: Kubernetes ends the Job as Failed that many
+# seconds after it starts, retries included. Set it below helm's --timeout.
+# It must be a whole number of seconds above 0; any other value fails the
+# render. Unset, nothing in any render changes. The image check above keeps its
+# own deadline.
+# hookJobs:
+#   deadlineSeconds: 900
+
 # --- Ingress ----------------------------------------------------------------
 # Two routes on one host:
 #   /            -> frontend (nginx-served static SPA)
