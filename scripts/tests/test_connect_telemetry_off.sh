@@ -34,6 +34,9 @@
 #   K. one value overridden keeps the other three defaults.
 #   L. a one-key map (the other keys nulled) passes exactly that one setting.
 #   M. a null on a key with no default fails the render, naming the key.
+#   N. a list value fails the render, naming the key; so does a list holding
+#      a null, and a map.
+#   O. false, 0 and an empty string still render as their text.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -146,11 +149,13 @@ got = [e.get("value") for d in yaml.safe_load_all(r.stdout)
        if e["name"] == "SETTINGS"]
 report(got == [WANT_SET], "G hook SETTINGS env: %r" % got)
 
-def hook_settings(*sets):
-    """Render with these --set values: (rc, helm's Error line, SETTINGS of each hook Job)."""
+def hook_settings(*sets, json=()):
+    """Render with these --set (and --set-json) values: (rc, helm's Error line, SETTINGS of each hook Job)."""
     cmd = ["helm", "template", "t", CHART]
     for e in sets:
         cmd += ["--set", e]
+    for e in json:
+        cmd += ["--set-json", e]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         errs = [l for l in r.stderr.splitlines() if l.startswith("Error:")]
@@ -185,6 +190,25 @@ report(rc == 0 and got == ["enable_metrics_reporter=false"], "L one-key map: %r"
 rc, err, got = hook_settings("redpandaClusterSettings.key_with_no_default=null")
 report(rc != 0 and "redpandaClusterSettings.key_with_no_default" in err and got == [],
        "M null value refused, naming the key: rc=%d, %s %r" % (rc, err[:160], got))
+
+# N: a list or a map is not a cluster setting. toString would write it out as Go text, and a
+# null inside it would reach the hook too. Each is refused, naming the key and its kind.
+for label, args, kw, kind in (
+        ("list", ("redpandaClusterSettings.key_with_a_list={a,b}",), {}, "slice"),
+        ("list holding a null", (), {"json": ('redpandaClusterSettings.key_with_a_list=[null]',)}, "slice"),
+        ("map", ("redpandaClusterSettings.key_with_a_map.inner=1",), {}, "map"),
+        ("map holding a null", (), {"json": ('redpandaClusterSettings.key_with_a_map={"inner":null}',)}, "map")):
+    rc, err, got = hook_settings(*args, **kw)
+    key = "redpandaClusterSettings." + ("key_with_a_list" if kind == "slice" else "key_with_a_map")
+    report(rc != 0 and key + " is a " + kind in err,
+           "N %s refused, naming the key: rc=%d, %s" % (label, rc, err[:160]))
+
+# O: the rule keeps the falsy scalars. false, 0 and an empty string each render as their text.
+rc, err, got = hook_settings("redpandaClusterSettings.key_false=false", "redpandaClusterSettings.key_zero=0",
+                             json=('redpandaClusterSettings.key_empty=""',))
+want = [WANT_SET + " key_empty= key_false=false key_zero=0"]
+report(rc == 0 and len(got) == 1 and sorted(got[0].split(" ")) == sorted(want[0].split(" ")),
+       "O false, 0 and an empty string render: rc=%d %r" % (rc, got))
 
 # H: the script against a fake rpk. The stub dir is outside the repo.
 SCRIPT = os.path.join(CHART, "scripts", "redpanda-auto-create-off.sh")

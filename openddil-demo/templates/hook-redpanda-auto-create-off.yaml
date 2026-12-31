@@ -41,8 +41,10 @@ kubectl-exec red-check documented at the top of that file are, byte for
 byte, the same script. BROKERS is supplied here from the chart's own
 tier-list derivation; SETTINGS is built from .Values.redpandaClusterSettings
 (keys sorted, values via toString) as space-separated name=value pairs;
-a null value fails the render, naming its key (a null on a key the chart
-defaults never gets here: Helm drops that key at the merge);
+a value must be a string, a number or a boolean, and anything else fails
+the render, naming its key: a null (a null on a key the chart defaults never
+gets here: Helm drops that key at the merge), a list or a map, which toString
+would write out as Go text, nested nulls and all;
 ASSERT_ONLY is left unset (0) for the enforcing run —
 the script also supports ASSERT_ONLY=1 (skip the `set`, read-back + report
 only) for a standalone red-check against brokers suspected still at `true`.
@@ -73,6 +75,9 @@ start arg is the path that holds; this Job is for clusters that persist.
 {{- $acValue := get $.Values.redpandaClusterSettings $k }}
 {{- if kindIs "invalid" $acValue }}
 {{- fail (printf "redpandaClusterSettings.%s is null and the chart has no default for it, so there is nothing to drop: give it a value or remove the key (as text it would be set on every broker and fail the read-back)" $k) }}
+{{- end }}
+{{- if not (has (kindOf $acValue) (list "string" "bool" "int" "int8" "int16" "int32" "int64" "uint" "uint8" "uint16" "uint32" "uint64" "float32" "float64")) }}
+{{- fail (printf "redpandaClusterSettings.%s is a %s, and a cluster setting must be a string, a number or a boolean: give it one of those or remove the key (as text it would be set on every broker and fail the read-back)" $k (kindOf $acValue)) }}
 {{- end }}
 {{- $acSettings = append $acSettings (printf "%s=%s" $k (toString $acValue)) }}
 {{- end }}
