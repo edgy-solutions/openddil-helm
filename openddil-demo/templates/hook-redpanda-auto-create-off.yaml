@@ -44,7 +44,10 @@ tier-list derivation; SETTINGS is built from .Values.redpandaClusterSettings
 a value must be a string, a number or a boolean, and anything else fails
 the render, naming its key: a null (a null on a key the chart defaults never
 gets here: Helm drops that key at the merge), a list or a map, which toString
-would write out as Go text, nested nulls and all;
+would write out as Go text, nested nulls and all. A whole number read from a
+values file arrives as a float, which toString would write as 1e+06; it is
+printed as an integer instead, as openddil.hookJobDeadline does. A fraction
+keeps toString's text;
 ASSERT_ONLY is left unset (0) for the enforcing run —
 the script also supports ASSERT_ONLY=1 (skip the `set`, read-back + report
 only) for a standalone red-check against brokers suspected still at `true`.
@@ -79,7 +82,13 @@ start arg is the path that holds; this Job is for clusters that persist.
 {{- if not (has (kindOf $acValue) (list "string" "bool" "int" "int8" "int16" "int32" "int64" "uint" "uint8" "uint16" "uint32" "uint64" "float32" "float64")) }}
 {{- fail (printf "redpandaClusterSettings.%s is a %s, and a cluster setting must be a string, a number or a boolean: give it one of those or remove the key (as text it would be set on every broker and fail the read-back)" $k (kindOf $acValue)) }}
 {{- end }}
-{{- $acSettings = append $acSettings (printf "%s=%s" $k (toString $acValue)) }}
+{{- $acText := toString $acValue }}
+{{- if or (kindIs "float64" $acValue) (kindIs "float32" $acValue) }}
+{{- if eq (float64 (int64 $acValue)) (float64 $acValue) }}
+{{- $acText = printf "%d" (int64 $acValue) }}
+{{- end }}
+{{- end }}
+{{- $acSettings = append $acSettings (printf "%s=%s" $k $acText) }}
 {{- end }}
 apiVersion: batch/v1
 kind: Job

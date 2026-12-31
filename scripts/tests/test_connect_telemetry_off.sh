@@ -37,6 +37,9 @@
 #   N. a list value fails the render, naming the key; so does a list holding
 #      a null, and a map.
 #   O. false, 0 and an empty string still render as their text.
+#   P. a whole number read from a values file (a float to Helm) renders as an
+#      integer, 1000000 and not 1e+06; so does one from --set-json and --set;
+#      a fraction keeps its text.
 #
 # The renders are piped, never saved.
 # ===========================================================================
@@ -149,13 +152,15 @@ got = [e.get("value") for d in yaml.safe_load_all(r.stdout)
        if e["name"] == "SETTINGS"]
 report(got == [WANT_SET], "G hook SETTINGS env: %r" % got)
 
-def hook_settings(*sets, json=()):
-    """Render with these --set (and --set-json) values: (rc, helm's Error line, SETTINGS of each hook Job)."""
+def hook_settings(*sets, json=(), files=()):
+    """Render with these --set (--set-json, -f) values: (rc, helm's Error line, SETTINGS of each hook Job)."""
     cmd = ["helm", "template", "t", CHART]
     for e in sets:
         cmd += ["--set", e]
     for e in json:
         cmd += ["--set-json", e]
+    for f in files:
+        cmd += ["-f", f]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         errs = [l for l in r.stderr.splitlines() if l.startswith("Error:")]
@@ -209,6 +214,25 @@ rc, err, got = hook_settings("redpandaClusterSettings.key_false=false", "redpand
 want = [WANT_SET + " key_empty= key_false=false key_zero=0"]
 report(rc == 0 and len(got) == 1 and sorted(got[0].split(" ")) == sorted(want[0].split(" ")),
        "O false, 0 and an empty string render: rc=%d %r" % (rc, got))
+
+# P: a whole number from a values file reaches the template as a float64, which toString writes
+# as 1e+06. It renders as an integer, as openddil.hookJobDeadline prints its whole number; a
+# fraction keeps its text. The values file is outside the repo and holds no render.
+vdir = tempfile.mkdtemp(prefix="cs-values-", dir=os.environ.get("TEST_SCRATCH") or None)
+vf = os.path.join(vdir, "numbers.yaml")
+with open(vf, "w") as fh:
+    fh.write("redpandaClusterSettings:\n  key_big: 1000000\n  key_half: 0.5\n  key_neg: -3\n")
+for label, kw in (("values file", {"files": (vf,)}),
+                  ("--set-json", {"json": ("redpandaClusterSettings.key_big=1000000", "redpandaClusterSettings.key_half=0.5",
+                                           "redpandaClusterSettings.key_neg=-3")})):
+    rc, err, got = hook_settings(**kw)
+    want = sorted((WANT_SET + " key_big=1000000 key_half=0.5 key_neg=-3").split(" "))
+    report(rc == 0 and len(got) == 1 and sorted(got[0].split(" ")) == want,
+           "P whole numbers from a %s render as integers: rc=%d %r" % (label, rc, got))
+rc, err, got = hook_settings("redpandaClusterSettings.key_big=1000000")
+report(rc == 0 and len(got) == 1 and "key_big=1000000" in got[0].split(" "),
+       "P a whole number from --set renders as an integer: rc=%d %r" % (rc, got))
+import shutil as _sh; _sh.rmtree(vdir, ignore_errors=True)
 
 # H: the script against a fake rpk. The stub dir is outside the repo.
 SCRIPT = os.path.join(CHART, "scripts", "redpanda-auto-create-off.sh")
