@@ -26,6 +26,7 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 # (ids with a declaration), unlabelled (1 = the asset has a NULL-label row).
 case "${1:-}" in
   config) echo "synthetic-offline-ctx"; exit 0 ;;
+  get) case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;  # the PEP the key-filter mode is read from: filter unset (off)
   exec)
     shift; sql=""; prev=""
     for a in "$@"; do [ "$prev" = "-c" ] && sql="$a"; prev="$a"; done

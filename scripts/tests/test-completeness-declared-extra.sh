@@ -22,6 +22,7 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 case "${1:-}" in
   config) echo "synthetic-offline-ctx"; exit 0 ;;
+  get) case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;  # the PEP the key-filter mode is read from: filter unset (off)
   *) exit 0 ;;
 esac
 STUB

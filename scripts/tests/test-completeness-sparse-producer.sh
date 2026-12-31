@@ -62,6 +62,7 @@ case "${1:-}" in
     echo "${FAKE_CLUSTER_CONTEXT:-synthetic-offline-ctx}"
     exit 0
     ;;
+  get) case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;  # the PEP the key-filter mode is read from: filter unset (off)
   exec)
     shift
     sql=""

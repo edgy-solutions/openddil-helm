@@ -280,10 +280,102 @@ if [ -z "$CTX" ]; then
   echo "unidentified cluster. GATE NOT RUN." >&2
   exit 3
 fi
+
+# THE LABEL-KEY FILTER MODE, READ FROM THE GATEWAY THAT SERVES THIS STORE.
+#
+# Which rows are hidden is decided by what the gateway filters on, so the
+# gate asks the gateway as deployed rather than assuming a mode. The PEP
+# reads OPENDDIL_LABEL_KEY_FILTER: "true" (trimmed, any case) is on, and
+# anything else, or the variable unset, is off (its own default). The root
+# store is served by deploy/<release>-pep, a tier store by
+# deploy/<release>-tier-pep-<tier>; the variable is read from the `pep`
+# container's env.
+#
+# The gate does not guess. If it cannot tell the mode, it does not run: the
+# Deployment or its pep container is missing, the variable is set more than
+# once or from a reference (valueFrom), or it is unset while the container
+# has envFrom, which could set it. With the filter on, the same holds for
+# the three table lists the PEP classes tables by, because they say which
+# tables it filters by key.
+KF_REL="${OPENDDIL_RELEASE:-openddil}"
+if [ -n "$TIER" ]; then KF_DEPLOY="${KF_REL}-tier-pep-${TIER}"; else KF_DEPLOY="${KF_REL}-pep"; fi
+KF_C='.spec.template.spec.containers[?(@.name=="pep")]'
+kf_get() { kubectl get deploy -n "$NS" "$KF_DEPLOY" -o "jsonpath={$1}" 2>&1; }
+kf_cannot_tell() {
+  echo "cannot tell the label-key filter mode from deploy/$KF_DEPLOY: $1" >&2
+  echo "  Which rows are hidden depends on that mode, so no row can be judged." >&2
+  echo "GATE NOT RUN." >&2
+  exit 3
+}
+# kf_env <VAR>: KF_SET=1 and KF_VAL=<value> if the pep container sets VAR
+# with a plain value; KF_SET=0 if it does not set it and has no envFrom.
+# Anything else stops the gate.
+kf_env() {
+  local names vf ef rc
+  names="$(kf_get "$KF_C.env[?(@.name==\"$1\")].name")"; rc=$?
+  [ "$rc" -eq 0 ] || kf_cannot_tell "reading $1 failed: $(printf '%s' "$names" | head -1)"
+  case "$names" in
+    "") KF_SET=0; KF_VAL=""
+        ef="$(kf_get "$KF_C.envFrom")"; rc=$?
+        [ "$rc" -eq 0 ] || kf_cannot_tell "reading envFrom failed: $(printf '%s' "$ef" | head -1)"
+        [ -z "$ef" ] || kf_cannot_tell "$1 is not set in env, and the pep container has envFrom, which could set it"
+        return 0 ;;
+    "$1") : ;;
+    *) kf_cannot_tell "$1 is set more than once" ;;
+  esac
+  vf="$(kf_get "$KF_C.env[?(@.name==\"$1\")].valueFrom")"; rc=$?
+  [ "$rc" -eq 0 ] || kf_cannot_tell "reading $1 failed: $(printf '%s' "$vf" | head -1)"
+  [ -z "$vf" ] || kf_cannot_tell "$1 is set from a reference (valueFrom), not a value"
+  KF_VAL="$(kf_get "$KF_C.env[?(@.name==\"$1\")].value")"; rc=$?
+  [ "$rc" -eq 0 ] || kf_cannot_tell "reading $1 failed: $(printf '%s' "$KF_VAL" | head -1)"
+  KF_SET=1
+}
+kf_names="$(kf_get '.spec.template.spec.containers[*].name')" ||
+  kf_cannot_tell "the Deployment could not be read: $(printf '%s' "$kf_names" | head -1)"
+case " $kf_names " in
+  *" pep "*) : ;;
+  *) kf_cannot_tell "it has no container named pep (containers: ${kf_names:-none})" ;;
+esac
+kf_env OPENDDIL_LABEL_KEY_FILTER
+kf_norm="$(printf '%s' "$KF_VAL" | tr -d ' \t' | tr '[:upper:]' '[:lower:]')"
+if [ "$KF_SET" -eq 0 ]; then
+  KEY_FILTER=off; KF_WHY="OPENDDIL_LABEL_KEY_FILTER not set: the gateway's default"
+elif [ "$kf_norm" = "true" ]; then
+  KEY_FILTER=on; KF_WHY="OPENDDIL_LABEL_KEY_FILTER=$KF_VAL"
+else
+  KEY_FILTER=off; KF_WHY="OPENDDIL_LABEL_KEY_FILTER=$KF_VAL, which the gateway reads as off"
+fi
+# With the filter on, the PEP filters by key every table it classes as
+# nation-filtered: its labelled list, plus failure_episodes whenever that
+# list is set, or every table when none of its three lists is set
+# (pep.py's table_class). The lists are read the same way as the mode.
+KF_LABELED=""; KF_ALL_NATION=0
+if [ "$KEY_FILTER" = on ]; then
+  kf_env OPENDDIL_LABELED_TABLES; KF_LABELED="$(printf '%s' "$KF_VAL" | tr -d ' \t')"
+  kf_env OPENDDIL_ROLE_SERVED_TABLES; kf_role="$(printf '%s' "$KF_VAL" | tr -d ' \t,')"
+  kf_env OPENDDIL_SUBJECT_SCOPED_TABLES; kf_subj="$(printf '%s' "$KF_VAL" | tr -d ' \t,')"
+  if [ -z "$(printf '%s' "$KF_LABELED" | tr -d ',')" ] && [ -z "$kf_role" ] && [ -z "$kf_subj" ]; then
+    KF_ALL_NATION=1
+  elif [ -n "$(printf '%s' "$KF_LABELED" | tr -d ',')" ]; then
+    KF_LABELED="$KF_LABELED,failure_episodes"
+  fi
+fi
+
 echo "ADR-0029 completeness gate"
 echo "  context:   $CTX"
 echo "  store:     $([ -n "$TIER" ] && echo "tier $TIER" || echo root)"
 echo "  namespace: $NS   pod: $POD   db: $PGDB   user: $PGUSER"
+echo "  key filter: $KEY_FILTER, read from deploy/$KF_DEPLOY container pep ($KF_WHY)"
+if [ "$KEY_FILTER" = on ]; then
+  if [ "$KF_ALL_NATION" -eq 1 ]; then
+    echo "              hidden by key (a refused: label_key) on every table: the PEP sets no table list"
+  else
+    echo "              hidden by key (a refused: label_key) on the PEP's nation-filtered tables; others by the projector's shape"
+  fi
+else
+  echo "              hidden by the projector's shape only (no nation, empty release list)"
+fi
+echo "KEY-FILTER-MODE: $KEY_FILTER"
 echo
 
 q() { kubectl exec -n "$NS" "$POD" -- psql -U "$PGUSER" -d "$PGDB" -At -c "$1" 2>&1; }
@@ -1031,9 +1123,36 @@ is_aggregate() { case "$AGGREGATE_TABLES" in *" $1 "*) return 0 ;; *) return 1 ;
 # is not hidden). Only a table with a label_key column can carry a mark;
 # elsewhere nothing changes. A declared-unlabelled asset's rows are left to
 # the declared path, so no row is excused twice.
+#
+# HIDDEN MEANS WHAT THE GATEWAY FILTERS ON, so it depends on the key-filter
+# mode read above:
+#   * filter off: the projector's shape only (the rule above), on every
+#     table. A marked row that keeps a nation or a release list is shown to
+#     someone by the nation predicate, so it is HELD BUT NOT HIDDEN.
+#   * filter on: on a table the PEP filters by key, a row whose label_key is
+#     a refused: mark is hidden, whatever its nation columns hold: no label
+#     is registered under a refused: key, so the filter admits it to nobody.
+#     A held row there is excused whatever its nation and release columns
+#     hold, and only the NULLs it carries are taken off the counts. A row
+#     with a refused: key that is not a hold mark is hidden but not excused.
+#     A table the PEP does not filter by key keeps the projector's shape.
 HOLD_MARKS="'refused:no_label_record','refused:label_record_unlabelled'"
 HOLD_MARK_PRED="COALESCE(label_key,'') IN ($HOLD_MARKS)"
-HIDDEN_PRED="(originator_nation IS NULL AND releasable_to IS NOT NULL AND cardinality(releasable_to) = 0)"
+SHAPE_HIDDEN_PRED="(originator_nation IS NULL AND releasable_to IS NOT NULL AND cardinality(releasable_to) = 0)"
+KEY_HIDDEN_PRED="(COALESCE(label_key,'') LIKE 'refused:%')"
+# key_filtered <table>: 0 if the gateway filters this table by key.
+key_filtered() {
+  [ "$KEY_FILTER" = on ] || return 1
+  [ "$KF_ALL_NATION" -eq 1 ] && return 0
+  case ",$KF_LABELED," in
+    *",$1,"*) return 0 ;;
+  esac
+  return 1
+}
+# hidden_pred <table>: the one place the hidden rule is chosen per table.
+hidden_pred() {
+  if key_filtered "$1"; then printf '%s' "$KEY_HIDDEN_PRED"; else printf '%s' "$SHAPE_HIDDEN_PRED"; fi
+}
 has_label_key() {
   local n
   n="$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='$1' AND column_name='label_key';" </dev/null)"
@@ -1075,6 +1194,7 @@ held_tables=""
 held_visible=0
 held_visible_tables=""
 hidden_unmarked=0
+refused_other=0
 held_oldest_s=""
 held_oldest_table=""
 held_unaged_tables=""
@@ -1165,22 +1285,29 @@ while IFS='|' read -r t n nn nr; do
   fi
   held_note=""
   if ! is_aggregate "$t" && has_label_key "$t"; then
-    hc="$(q "SELECT count(*) FILTER (WHERE $HOLD_MARK_PRED AND $HIDDEN_PRED), count(*) FILTER (WHERE $HOLD_MARK_PRED AND NOT $HIDDEN_PRED), count(*) FILTER (WHERE $HIDDEN_PRED AND NOT $HOLD_MARK_PRED) FROM \"$t\" WHERE true$(held_excl "$t");" </dev/null)"
-    h_n=""; h_vis=""; h_unm=""
-    IFS='|' read -r h_n h_vis h_unm <<<"$hc"
+    # Five counts: held; held with a NULL nation; held with a NULL release
+    # list (only those NULLs come off the counts: under the shape rule a held
+    # row has a NULL nation and a non-NULL list, under the key rule it may
+    # have either); marked but not hidden; hidden, unmarked, and carrying a
+    # NULL label (counted as unlabelled, and named by mode below).
+    hp="$(hidden_pred "$t")"
+    hc="$(q "SELECT count(*) FILTER (WHERE $HOLD_MARK_PRED AND $hp), count(*) FILTER (WHERE $HOLD_MARK_PRED AND $hp AND originator_nation IS NULL), count(*) FILTER (WHERE $HOLD_MARK_PRED AND $hp AND releasable_to IS NULL), count(*) FILTER (WHERE $HOLD_MARK_PRED AND NOT $hp), count(*) FILTER (WHERE $hp AND NOT $HOLD_MARK_PRED AND (originator_nation IS NULL OR releasable_to IS NULL)) FROM \"$t\" WHERE true$(held_excl "$t");" </dev/null)"
+    h_n=""; h_nn=""; h_nr=""; h_vis=""; h_unm=""
+    IFS='|' read -r h_n h_nn h_nr h_vis h_unm <<<"$hc"
     if [ "$(printf '%s\n' "$hc" | wc -l)" != 1 ] ||
-       ! [[ "$h_n" =~ ^[0-9]+$ && "$h_vis" =~ ^[0-9]+$ && "$h_unm" =~ ^[0-9]+$ ]]; then
+       ! [[ "$h_n" =~ ^[0-9]+$ && "$h_nn" =~ ^[0-9]+$ && "$h_nr" =~ ^[0-9]+$ && "$h_vis" =~ ^[0-9]+$ && "$h_unm" =~ ^[0-9]+$ ]] ||
+       [ "$h_nn" -gt "$h_n" ] || [ "$h_nr" -gt "$h_n" ]; then
       echo "held-row count on '$t' returned: $hc" >&2
       echo "GATE NOT RUN." >&2
       exit 3
     fi
     if [ "$h_n" -gt 0 ]; then
-      nn=$((nn - h_n))
+      nn=$((nn - h_nn)); nr=$((nr - h_nr))
       held_total=$((held_total + h_n))
       held_tables="$held_tables $t($h_n)"
       held_note="   ($h_n HELD: hidden, hold mark)"
       if has_updated_at "$t"; then
-        h_age="$(q "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(updated_at))::bigint::text,'') FROM \"$t\" WHERE $HOLD_MARK_PRED AND $HIDDEN_PRED$(held_excl "$t");" </dev/null)"
+        h_age="$(q "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(updated_at))::bigint::text,'') FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t");" </dev/null)"
         if [ "$(printf '%s\n' "$h_age" | wc -l)" != 1 ] || ! [[ "$h_age" =~ ^-?[0-9]+$ ]]; then
           echo "held-row age on '$t' returned: $h_age" >&2
           echo "GATE NOT RUN." >&2
@@ -1200,7 +1327,11 @@ while IFS='|' read -r t n nn nr; do
       held_visible_tables="$held_visible_tables $t"
       held_note="$held_note   <-- $h_vis HELD BUT NOT HIDDEN"
     fi
-    hidden_unmarked=$((hidden_unmarked + h_unm))
+    if key_filtered "$t"; then
+      refused_other=$((refused_other + h_unm))
+    else
+      hidden_unmarked=$((hidden_unmarked + h_unm))
+    fi
   fi
   if is_aggregate "$t"; then
     if [ "$nr" -gt 0 ]; then
@@ -1331,10 +1462,12 @@ if [ "$held_visible" -gt 0 ]; then
   echo "  releasable_to, so nobody sees it until its record can label it. A"
   echo "  row with the mark and a nation or a release list is shown to"
   echo "  someone while marked as waiting: the mark and the label disagree."
+  echo "  Judged by the projector's shape: the key filter is $KEY_FILTER, and with it"
+  echo "  on only a table the PEP filters by key is judged by the key."
   for t in $held_visible_tables; do
     key="$(key_column "$t")"
     if [ -z "$key" ]; then echo "    $t: NO asset_id/subject/region_id column to name them by"; continue; fi
-    q "SELECT DISTINCT '$t' || ' [' || '$key' || '] ' || COALESCE($key::text,'<NULL>') FROM \"$t\" WHERE $HOLD_MARK_PRED AND NOT $HIDDEN_PRED$(held_excl "$t");"
+    q "SELECT DISTINCT '$t' || ' [' || '$key' || '] ' || COALESCE($key::text,'<NULL>') FROM \"$t\" WHERE $HOLD_MARK_PRED AND NOT $(hidden_pred "$t")$(held_excl "$t");"
   done | sort -u | sed '/^$/d' | sed 's/^/    /'
   [ "$unlabelled" -gt 0 ] || exit 1
   echo
@@ -1351,6 +1484,11 @@ if [ "$unlabelled" -gt 0 ]; then
     echo "    PROJECTOR_LABEL_APPEND=1. With append off a held row carries no"
     echo "    mark, and this gate cannot tell it from a row whose label was lost,"
     echo "    so it does not excuse it. Turn projectorAppend on before activation."
+  fi
+  if [ "$refused_other" -gt 0 ]; then
+    echo "  $refused_other of them: rows with a refused: label_key that is not a hold mark."
+    echo "    The key filter hides them, but only the projector's two hold marks"
+    echo "    say a row is waiting for its record, so they are not excused."
   fi
   echo
   echo "Subjects missing a declaration (table-qualified):"
@@ -1394,7 +1532,7 @@ if [ "$unlabelled" -gt 0 ]; then
     else
       pred="originator_nation IS NULL OR releasable_to IS NULL"
       # A held row was excused from the count, so it is not named here.
-      has_label_key "$t" && pred="($pred) AND NOT ($HOLD_MARK_PRED AND $HIDDEN_PRED)"
+      has_label_key "$t" && pred="($pred) AND NOT ($HOLD_MARK_PRED AND $(hidden_pred "$t"))"
     fi
     key="$(key_column "$t")"
     # A declared asset was already subtracted from the count, so it must not
