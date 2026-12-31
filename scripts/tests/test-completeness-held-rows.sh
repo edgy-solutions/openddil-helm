@@ -15,6 +15,11 @@
 #   (e) held count errors / is malformed    -> rc 3, GATE NOT RUN
 #   (f) table has no label_key column       -> no held query, rows fail as before
 #   (g) held and unlabelled rows together   -> rc 1, held not counted or named
+#   (h) held rows with updated_at           -> rc 0, oldest age printed, HELD-ROWS line
+#   (i) a held row days old                 -> rc 0: no age limit fails the gate
+#   (j) held rows, no updated_at column     -> rc 0, age named unmeasured
+#   (k) held age errors / is malformed      -> rc 3, GATE NOT RUN
+#   (l) held and unlabelled, with an age    -> rc 1, the age still printed
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE="$(cd "$HERE/.." && pwd)/check-releasability-completeness.sh"
@@ -30,7 +35,9 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 # Fake kubectl. State files under $FK: counts (nn|nr of the one table, the
 # declared asset's 1|1 included), held (the held query's answer), haslk
-# (1 = the table has label_key). heldsql and listsql log what was asked.
+# (1 = the table has label_key), hasupd (1 = it has updated_at), age (the
+# oldest held row's age query answer). heldsql, listsql and agesql log what
+# was asked.
 case "${1:-}" in
   config) echo "synthetic-offline-ctx"; exit 0 ;;
   exec)
@@ -40,6 +47,10 @@ case "${1:-}" in
       *"to_regclass('public.asset_declaration')"*) echo t ;;
       *"FROM asset_declaration"*) : ;;
       *"column_name='label_key'"*) cat "$FK/haslk" ;;
+      *"column_name='updated_at'"*) cat "$FK/hasupd" ;;
+      *"min(updated_at)"*)
+        printf '%s\n' "$sql" >> "$FK/agesql"
+        cat "$FK/age" ;;
       *"column_name='asset_id'"*) echo 1 ;;
       *"column_name='"*) echo 0 ;;
       *"SELECT DISTINCT"*"OR releasable_to IS NULL"*)
@@ -70,9 +81,10 @@ unset OPENDDIL_DECLARED_UNLABELLED_EXTRA
   printf '  "synth:fixture:1":\n    stores: [root]\n    reason: >-\n      Synthetic fixture.\n\n'; } > "$WORK/main.yaml"
 export OPENDDIL_DECLARED_UNLABELLED="$WORK/main.yaml"
 
-setup() { # counts held haslk
+setup() { # counts held haslk [hasupd [age]]
   echo "$1" > "$FK/counts"; printf '%s\n' "$2" > "$FK/held"; echo "$3" > "$FK/haslk"
-  : > "$FK/heldsql"; : > "$FK/listsql"
+  echo "${4:-0}" > "$FK/hasupd"; printf '%s\n' "${5:-}" > "$FK/age"
+  : > "$FK/heldsql"; : > "$FK/listsql"; : > "$FK/agesql"
 }
 run() { out="$(bash "$GATE" -n openddil --root-only 2>&1)"; rc=$?; }
 has() { grep -qF -- "$1" <<<"$out"; }
@@ -124,6 +136,44 @@ if [ $rc -eq 1 ] && has "GATE FAILS: 1 unlabelled value(s)" && has "(not countin
    && grep -qF "AND NOT (COALESCE(label_key,'') IN ('refused:no_label_record','refused:label_record_unlabelled') AND (originator_nation IS NULL" "$FK/listsql"; then
   pass "(g) held and unlabelled together: rc 1, held rows neither counted nor named"
 else fail "(g) rc=$rc"; show; fi
+
+setup "3|1" "2|0|0" 1 1 11520; run
+if [ $rc -eq 0 ] && has "(2 HELD: hidden, hold mark)   (oldest held: 3h12m)" \
+   && has "  oldest held row: 3h12m (11520 s), in inventory_items, by updated_at (its last write). No age limit applies." \
+   && has "HELD-ROWS: 2 OLDEST-HELD-AGE-S: 11520" && has "GATE PASSES" \
+   && grep -qF "asset_id NOT IN ('synth:fixture:1')" "$FK/agesql" \
+   && grep -qF "cardinality(releasable_to) = 0" "$FK/agesql"; then
+  pass "(h) held rows with updated_at: rc 0, the oldest age printed, the declared asset left out of it"
+else fail "(h) rc=$rc"; show; fi
+
+setup "3|1" "2|0|0" 1 1 950400; run
+if [ $rc -eq 0 ] && has "oldest held row: 11d0h (950400 s)" && has "HELD-ROWS: 2 OLDEST-HELD-AGE-S: 950400" \
+   && has "GATE PASSES"; then
+  pass "(i) a held row 11 days old: rc 0, printed, no age limit fails the gate"
+else fail "(i) rc=$rc"; show; fi
+
+setup "3|1" "2|0|0" 1 0; run
+if [ $rc -eq 0 ] && [ ! -s "$FK/agesql" ] && has "(age unmeasured: no updated_at)" \
+   && has "held-row age unmeasured (no updated_at column): inventory_items" \
+   && has "HELD-ROWS: 2 OLDEST-HELD-AGE-S: unmeasured"; then
+  pass "(j) no updated_at column: no age query, the age named unmeasured"
+else fail "(j) rc=$rc agesql=$(wc -l < "$FK/agesql")"; show; fi
+
+setup "3|1" "2|0|0" 1 1 "ERROR:  column does not exist"; run
+if [ $rc -eq 3 ] && has "GATE NOT RUN" && ! has "GATE PASSES"; then pass "(k1) held age error: rc 3"; else fail "(k1) rc=$rc"; show; fi
+setup "3|1" "2|0|0" 1 1 ""; run
+if [ $rc -eq 3 ] && has "GATE NOT RUN"; then pass "(k2) held age empty: rc 3"; else fail "(k2) rc=$rc"; show; fi
+
+setup "4|1" "2|0|0" 1 1 300; run
+if [ $rc -eq 1 ] && has "GATE FAILS: 1 unlabelled value(s)" && has "oldest held row: 5m0s (300 s)" \
+   && has "HELD-ROWS: 2 OLDEST-HELD-AGE-S: 300"; then
+  pass "(l) held and unlabelled together: rc 1, the held count and age still printed"
+else fail "(l) rc=$rc"; show; fi
+
+setup "1|1" "0|0|0" 1 1 11520; run
+if [ $rc -eq 0 ] && [ ! -s "$FK/agesql" ] && has "HELD-ROWS: 0 OLDEST-HELD-AGE-S: none"; then
+  pass "(m) no held row: no age query, HELD-ROWS 0 none"
+else fail "(m) rc=$rc"; show; fi
 
 echo
 [ "$FAIL" -eq 0 ] && echo "test-completeness-held-rows.sh: ALL PASS" || echo "test-completeness-held-rows.sh: AT LEAST ONE FAILURE" >&2

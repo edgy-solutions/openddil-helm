@@ -1039,12 +1039,35 @@ has_label_key() {
   n="$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='$1' AND column_name='label_key';" </dev/null)"
   [ "${n:-0}" = "1" ]
 }
+# The age of a held row is read from updated_at, the row's last write. A
+# table without that column holds rows whose age is not measured, and is
+# named as such. No age fails the gate: the age is printed, not judged.
+has_updated_at() {
+  local n
+  n="$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='$1' AND column_name='updated_at';" </dev/null)"
+  [ "${n:-0}" = "1" ]
+}
+# fmt_age <seconds>: 3h12m, 2d4h, 5m10s, 40s.
+fmt_age() {
+  local s="$1"
+  if [ "$s" -lt 0 ]; then printf '%ss (updated_at is in the future: clock skew)' "$s"
+  elif [ "$s" -ge 86400 ]; then printf '%dd%dh' $((s / 86400)) $((s % 86400 / 3600))
+  elif [ "$s" -ge 3600 ]; then printf '%dh%dm' $((s / 3600)) $((s % 3600 / 60))
+  elif [ "$s" -ge 60 ]; then printf '%dm%ds' $((s / 60)) $((s % 60))
+  else printf '%ds' "$s"; fi
+}
 # held_excl <table>: the clause that leaves a declared asset's rows out.
+# The case pattern sits on its own line, as in the counting and listing
+# paths below. Written on one line with the case word, a quoted subject
+# followed by the pattern reads to the asset-id checker as a substring test
+# on an id (a false finding on shell syntax).
 held_excl() {
   local k
   [ -n "$DU_SQL" ] || return 0
   k="$(key_column "$1" </dev/null)"
-  case "$k" in asset_id|subject) printf ' AND %s NOT IN (%s)' "$k" "$DU_SQL" ;; esac
+  case "$k" in
+    asset_id|subject) printf ' AND %s NOT IN (%s)' "$k" "$DU_SQL" ;;
+  esac
   return 0
 }
 held_total=0
@@ -1052,6 +1075,9 @@ held_tables=""
 held_visible=0
 held_visible_tables=""
 hidden_unmarked=0
+held_oldest_s=""
+held_oldest_table=""
+held_unaged_tables=""
 
 unlabelled=0
 aggregate_ok=0
@@ -1153,6 +1179,21 @@ while IFS='|' read -r t n nn nr; do
       held_total=$((held_total + h_n))
       held_tables="$held_tables $t($h_n)"
       held_note="   ($h_n HELD: hidden, hold mark)"
+      if has_updated_at "$t"; then
+        h_age="$(q "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(updated_at))::bigint::text,'') FROM \"$t\" WHERE $HOLD_MARK_PRED AND $HIDDEN_PRED$(held_excl "$t");" </dev/null)"
+        if [ "$(printf '%s\n' "$h_age" | wc -l)" != 1 ] || ! [[ "$h_age" =~ ^-?[0-9]+$ ]]; then
+          echo "held-row age on '$t' returned: $h_age" >&2
+          echo "GATE NOT RUN." >&2
+          exit 3
+        fi
+        held_note="$held_note   (oldest held: $(fmt_age "$h_age"))"
+        if [ -z "$held_oldest_s" ] || [ "$h_age" -gt "$held_oldest_s" ]; then
+          held_oldest_s="$h_age"; held_oldest_table="$t"
+        fi
+      else
+        held_unaged_tables="$held_unaged_tables $t"
+        held_note="$held_note   (age unmeasured: no updated_at)"
+      fi
     fi
     if [ "$h_vis" -gt 0 ]; then
       held_visible=$((held_visible + h_vis))
@@ -1182,6 +1223,16 @@ while IFS='|' read -r t n nn nr; do
   printf '%-28s %8s %12s %16s%s%s%s\n' "$t" "$n" "$nn" "$nr" "$mark" "$du_note" "$held_note"
 done <<< "$ROWS"
 echo "HELD (a named exception, not a failure): $held_total row(s) hidden with the projector's hold mark${held_tables:+:$held_tables}"
+if [ -n "$held_oldest_s" ]; then
+  echo "  oldest held row: $(fmt_age "$held_oldest_s") ($held_oldest_s s), in $held_oldest_table, by updated_at (its last write). No age limit applies."
+fi
+[ -n "$held_unaged_tables" ] && echo "  held-row age unmeasured (no updated_at column):$held_unaged_tables"
+# Machine-readable, printed on every run that counts (pass or fail): the held count and the oldest held row's age in seconds
+# (none = no held row; unmeasured = held rows, none in a table with updated_at).
+if [ "$held_total" -eq 0 ]; then held_age_out=none
+elif [ -n "$held_oldest_s" ]; then held_age_out="$held_oldest_s"
+else held_age_out=unmeasured; fi
+echo "HELD-ROWS: $held_total OLDEST-HELD-AGE-S: $held_age_out"
 
 # ---------------------------------------------------------------------------
 # PHANTOM PARTIALS - a legacy rollup replayed from before the partition
@@ -1295,10 +1346,11 @@ if [ "$unlabelled" -gt 0 ]; then
   [ "$held_total" -gt 0 ] && echo "  (not counting $held_total held row(s): hidden, with the projector's hold mark)"
   if [ "$hidden_unmarked" -gt 0 ]; then
     echo "  $hidden_unmarked of them: hidden rows with no nation and no hold mark, append off."
-    echo "    The projector marks a row it holds only with label append on"
-    echo "    (PROJECTOR_LABEL_APPEND=1). With append off a held row carries no"
+    echo "    The projector marks a row it holds only with label append on: the"
+    echo "    chart switch labelPolicy.projectorAppend, which sets the projector's"
+    echo "    PROJECTOR_LABEL_APPEND=1. With append off a held row carries no"
     echo "    mark, and this gate cannot tell it from a row whose label was lost,"
-    echo "    so it does not excuse it. Turn label append on before activation."
+    echo "    so it does not excuse it. Turn projectorAppend on before activation."
   fi
   echo
   echo "Subjects missing a declaration (table-qualified):"
@@ -1435,6 +1487,7 @@ else
 fi
 if [ "$held_total" -gt 0 ]; then
   echo "  $held_total held row(s) excused (hidden, with the projector's hold mark):$held_tables"
+  [ -n "$held_oldest_s" ] && echo "  oldest held row: $(fmt_age "$held_oldest_s"), in $held_oldest_table (no age limit applies)"
 fi
 # Machine-readable, for the every-store summary: the ids excused HERE.
 echo "DECLARED-UNLABELLED-EXCUSED:$du_ids"
