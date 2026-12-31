@@ -6,6 +6,8 @@
 # Exit 0 = every populated labelled table is fully labelled in THIS
 #          deployment, apart from assets DECLARED unlabelled (named on the
 #          PASS line). Enforcement may be enabled here.
+#          Rows the projector holds (hidden, with its hold mark) are a
+#          named exception: counted on a HELD line, never a failure.
 # Exit 1 = it is not. GATE FAILS.
 # Exit 3 = the gate could not answer. GATE NOT RUN. Any exit other than 0 or
 #          1 (78 from the cluster guard, 2 for a bad argument, 126/127 for a
@@ -1005,6 +1007,52 @@ AGGREGATE_TABLES=" region_fleet_summary region_top_factors region_wear_trends "
 
 is_aggregate() { case "$AGGREGATE_TABLES" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
+# ---------------------------------------------------------------------------
+# HELD ROWS: a named exception, keyed on the projector's own hold mark
+# ---------------------------------------------------------------------------
+# The projector stores an inventory row it cannot yet label HIDDEN: no
+# originator_nation and an empty releasable_to, so the §4 filter shows it to
+# nobody. With label append on it also writes one of two hold marks in
+# label_key, and its release sweep labels the row once the tier record
+# carries a nation. Such a row is waiting, not leaking. It is counted here
+# as HELD and printed, and it is never a failure.
+#
+# THE MARK IS THE KEY, NEVER THE MISSING NATION. A hidden row with no nation
+# looks the same whether the projector is holding it or its label was lost
+# upstream. Only the mark says which. So:
+#   * hidden AND a hold mark            -> HELD: counted, printed, excused
+#   * a hold mark, NOT hidden           -> FAILS: a held row must be shown
+#                                          to nobody, and this one is not
+#   * hidden, no nation, no hold mark   -> unlabelled, FAILS, and the message
+#                                          says why: with label append off
+#                                          the projector writes no mark
+# Hidden is the projector's own shape: originator_nation NULL and
+# releasable_to an empty array (a NULL releasable_to is half-labelled, and
+# is not hidden). Only a table with a label_key column can carry a mark;
+# elsewhere nothing changes. A declared-unlabelled asset's rows are left to
+# the declared path, so no row is excused twice.
+HOLD_MARKS="'refused:no_label_record','refused:label_record_unlabelled'"
+HOLD_MARK_PRED="COALESCE(label_key,'') IN ($HOLD_MARKS)"
+HIDDEN_PRED="(originator_nation IS NULL AND releasable_to IS NOT NULL AND cardinality(releasable_to) = 0)"
+has_label_key() {
+  local n
+  n="$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='$1' AND column_name='label_key';" </dev/null)"
+  [ "${n:-0}" = "1" ]
+}
+# held_excl <table>: the clause that leaves a declared asset's rows out.
+held_excl() {
+  local k
+  [ -n "$DU_SQL" ] || return 0
+  k="$(key_column "$1" </dev/null)"
+  case "$k" in asset_id|subject) printf ' AND %s NOT IN (%s)' "$k" "$DU_SQL" ;; esac
+  return 0
+}
+held_total=0
+held_tables=""
+held_visible=0
+held_visible_tables=""
+hidden_unmarked=0
+
 unlabelled=0
 aggregate_ok=0
 du_values=0
@@ -1089,6 +1137,30 @@ while IFS='|' read -r t n nn nr; do
         ;;
     esac
   fi
+  held_note=""
+  if ! is_aggregate "$t" && has_label_key "$t"; then
+    hc="$(q "SELECT count(*) FILTER (WHERE $HOLD_MARK_PRED AND $HIDDEN_PRED), count(*) FILTER (WHERE $HOLD_MARK_PRED AND NOT $HIDDEN_PRED), count(*) FILTER (WHERE $HIDDEN_PRED AND NOT $HOLD_MARK_PRED) FROM \"$t\" WHERE true$(held_excl "$t");" </dev/null)"
+    h_n=""; h_vis=""; h_unm=""
+    IFS='|' read -r h_n h_vis h_unm <<<"$hc"
+    if [ "$(printf '%s\n' "$hc" | wc -l)" != 1 ] ||
+       ! [[ "$h_n" =~ ^[0-9]+$ && "$h_vis" =~ ^[0-9]+$ && "$h_unm" =~ ^[0-9]+$ ]]; then
+      echo "held-row count on '$t' returned: $hc" >&2
+      echo "GATE NOT RUN." >&2
+      exit 3
+    fi
+    if [ "$h_n" -gt 0 ]; then
+      nn=$((nn - h_n))
+      held_total=$((held_total + h_n))
+      held_tables="$held_tables $t($h_n)"
+      held_note="   ($h_n HELD: hidden, hold mark)"
+    fi
+    if [ "$h_vis" -gt 0 ]; then
+      held_visible=$((held_visible + h_vis))
+      held_visible_tables="$held_visible_tables $t"
+      held_note="$held_note   <-- $h_vis HELD BUT NOT HIDDEN"
+    fi
+    hidden_unmarked=$((hidden_unmarked + h_unm))
+  fi
   if is_aggregate "$t"; then
     if [ "$nr" -gt 0 ]; then
       mark="   <-- NOT COMPOSED"
@@ -1107,8 +1179,9 @@ while IFS='|' read -r t n nn nr; do
   fi
   # NULL_NATION / NULL_RELEASABLE are printed AFTER the subtraction: the
   # columns show what fails, and du_note shows what was excused.
-  printf '%-28s %8s %12s %16s%s%s\n' "$t" "$n" "$nn" "$nr" "$mark" "$du_note"
+  printf '%-28s %8s %12s %16s%s%s%s\n' "$t" "$n" "$nn" "$nr" "$mark" "$du_note" "$held_note"
 done <<< "$ROWS"
+echo "HELD (a named exception, not a failure): $held_total row(s) hidden with the projector's hold mark${held_tables:+:$held_tables}"
 
 # ---------------------------------------------------------------------------
 # PHANTOM PARTIALS - a legacy rollup replayed from before the partition
@@ -1201,9 +1274,32 @@ fi
 du_ids="$(printf '%s\n' $du_found | sed '/^$/d' | sort -u | tr '\n' ' ')"
 du_n="$(printf '%s\n' $du_found | sed '/^$/d' | sort -u | grep -c . || true)"
 
+if [ "$held_visible" -gt 0 ]; then
+  echo "GATE FAILS: $held_visible row(s) carry the projector's hold mark but are NOT hidden:$held_visible_tables"
+  echo "  A held row is stored with no originator_nation and an empty"
+  echo "  releasable_to, so nobody sees it until its record can label it. A"
+  echo "  row with the mark and a nation or a release list is shown to"
+  echo "  someone while marked as waiting: the mark and the label disagree."
+  for t in $held_visible_tables; do
+    key="$(key_column "$t")"
+    if [ -z "$key" ]; then echo "    $t: NO asset_id/subject/region_id column to name them by"; continue; fi
+    q "SELECT DISTINCT '$t' || ' [' || '$key' || '] ' || COALESCE($key::text,'<NULL>') FROM \"$t\" WHERE $HOLD_MARK_PRED AND NOT $HIDDEN_PRED$(held_excl "$t");"
+  done | sort -u | sed '/^$/d' | sed 's/^/    /'
+  [ "$unlabelled" -gt 0 ] || exit 1
+  echo
+fi
+
 if [ "$unlabelled" -gt 0 ]; then
   echo "GATE FAILS: $unlabelled unlabelled value(s) across $populated populated table(s)."
   [ "$du_n" -gt 0 ] && echo "  (not counting $du_values value(s) of $du_n declared unlabelled asset(s): $du_ids)"
+  [ "$held_total" -gt 0 ] && echo "  (not counting $held_total held row(s): hidden, with the projector's hold mark)"
+  if [ "$hidden_unmarked" -gt 0 ]; then
+    echo "  $hidden_unmarked of them: hidden rows with no nation and no hold mark, append off."
+    echo "    The projector marks a row it holds only with label append on"
+    echo "    (PROJECTOR_LABEL_APPEND=1). With append off a held row carries no"
+    echo "    mark, and this gate cannot tell it from a row whose label was lost,"
+    echo "    so it does not excuse it. Turn label append on before activation."
+  fi
   echo
   echo "Subjects missing a declaration (table-qualified):"
   # NOT EVERY LABELLED TABLE IS ASSET-KEYED. The rollups key on region_id and
@@ -1245,6 +1341,8 @@ if [ "$unlabelled" -gt 0 ]; then
       pred="releasable_to IS NULL OR originator_nation IS NOT NULL"
     else
       pred="originator_nation IS NULL OR releasable_to IS NULL"
+      # A held row was excused from the count, so it is not named here.
+      has_label_key "$t" && pred="($pred) AND NOT ($HOLD_MARK_PRED AND $HIDDEN_PRED)"
     fi
     key="$(key_column "$t")"
     # A declared asset was already subtracted from the count, so it must not
@@ -1334,6 +1432,9 @@ if [ "$du_n" -gt 0 ]; then
         done | cut -c1-200)"
 else
   echo "GATE PASSES: $populated populated table(s), zero unlabelled values."
+fi
+if [ "$held_total" -gt 0 ]; then
+  echo "  $held_total held row(s) excused (hidden, with the projector's hold mark):$held_tables"
 fi
 # Machine-readable, for the every-store summary: the ids excused HERE.
 echo "DECLARED-UNLABELLED-EXCUSED:$du_ids"
