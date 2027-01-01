@@ -1,0 +1,32 @@
+name: Release values pins
+
+# Unit tests of scripts/release/check_values_pins.py on small fixtures. The check is not run
+# against the real values and manifest here: the values move past a tagged suite by design.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/release/check_values_pins.py"
+      - "scripts/tests/test_check_values_pins.py"
+      - "openddil-demo/values.yaml"
+      - "release/**"
+  push:
+    branches: [main, master]
+    paths:
+      - "scripts/release/check_values_pins.py"
+      - "scripts/tests/test_check_values_pins.py"
+      - "openddil-demo/values.yaml"
+      - "release/**"
+
+jobs:
+  values-pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PyYAML
+        run: pip install pyyaml
+      - name: Test check_values_pins
+        run: python3 scripts/tests/test_check_values_pins.py
