@@ -190,6 +190,16 @@ releasability:
   pep:
     image:
       repository: <ARTIFACTORY>/library/python
+    # With gatewayImage.enabled on, the two PEP containers run the gateway
+    # image instead. It is an OpenDDIL image, so global.imageRegistry and
+    # imagePrefix above redirect it, and it needs no repository key here (the
+    # chart takes none for it). The mirror script copies it to
+    # <ARTIFACTORY>/edgy-solutions/openddil/gateway. The switch requires a
+    # digest or a tag. Layer values-pinned.yaml to pin it by the mirror's
+    # digest, or give the tag the mirror copied. A digest read on ghcr is
+    # not the mirror's digest when the mirror repacks the image.
+    # The stock image above stays in use whatever the switch says: the realm
+    # init steps and the exercise control adapter run it.
 
 # Tiers that take the kit run their own store and their own authorizer.
 tierNode:

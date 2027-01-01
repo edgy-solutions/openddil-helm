@@ -167,6 +167,13 @@ $Images = @(
     # The exercise-control reset Job's image. The chart renders it inside a
     # ConfigMap; it only runs when exerciseControl.resetJob.enabled.
     @{ src='ghcr.io/edgy-solutions/openddil/reset-runner:latest';            dst='edgy-solutions/openddil/reset-runner:latest' },
+    # The gateway image the two PEP containers run when
+    # releasability.pep.gatewayImage.enabled is on: the gateway source's
+    # interpreter and the libraries its requirements pin. Off by default, and
+    # then the PEP runs on the stock python image below, so a site that never
+    # turns the switch on pulls nothing from here. A site that does turn it on
+    # inside an air gap has no route back to ghcr to fetch it.
+    @{ src='ghcr.io/edgy-solutions/openddil/gateway:latest';                 dst='edgy-solutions/openddil/gateway:latest' },
     #
     # dis-sim is the ONE entry here the chart does not render. It is the DIS
     # PDU generator that feeds the pipeline's front door, deployed by
@@ -598,6 +605,10 @@ $SrcShortNameToValuesPaths = @{
     'toxiproxy'                = @('toxiproxy.image.digest')
     # OpenDDIL-owned; follows global.imageRegistry unless a repository override is set.
     'reset-runner'             = @('exerciseControl.resetJob.image.digest')
+    # OpenDDIL-owned; the PEP containers run it only with the gateway image
+    # switch on. Its block is releasability.pep.gatewayImage, with the image
+    # fields directly on it rather than under .image.
+    'gateway'                  = @('releasability.pep.gatewayImage.digest')
     # The kubectl image the restate-wipe hook runs (docker.io/alpine/k8s).
     # Short name is the last path segment, so 'k8s'.
     'k8s'                      = @('restate.wipe.image.digest')
