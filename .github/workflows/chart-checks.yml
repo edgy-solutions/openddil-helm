@@ -512,6 +512,9 @@ jobs:
       - name: Completeness gate declared extra file test
         run: bash scripts/tests/test-completeness-declared-extra.sh
 
+      - name: Completeness gate listed table with rows test
+        run: bash scripts/tests/test-completeness-listed-table-with-rows.sh
+
       # The gate reads openddil-demo's ontology/expected-empty.yaml from beside this checkout by default;
       # here that repo is checked out under produces-repos, so the file is named.
       - name: Completeness gate sparse producer test
