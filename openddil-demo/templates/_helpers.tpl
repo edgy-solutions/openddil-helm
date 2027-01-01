@@ -2688,6 +2688,170 @@ it, and the client is confidential with exact redirect URIs.
 {{- end }}
 
 {{/*
+openddil.exerciseLinkControlValidate — fail the render on a malformed
+exerciseControl.linkControl. Emits nothing; called from every consumer (the
+realm client and user, the PEP env, the exercise Deployment), so a bad value
+stops the render whichever is reached first. Off: nothing is checked.
+Checks, each naming the field: the OIDC, link-control and exercise-control
+stacks it rides on are on; clientId is set and collides with no client the
+realm already carries; serviceAccountUserId is a lower-case UUID;
+existingSecret.name and .key are set; pepTier, when set, is a tier the chart
+renders and has a publicOrigin (a tier without one runs its PEP in header
+mode, which takes no service token).
+*/}}
+{{- define "openddil.exerciseLinkControlValidate" -}}
+{{- $root := . -}}
+{{- $lc := ($root.Values.exerciseControl.linkControl | default dict) -}}
+{{- if $lc.enabled -}}
+{{- if not $root.Values.releasability.oidc.enabled -}}{{- fail "exerciseControl.linkControl.enabled needs releasability.oidc.enabled: the PEP verifies the exercise's token against the realm" -}}{{- end -}}
+{{- if not (include "openddil.linkControlEnabled" $root) -}}{{- fail "exerciseControl.linkControl.enabled needs linkControl.enabled: there is no link route to call without it" -}}{{- end -}}
+{{- if not (and $root.Values.exerciseControl.enabled $root.Values.releasability.enabled) -}}{{- fail "exerciseControl.linkControl.enabled needs exerciseControl.enabled (and releasability.enabled): the exercise control service is not rendered" -}}{{- end -}}
+{{- if not $lc.clientId -}}{{- fail "exerciseControl.linkControl.clientId is required" -}}{{- end -}}
+{{- $taken := dict $root.Values.releasability.oidc.clientId true "openddil-pep" true -}}
+{{- range $tier := (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- $_ := set $taken (include "openddil.tierClientId" (dict "id" $tier.id "root" $root)) true -}}
+{{- end -}}
+{{- if $root.Values.picture.enabled -}}
+{{- range $p := $root.Values.picture.serviceClients -}}
+{{- $_ := set $taken $p.clientId true -}}
+{{- end -}}
+{{- end -}}
+{{- range $x := $root.Values.releasability.keycloak.externalClients -}}
+{{- $_ := set $taken $x.clientId true -}}
+{{- end -}}
+{{- if hasKey $taken $lc.clientId -}}{{- fail (printf "exerciseControl.linkControl.clientId %q collides with an existing realm client" $lc.clientId) -}}{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" (toString $lc.serviceAccountUserId)) -}}{{- fail "exerciseControl.linkControl.serviceAccountUserId must be a lower-case UUID (the pinned id of the client's service-account user: the token's sub)" -}}{{- end -}}
+{{- if not (and $lc.existingSecret $lc.existingSecret.name $lc.existingSecret.key) -}}{{- fail "exerciseControl.linkControl.existingSecret.name and existingSecret.key are required" -}}{{- end -}}
+{{- if $lc.pepTier -}}
+{{- $found := dict -}}
+{{- range $tier := (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- if and (eq $tier.id $lc.pepTier) (include "openddil.isTierManaged" (dict "id" $tier.id "root" $root)) -}}
+{{- $_ := set $found "tier" $tier -}}
+{{- end -}}
+{{- end -}}
+{{- if not $found.tier -}}{{- fail (printf "exerciseControl.linkControl.pepTier %q is not a tier this chart renders (tierNode.enabled, and the id in tierNode.tiers when that is set)" $lc.pepTier) -}}{{- end -}}
+{{- if not $found.tier.publicOrigin -}}{{- fail (printf "exerciseControl.linkControl.pepTier %q has no publicOrigin: its PEP runs in header mode and takes no service token" $lc.pepTier) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.oidcInternalIssuer — the in-cluster issuer a PEP verifies tokens
+against (OPENDDIL_OIDC_INTERNAL_ISSUER). Takes (dict "root" $ "tier" <tierList
+entry or nil>): a tier with an identity replica gets its own Keycloak's, every
+other PEP the root Keycloak's. One definition, so the PEP env and the
+exercise's token URL cannot name different issuers.
+*/}}
+{{- define "openddil.oidcInternalIssuer" -}}
+{{- $root := .root -}}
+{{- if and .tier (eq (include "openddil.tierIdentityReplica" (dict "tier" .tier "root" $root)) "true") -}}
+{{- printf "http://%s-tier-keycloak-%s%s:8080%s/realms/%s" $root.Release.Name .tier.id (include "openddil.svcDomain" $root) ($root.Values.releasability.keycloak.basePath | trimSuffix "/") $root.Values.releasability.keycloak.realm -}}
+{{- else -}}
+{{- printf "http://%s-keycloak%s:8080%s/realms/%s" $root.Release.Name (include "openddil.svcDomain" $root) ($root.Values.releasability.keycloak.basePath | trimSuffix "/") $root.Values.releasability.keycloak.realm -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.exerciseLinkControlPepEnv — the PEP env that admits the exercise's
+client to the link routes: OPENDDIL_WAN_CONTROL_CLIENTS, and the audience only
+when it differs from the PEP's default. Takes the chart root; renders nothing
+when off. Spliced on every PEP that sets OPENDDIL_WAN_CONTROL_URL.
+*/}}
+{{- define "openddil.exerciseLinkControlPepEnv" -}}
+{{- include "openddil.exerciseLinkControlValidate" . -}}
+{{- $lc := (.Values.exerciseControl.linkControl | default dict) -}}
+{{- if $lc.enabled -}}
+- name: OPENDDIL_WAN_CONTROL_CLIENTS
+  value: {{ $lc.clientId | quote }}
+{{- if ne (toString $lc.audience) "openddil-link-control" }}
+- name: OPENDDIL_WAN_CONTROL_AUDIENCE
+  value: {{ $lc.audience | quote }}
+{{- end }}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.exerciseLinkControlPepTier — the tierList entry, as YAML, of the tier
+whose PEP the exercise calls, or nothing for the hub PEP (and when off).
+*/}}
+{{- define "openddil.exerciseLinkControlPepTier" -}}
+{{- $root := . -}}
+{{- $lc := ($root.Values.exerciseControl.linkControl | default dict) -}}
+{{- if and $lc.enabled $lc.pepTier -}}
+{{- range $tier := (include "openddil.tierList" $root | fromYamlArray) -}}
+{{- if eq $tier.id $lc.pepTier -}}{{- toYaml $tier -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.exerciseLinkControlClient — realm client fragment for the exercise's
+link-control identity, followed by a comma (spliced after the picture clients,
+like them). Confidential, client-credentials only, with one audience mapper.
+The secret is the placeholder __LINK_CONTROL_CLIENT_SECRET__; prepare-realm
+substitutes it from an env var fed by the referenced Secret, so the value is
+never rendered. Renders nothing when off.
+*/}}
+{{- define "openddil.exerciseLinkControlClient" -}}
+{{- $root := . }}
+{{- include "openddil.exerciseLinkControlValidate" $root }}
+{{- $lc := ($root.Values.exerciseControl.linkControl | default dict) }}
+{{- if $lc.enabled }}
+    {
+      "clientId": {{ $lc.clientId | quote }},
+      "name": "Exercise link-control client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "__LINK_CONTROL_CLIENT_SECRET__",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "link-control-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": {{ $lc.audience | quote }},
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+{{- end }}
+{{- end }}
+
+{{/*
+openddil.exerciseLinkControlTierClient — the link-control client fragment for
+ONE tier identity replica's realm: the fragment above when that tier is the
+pepTier, else nothing. A tier PEP trusts its own Keycloak, so the client lives
+in the realm of the tier whose PEP the exercise calls. Takes (dict "tier" "root").
+*/}}
+{{- define "openddil.exerciseLinkControlTierClient" -}}
+{{- $lc := (.root.Values.exerciseControl.linkControl | default dict) -}}
+{{- if and $lc.enabled (eq (toString $lc.pepTier) .tier.id) -}}
+{{- include "openddil.exerciseLinkControlClient" .root -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+openddil.exerciseLinkControlUser — the service-account user the client's token
+`sub` names, as compact JSON, pinned by id so every realm that holds the client
+agrees on the sub. Reaches the realm through the deployment-layer users overlay
+(openddil.realmUsersOverlay), the path every other realm user takes. Its role
+is policy data in the deployment layer's users data, not here.
+*/}}
+{{- define "openddil.exerciseLinkControlUser" -}}
+{{- $lc := (.Values.exerciseControl.linkControl | default dict) -}}
+{{- dict "id" $lc.serviceAccountUserId "username" (printf "service-account-%s" $lc.clientId) "enabled" true "serviceAccountClientId" $lc.clientId | toJson -}}
+{{- end }}
+
+{{/*
 openddil.pictureClientMap — JSON object {clientId: destination} for the PEP.
 */}}
 {{- define "openddil.pictureClientMap" -}}
@@ -3277,14 +3441,15 @@ is readable.
 {{- define "openddil.realmUsersOverlay" -}}
 {{- $raw := .Values.releasability.deploymentLayer.realmUsersJson -}}
 {{- $secretName := include "openddil.realmUserPasswordsSecret" . -}}
+{{- $arr := list -}}
+{{- $ids := dict -}}
+{{- $names := dict -}}
 {{- if $raw -}}
 {{- if not (kindIs "string" $raw) -}}{{- fail "releasability.deploymentLayer.realmUsersJson must be a string holding a JSON array (use --set-file)" -}}{{- end -}}
 {{- if not (regexMatch "^\\s*\\[" $raw) -}}{{- fail "releasability.deploymentLayer.realmUsersJson must be a JSON array of Keycloak user objects" -}}{{- end -}}
-{{- $arr := fromJsonArray $raw -}}
+{{- $arr = fromJsonArray $raw -}}
 {{- /* fromJsonArray reports a parse error as a one-element list holding the message */ -}}
 {{- if and (eq (len $arr) 1) (kindIs "string" (index $arr 0)) (regexMatch "^(invalid character|unexpected end|json:)" (index $arr 0)) -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson is not valid JSON: %v" (index $arr 0)) -}}{{- end -}}
-{{- $ids := dict -}}
-{{- $names := dict -}}
 {{- range $i, $u := $arr -}}
 {{- if not (kindIs "map" $u) -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson[%d] is not an object" $i) -}}{{- end -}}
 {{- if not (and (kindIs "string" $u.id) $u.id) -}}{{- fail (printf "releasability.deploymentLayer.realmUsersJson[%d] needs a non-empty string \"id\"" $i) -}}{{- end -}}
@@ -3295,8 +3460,16 @@ is readable.
 {{- $_ := set $ids $u.id true -}}
 {{- $_ := set $names $u.username true -}}
 {{- end -}}
-{{- if $arr }}{{ toJson $arr }}{{ end -}}
 {{- end -}}
+{{- /* The exercise's link-control service-account user rides the same overlay. */ -}}
+{{- include "openddil.exerciseLinkControlValidate" . -}}
+{{- if (.Values.exerciseControl.linkControl | default dict).enabled -}}
+{{- $su := include "openddil.exerciseLinkControlUser" . | fromJson -}}
+{{- if hasKey $ids $su.id -}}{{- fail (printf "exerciseControl.linkControl.serviceAccountUserId repeats the id of a realmUsersJson user (%s)" $su.id) -}}{{- end -}}
+{{- if hasKey $names $su.username -}}{{- fail (printf "exerciseControl.linkControl.clientId makes the username %s, which realmUsersJson already uses" $su.username) -}}{{- end -}}
+{{- $arr = append $arr $su -}}
+{{- end -}}
+{{- if $arr }}{{ toJson $arr }}{{ end -}}
 {{- end }}
 
 {{/*

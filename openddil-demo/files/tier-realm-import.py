@@ -9,6 +9,10 @@ not start.
 Environment:
   OPENDDIL_TIER_ID             the tier this replica serves
   OPENDDIL_PEP_CLIENT_SECRET   the tier PEP's client secret (same Secret the root uses)
+  OPENDDIL_LINK_CONTROL_CLIENT_SECRET
+                               the exercise's link-control client secret; read only
+                               when the client fragment carries a second client
+                               (the tier whose PEP the exercise calls)
   OPENDDIL_SSO_IDLE_SECONDS    the SSO idle lifetime (the chart owns it)
   OPENDDIL_SSO_MAX_SECONDS     the SSO max lifespan (the chart owns it)
   OPENDDIL_SSO_TTL_SECONDS     fallback for both when the two above are unset
@@ -21,8 +25,14 @@ WHAT A TIER'S REALM HOLDS (ADR-0045 §2's table, the rows this step builds):
     homed elsewhere, or with no assignment, is a known user without a local
     credential here. The root keeps every credential; this step never runs
     at the root;
-  - this tier's own confidential client, and no other client. The bundle's
-    root `openddil-pep` client and every other tier's client are dropped;
+  - this tier's own confidential client, and no other client, except the
+    exercise's link-control client when the fragment carries it (the chart
+    puts it in the realm of the one tier whose PEP the exercise calls). The
+    bundle's root `openddil-pep` client and every other tier's client are
+    dropped;
+  - a service-account user (`serviceAccountClientId`) only when its client is
+    in this realm: Keycloak refuses to import one whose client is missing, so
+    it is dropped here and named in the output;
   - `home_tiers` itself is removed. It is an input to this step, not
     something the tier's Keycloak reads.
 
@@ -107,8 +117,11 @@ def main(argv):
 
     frag = open(client_path, encoding="utf-8").read().strip().rstrip(",")
     clients = json.loads("[" + frag + "]") if frag else []
-    if len(clients) != 1:
-        refuse("expected exactly this tier's one client, got %d" % len(clients))
+    if len(clients) not in (1, 2):
+        refuse("expected this tier's one client, and at most the link-control client after it, got %d" % len(clients))
+    link_secret = os.environ.get("OPENDDIL_LINK_CONTROL_CLIENT_SECRET", "")
+    if len(clients) == 2 and (not link_secret or not re.fullmatch(r"[A-Za-z0-9._~-]+", link_secret)):
+        refuse("the link-control client secret is empty or has a character outside [A-Za-z0-9._~-]")
 
     users = doc.get("users")
     if not isinstance(users, list):
@@ -140,6 +153,13 @@ def main(argv):
             pos[u["id"]] = len(merged)
             merged.append(u)
 
+    # A service-account user whose client is not in this realm would stop
+    # Keycloak's import; it belongs to the realms that hold the client.
+    have = {c.get("clientId") for c in clients if isinstance(c, dict)}
+    orphans = [u.get("username") for u in merged
+               if isinstance(u, dict) and u.get("serviceAccountClientId") and u["serviceAccountClientId"] not in have]
+    merged = [u for u in merged
+              if not (isinstance(u, dict) and u.get("serviceAccountClientId") and u["serviceAccountClientId"] not in have)]
     seen = set()
     kept, withheld = [], []
     for i, u in enumerate(merged):
@@ -188,9 +208,15 @@ def main(argv):
     if refusals:
         halt()
 
-    client = json.loads(json.dumps(clients[0]).replace("__PEP_CLIENT_SECRET__", secret))
+    out_clients = []
+    for c in clients:
+        t = json.dumps(c).replace("__PEP_CLIENT_SECRET__", secret)
+        if link_secret:
+            t = t.replace("__LINK_CONTROL_CLIENT_SECRET__", link_secret)
+        out_clients.append(json.loads(t))
+    client = out_clients[0]
     doc["users"] = merged
-    doc["clients"] = [client]
+    doc["clients"] = out_clients
     doc["ssoSessionIdleTimeout"] = int(sso_idle)
     doc["ssoSessionMaxLifespan"] = int(sso_max)
     if theme:
@@ -208,7 +234,9 @@ def main(argv):
     print("tier realm prepared for %s: %d users, all with pinned ids" % (tier, len(merged)))
     print("credentials kept (homed here): %s" % (", ".join(kept) or "none"))
     print("credentials withheld (homed elsewhere or unassigned): %s" % (", ".join(withheld) or "none"))
-    print("realm clients: %s" % client.get("clientId"))
+    print("realm clients: %s" % ", ".join(c.get("clientId") for c in out_clients))
+    if orphans:
+        print("service-account users left out (their client is not in this realm): %s" % ", ".join(orphans))
     print("sso lifetimes: idle=%s max=%s" % (sso_idle, sso_max))
     print("realm_version: %s" % (os.environ.get("OPENDDIL_REALM_VERSION") or "unversioned"))
 

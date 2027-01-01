@@ -20,7 +20,11 @@ WHAT IT REFUSES, each with the reason printed and Keycloak not started:
   2. an enabled user with no key. Set `enabled: false` on a user who must
      not sign in; a disabled user needs no key and gets no credential;
   3. a key that names no realm user: a typo, or a password left behind;
-  4. a password that is empty, holds a control character (a trailing newline
+  4. a key that names a service-account user (one with a non-empty
+     `serviceAccountClientId`): "a service-account user takes no password".
+     Such a user is skipped, never asked for a key and given no credential:
+     it signs in by its client's secret;
+  5. a password that is empty, holds a control character (a trailing newline
      from `--from-file` is the usual one), is not UTF-8, or holds a
      __NAME__ placeholder, which the next step would substitute or print.
 
@@ -72,15 +76,19 @@ def main(argv):
     # A Secret volume also holds ..data and a ..<timestamp> directory.
     keys = {k for k in os.listdir(pw_dir) if not k.startswith("..")}
 
-    refusals, given, without, ids = [], [], [], set()
+    refusals, given, without, ids, svc_ids = [], [], [], set(), set()
     for i, u in enumerate(users):
         name = u.get("username") or "[%d]" % i
         uid = u.get("id")
         if not (isinstance(uid, str) and uid):
             refusals.append("user %r has no pinned id" % name)
             continue
-        ids.add(uid)
         u.pop("credentials", None)
+        if u.get("serviceAccountClientId"):
+            svc_ids.add(uid)
+            without.append(name)
+            continue
+        ids.add(uid)
         homes = (u.get("attributes") or {}).get("home_tiers", [])
         if isinstance(homes, str):
             homes = [homes]
@@ -97,7 +105,11 @@ def main(argv):
         u["credentials"] = [{"type": "password", "value": value, "temporary": False}]
         given.append(name)
     for k in sorted(keys - ids):
-        refusals.append("the passwords Secret's key %r names no realm user" % k)
+        if k in svc_ids:
+            refusals.append("the passwords Secret's key %r names a service-account user: "
+                            "a service-account user takes no password" % k)
+        else:
+            refusals.append("the passwords Secret's key %r names no realm user" % k)
 
     if refusals:
         for r in refusals:
@@ -112,7 +124,7 @@ def main(argv):
         f.write(out)
     os.replace(tmp, realm_path)
     print("realm user passwords from the Secret: %s" % (", ".join(given) or "none"))
-    print("no credential (disabled, or homed at another tier): %s" % (", ".join(without) or "none"))
+    print("no credential (disabled, a service account, or homed at another tier): %s" % (", ".join(without) or "none"))
 
 
 if __name__ == "__main__":

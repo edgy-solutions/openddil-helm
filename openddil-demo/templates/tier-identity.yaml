@@ -26,7 +26,9 @@
 {{- $component := printf "tier-keycloak-%s" $tier.id }}
 {{- $adminName := printf "%s-tier-keycloak-admin-%s" $root.Release.Name $tier.id }}
 {{- $adminKey := $root.Values.releasability.keycloak.adminPasswordKey }}
-{{- $tierClient := include "openddil.keycloakTierClient" (dict "tier" $tier "root" $root) }}
+{{- /* This tier's PEP client, and the exercise's link-control client when this is the tier whose PEP the exercise calls (exerciseControl.linkControl.pepTier): the tier PEP trusts only this realm. */}}
+{{- $tierClient := printf "%s%s" (include "openddil.keycloakTierClient" (dict "tier" $tier "root" $root)) (include "openddil.exerciseLinkControlTierClient" (dict "tier" $tier "root" $root)) }}
+{{- $linkOn := include "openddil.exerciseLinkControlTierClient" (dict "tier" $tier "root" $root) }}
 {{- $known := include "openddil.knownTierIds" $root }}
 {{- $overlay := include "openddil.realmUsersOverlay" $root }}
 {{- $realmVersion := include "openddil.realmVersion" $root }}
@@ -143,6 +145,13 @@ spec:
                 secretKeyRef:
                   name: {{ $root.Release.Name }}-pep-oidc
                   key: client-secret
+            {{- if $linkOn }}
+            - name: OPENDDIL_LINK_CONTROL_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $root.Values.exerciseControl.linkControl.existingSecret.name | quote }}
+                  key: {{ $root.Values.exerciseControl.linkControl.existingSecret.key | quote }}
+            {{- end }}
             - name: OPENDDIL_SSO_IDLE_SECONDS
               value: {{ include "openddil.ssoIdleSeconds" $root | quote }}
             - name: OPENDDIL_SSO_MAX_SECONDS

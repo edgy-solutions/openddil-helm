@@ -240,6 +240,23 @@ jobs:
           REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
         run: python scripts/tests/test_realm_user_passwords.py
 
+      # The exercise service's link-control identity (exerciseControl.linkControl): the realm client, the
+      # pinned user, the gateway and exercise env, the mount, every refusal, and the client credential in no
+      # env value, against the same realm template. Renders are piped, never saved. PARENT is empty here:
+      # section A (off is byte-identical to the branch below) is a claim about the change that added this
+      # option, not about every later one, so it prints UNCHECKED here. Any other UNCHECKED line fails the
+      # step, and so does exit 2 (not run).
+      - name: Exercise link-control identity test
+        env:
+          REALM: ${{ github.workspace }}/produces-repos/openddil-demo/policy/realm-openddil.json
+          PARENT: ""
+        run: |
+          set -o pipefail
+          bash scripts/tests/test_exercise_link_identity.sh | tee /tmp/exercise-link-identity.out
+          if grep 'UNCHECKED' /tmp/exercise-link-identity.out | grep -v -q '^  UNCHECKED: A (PARENT is empty'; then
+            echo "FAIL: a section other than A was not checked"; exit 1
+          fi
+
       # The projectors' declared consumer groups: openddil.projectorGroupIds as the rendered
       # openddil.io/consumer-groups annotation on projector-hq and each per-edge projector. The render is
       # piped, never saved. Exit 2 (no python with PyYAML) fails the step too.

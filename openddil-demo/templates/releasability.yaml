@@ -534,7 +534,7 @@ spec:
             # straight to the Service; conflating them is the standard way
             # this breaks. See gateway/oidc.py, "the two-address problem".
             - name: OPENDDIL_OIDC_INTERNAL_ISSUER
-              value: {{ printf "http://%s-keycloak%s:8080%s/realms/%s" $root.Release.Name (include "openddil.svcDomain" $root) ($root.Values.releasability.keycloak.basePath | trimSuffix "/") $root.Values.releasability.keycloak.realm | quote }}
+              value: {{ include "openddil.oidcInternalIssuer" (dict "root" $root) | quote }}
             {{- if include "openddil.anyIdentityReplica" $root }}
             # The digest of the realm inputs the root Keycloak was started
             # from (ADR-0045 next increment, item 6). The PEP stamps it as
@@ -592,6 +592,9 @@ spec:
             # admin API; see infrastructure.yaml's own comment.
             - name: OPENDDIL_WAN_CONTROL_URL
               value: {{ printf "http://%s-toxiproxy%s:%v" $root.Release.Name (include "openddil.svcDomain" $root) $root.Values.toxiproxy.proxyPort | quote }}
+            {{- with include "openddil.exerciseLinkControlPepEnv" $root }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # This is the ROOT pep: HQ has no uplink of its own, so no
             # _UPLINK. It addresses its DIRECT children's uplinks -- the
             # openddil.uplinkLinks entries whose parentBrokerHost is hq --
@@ -836,6 +839,7 @@ data:
        remembering this file. */ -}}
 {{- include "openddil.keycloakTierClients" $root }}
 {{- include "openddil.pictureServiceClients" $root }}
+{{- include "openddil.exerciseLinkControlClient" $root }}
 {{- if $root.Values.releasability.oidc.enabled }}
 {{- include "openddil.keycloakExternalClients" $root }}
 {{- end }}
@@ -909,6 +913,13 @@ data:
     # template; it surfaced as Keycloak importing a client whose secret was
     # the literal placeholder. Clever matching on a shared literal is how a
     # substitution silently does nothing.
+{{- if $root.Values.exerciseControl.linkControl.enabled }}
+    # The link-control client secret goes through sed too: same refusal as the
+    # external clients get. Never echoed.
+    case "${OPENDDIL_LINK_CONTROL_CLIENT_SECRET}" in
+      ""|*[!A-Za-z0-9._~-]*) echo "FATAL: the link-control client secret is empty or has a character outside [A-Za-z0-9._~-]" >&2; exit 1 ;;
+    esac
+{{- end }}
 {{- if $root.Values.releasability.oidc.enabled }}
 {{- range $i, $c := $root.Values.releasability.keycloak.externalClients }}
     # External client secrets go through sed, so refuse any character that
@@ -924,6 +935,9 @@ data:
 {{- range $i, $c := $root.Values.picture.serviceClients }}
         -e "s|__SVC_CLIENT_SECRET_{{ $i }}__|${OPENDDIL_SVC_CLIENT_SECRET_{{ $i }}}|g" \
 {{- end }}
+{{- end }}
+{{- if $root.Values.exerciseControl.linkControl.enabled }}
+        -e "s|__LINK_CONTROL_CLIENT_SECRET__|${OPENDDIL_LINK_CONTROL_CLIENT_SECRET}|g" \
 {{- end }}
 {{- if $root.Values.releasability.oidc.enabled }}
 {{- range $i, $c := $root.Values.releasability.keycloak.externalClients }}
@@ -1010,7 +1024,7 @@ spec:
           ) }}
       annotations:
         {{- /* the session mode, TTL, idle and max are baked into the realm import (SSO lifetimes); without them here a change to any never rolls Keycloak or re-imports the realm */}}
-        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) (include "openddil.keycloakTierClients" $root)) (ternary (list (toJson $root.Values.picture.serviceClients)) (list) $root.Values.picture.enabled) (ternary (list (include "openddil.keycloakExternalClients" $root)) (list) (and $root.Values.releasability.oidc.enabled (not (empty $root.Values.releasability.keycloak.externalClients)))) (ternary (list (include "openddil.realmUsersOverlay" $root)) (list) (ne (include "openddil.realmUsersOverlay" $root) "")) (ternary (list (include "openddil.realmUserPasswordsInputs" $root)) (list) (ne (include "openddil.realmUserPasswordsInputs" $root) "")))) | sha256sum | quote }}
+        checksum/policy: {{ include "openddil.policyChecksum" (dict "root" $root "paths" $bundlePaths "extra" (concat (list $root.Values.releasability.oidc.clientSecret (include "openddil.sessionChecksumItems" $root) (include "openddil.keycloakTierClients" $root)) (ternary (list (toJson $root.Values.picture.serviceClients)) (list) $root.Values.picture.enabled) (ternary (list (include "openddil.exerciseLinkControlClient" $root)) (list) $root.Values.exerciseControl.linkControl.enabled) (ternary (list (include "openddil.keycloakExternalClients" $root)) (list) (and $root.Values.releasability.oidc.enabled (not (empty $root.Values.releasability.keycloak.externalClients)))) (ternary (list (include "openddil.realmUsersOverlay" $root)) (list) (ne (include "openddil.realmUsersOverlay" $root) "")) (ternary (list (include "openddil.realmUserPasswordsInputs" $root)) (list) (ne (include "openddil.realmUserPasswordsInputs" $root) "")))) | sha256sum | quote }}
         checksum/theme: {{ include "openddil.keycloakThemeData" $root | sha256sum | quote }}
         {{- if include "openddil.anyIdentityReplica" $root }}
         # ADR-0045 next increment, item 6: the digest of the realm inputs this
@@ -1060,6 +1074,14 @@ spec:
                   name: {{ $c.existingSecret.name | quote }}
                   key: {{ $c.existingSecret.key | quote }}
             {{- end }}
+            {{- end }}
+            {{- if $root.Values.exerciseControl.linkControl.enabled }}
+            # The exercise's link-control client secret, read from the named Secret.
+            - name: OPENDDIL_LINK_CONTROL_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $root.Values.exerciseControl.linkControl.existingSecret.name | quote }}
+                  key: {{ $root.Values.exerciseControl.linkControl.existingSecret.key | quote }}
             {{- end }}
             {{- if $root.Values.releasability.oidc.enabled }}
             {{- range $i, $c := $root.Values.releasability.keycloak.externalClients }}
