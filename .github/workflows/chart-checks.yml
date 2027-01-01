@@ -564,6 +564,45 @@ jobs:
           printf 'linkControl:\n  enabled: true\n' > /tmp/link-control-on.yaml
           ./scripts/check-mirror-coverage.sh --extra-values /tmp/link-control-on.yaml
 
+      # The gateway image renders only with its switch on, so no render above
+      # sees it either. The case gives a tag and no digest: pass 1 then holds
+      # the tag against the inventory row, and pass 2 can pin it only through
+      # the mapping table's gateway entry.
+      - name: Mirror coverage, gateway image on
+        env:
+          OPENDDIL_BUNDLE_EXAMPLE: ${{ github.workspace }}/openddil-customer-bundle-example
+        run: |
+          printf 'releasability:\n  pep:\n    gatewayImage:\n      enabled: true\n      tag: latest\n' > /tmp/gateway-image-on.yaml
+          ./scripts/check-mirror-coverage.sh --extra-values /tmp/gateway-image-on.yaml
+
+      # The case above must be able to fail. On a copy of the repository with
+      # the gateway row cut out of the mirror inventory, the same run has to
+      # exit non-zero and name the gateway image.
+      - name: Mirror coverage red-check, gateway image row
+        env:
+          OPENDDIL_BUNDLE_EXAMPLE: ${{ github.workspace }}/openddil-customer-bundle-example
+        run: |
+          mkdir /tmp/gateway-red
+          cp -r ./openddil-demo ./scripts ./values-artifactory.yaml /tmp/gateway-red/
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("/tmp/gateway-red/scripts/mirror-to-artifactory.ps1")
+          row = ("    @{ src='ghcr.io/edgy-solutions/openddil/gateway:latest';"
+                 "                 dst='edgy-solutions/openddil/gateway:latest' },\n")
+          text = p.read_text(encoding="utf-8")
+          assert text.count(row) == 1, "plant target not found: the red-check would test nothing"
+          p.write_text(text.replace(row, "", 1), encoding="utf-8")
+          PY
+          if /tmp/gateway-red/scripts/check-mirror-coverage.sh --extra-values /tmp/gateway-image-on.yaml > /tmp/gateway-red.log 2>&1; then
+            cat /tmp/gateway-red.log
+            echo "RED CHECK FAILED: the gateway image passed with its inventory row removed"
+            exit 1
+          fi
+          cat /tmp/gateway-red.log
+          grep -q "openddil/gateway" /tmp/gateway-red.log \
+            || { echo "RED CHECK FAILED: the check failed, but did not name the gateway image"; exit 1; }
+          echo "red-check green: the gateway image was rejected without its inventory row"
+
       # A check nobody has watched fail is a check nobody has tested. Plant an
       # image no mirror has ever heard of and require a non-zero exit. The
       # plant turns link control on: with it off, toxiproxy is not rendered
