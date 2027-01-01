@@ -11,6 +11,8 @@ kinds:
   blob        key = <ref>@<digest>        -> blob JSON
   versions    key = <image>               -> [{"name": digest, "created_at": iso}, ...]
   commitdate  key = <commit>              -> ISO date string
+  defaultbranch key = <owner/repo>        -> branch name string
+  compare     key = <owner/repo>:<base>...<head> -> {"status": "identical|behind|ahead|diverged"}
 """
 import json
 import os
@@ -61,4 +63,12 @@ def fetch(kind, key):
         rc, out = _run(["gh", "api", "repos/%s/commits/%s" % (_STATE["repo"], key),
                         "--jq", ".commit.committer.date"])
         return out.strip() if rc == 0 else None
+    if kind == "defaultbranch":
+        rc, out = _run(["gh", "api", "repos/%s" % key, "--jq", ".default_branch"])
+        return out.strip() if rc == 0 and out.strip() else None
+    if kind == "compare":
+        repo, _, rng = key.partition(":")
+        rc, out = _run(["gh", "api", "repos/%s/compare/%s" % (repo, rng),
+                        "--jq", "{status: .status}"])
+        return json.loads(out) if rc == 0 and out.strip() else None
     raise ValueError("unknown kind " + kind)

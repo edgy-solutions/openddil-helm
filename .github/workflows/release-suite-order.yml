@@ -1,0 +1,28 @@
+name: Release suite order
+
+# Unit tests of the suite-order check. CI has no registry read here, so the
+# script itself is never run against a real manifest in this workflow.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/release/**"
+      - "scripts/tests/test_check_suite_order.py"
+      - ".github/workflows/release-suite-order.yml"
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "scripts/release/**"
+      - "scripts/tests/test_check_suite_order.py"
+      - ".github/workflows/release-suite-order.yml"
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pyyaml
+      - run: python -m unittest scripts/tests/test_check_suite_order.py
