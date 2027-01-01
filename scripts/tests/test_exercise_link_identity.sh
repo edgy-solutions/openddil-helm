@@ -12,13 +12,15 @@
 #   E. the client secret is in no env value: only a secretKeyRef and a volume.
 #
 # PARENT=<branch> names the chart to compare against (default
-# feat/realm-user-passwords). TEST_SCRATCH holds the extracted parent copy,
-# deleted at the end. Exit 0 all pass, 1 a failure, 2 NOT RUN.
+# feat/realm-user-passwords). PARENT set but empty prints A as UNCHECKED: A is a
+# claim about one branch's own change, so the chart checks workflow, which runs
+# on every later change too, sets it empty. TEST_SCRATCH holds the extracted
+# parent copy, deleted at the end. Exit 0 all pass, 1 a failure, 2 NOT RUN.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export CHART="${CHART:-$HERE/../../openddil-demo}"
 export REPO="$(cd "$HERE/../.." && pwd)"
-export PARENT="${PARENT:-feat/realm-user-passwords}"
+export PARENT="${PARENT-feat/realm-user-passwords}"
 export TEST_SCRATCH="${TEST_SCRATCH:-$(mktemp -d)}"
 command -v helm >/dev/null 2>&1 || { echo "NOT RUN: no helm"; exit 2; }
 python3 -c 'import yaml' 2>/dev/null || { echo "NOT RUN: no PyYAML"; exit 2; }
@@ -111,8 +113,10 @@ print("A. off")
 parent_dir = os.path.join(SCR, "parent")
 shutil.rmtree(parent_dir, ignore_errors=True)
 os.makedirs(parent_dir)
-ar = subprocess.run(["git", "-C", REPO, "archive", PARENT, "openddil-demo"], capture_output=True)
-if ar.returncode:
+ar = subprocess.run(["git", "-C", REPO, "archive", PARENT, "openddil-demo"], capture_output=True) if PARENT else None
+if ar is None:
+    print("  UNCHECKED: A (PARENT is empty: the off render is compared on a run that names the parent)")
+elif ar.returncode:
     check("A the parent chart is extractable", False, ar.stderr.decode())
 else:
     subprocess.run(["tar", "-x", "-C", parent_dir], input=ar.stdout, check=True)
