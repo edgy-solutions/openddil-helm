@@ -5,4 +5,8 @@
 contracts 0bdb19a6e4e3989bca51b5009884db7f3729fd29
 stack 77786a9b3759e265e4f07ce63c0465b0a5c554ef
 tactical-agents e675f758a970be0708796d9c6149dd70a2aec8cc
-demo 33ca63516c093f78521bf4bee808dfadaf332e29
+# demo: the merge commit of demo #25 (an asset declaration's dims declared and
+# amended at the gateway), on demo's master. It is a placeholder until #25 is
+# merged. The reader refuses the line as it stands, so no bundle builds from
+# this lock and the lock test fails until the 40-hex commit replaces it.
+demo <the merge commit of demo #25 on master>
