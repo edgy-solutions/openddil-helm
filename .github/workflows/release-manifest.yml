@@ -1,0 +1,36 @@
+name: Release manifest
+
+# Offline checks of release/suite-*.yaml (including the optional ranOn key)
+# and the scripts that read and write it.
+
+on:
+  pull_request:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "release/**"
+      - "scripts/release/check_suite_manifest.py"
+      - "scripts/release/record_lab_ran.py"
+      - "scripts/tests/test_manifest_ran_on.py"
+      - ".github/workflows/release-manifest.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install pyyaml
+
+      - name: Check suite manifests
+        run: python3 scripts/release/check_suite_manifest.py release/suite-*.yaml
+
+      - name: Unit tests
+        run: python3 -m unittest scripts/tests/test_manifest_ran_on.py
