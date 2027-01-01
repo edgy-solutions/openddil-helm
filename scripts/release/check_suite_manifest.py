@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Offline checks of a suite manifest. See release/suite-manifest.schema.md.
 
-Usage: check_suite_manifest.py FILE...   Exit 1 on any failure; one line each.
+Usage: check_suite_manifest.py [--require-ran] FILE...
+Exit 1 on any failure; one line each. --require-ran also fails a manifest
+that has no ranOn entry with verdict PASS.
 """
+import datetime
 import os
 import re
 import sys
@@ -10,7 +13,12 @@ import sys
 import yaml
 
 TOP = ["suite", "status", "promotedFrom", "chart", "bundle", "images", "blockers"]
-OPTIONAL = ["thirdParty"]
+OPTIONAL = ["thirdParty", "ranOn"]
+RAN_KEYS = {"lab", "chartRevision", "readAt", "podsSha256", "resultSha256", "verdict"}
+LAB = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+READ_AT = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+FUTURE_ALLOWANCE = datetime.timedelta(minutes=10)
 TP_KEYS = {"name", "image", "tag", "digest", "pinned"}
 OWN_PREFIX = "ghcr.io/edgy-solutions/openddil/"
 VERSION = re.compile(r"^v\d+\.\d+\.\d+(-rc\.?\d+)?$")
@@ -52,7 +60,56 @@ def check_third_party(tp, image_names):
     return errs
 
 
-def check(path):
+def check_ran_on(entries, now):
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        return ["ranOn is not a list"]
+    errs = []
+    prev = None
+    for i, e in enumerate(entries):
+        w = "ranOn[#%d]" % i
+        if not isinstance(e, dict):
+            errs.append(w + " is not a mapping")
+            continue
+        for k in sorted(RAN_KEYS - set(e)):
+            errs.append("%s missing %s" % (w, k))
+        for k in sorted(set(e) - RAN_KEYS, key=str):
+            errs.append("%s unknown key %s" % (w, k))
+        lab = e.get("lab")
+        if "lab" in e and not (isinstance(lab, str) and len(lab) <= 64 and LAB.match(lab)):
+            errs.append(w + " lab is not a string of 1-64 chars matching ^[a-z0-9][a-z0-9-]*$")
+        rev = e.get("chartRevision")
+        if "chartRevision" in e and (isinstance(rev, bool) or not isinstance(rev, int) or rev < 1):
+            errs.append(w + " chartRevision is not an integer of 1 or more")
+        for k in ("podsSha256", "resultSha256"):
+            v = e.get(k)
+            if k in e and not (isinstance(v, str) and HEX64.match(v)):
+                errs.append("%s %s is not 64 lowercase hex" % (w, k))
+        if "verdict" in e and e["verdict"] not in ("PASS", "FAIL"):
+            errs.append("%s verdict %r is not PASS|FAIL" % (w, e["verdict"]))
+        if "readAt" in e:
+            ra = e["readAt"]
+            t = None
+            if isinstance(ra, str) and READ_AT.match(ra):
+                try:
+                    t = datetime.datetime.strptime(ra, "%Y-%m-%dT%H:%M:%SZ")
+                except ValueError:
+                    pass
+            if t is None:
+                errs.append(w + " readAt is not an ISO-8601 UTC time (YYYY-MM-DDTHH:MM:SSZ, quoted)")
+            else:
+                if t > now + FUTURE_ALLOWANCE:
+                    errs.append(w + " readAt is in the future")
+                if prev is not None and t < prev:
+                    errs.append(w + " readAt is earlier than the entry before it")
+                prev = t
+    return errs
+
+
+def check(path, require_ran=False, now=None):
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     errs = []
     with open(path, encoding="utf-8") as f:
         m = yaml.safe_load(f)
@@ -114,6 +171,12 @@ def check(path):
         errs.append("a digest or tag field contains 'latest'")
     if "thirdParty" in m:
         errs += check_third_party(m["thirdParty"], seen)
+    if "ranOn" in m:
+        errs += check_ran_on(m["ranOn"], now)
+    if require_ran:
+        ran = m.get("ranOn")
+        if not (isinstance(ran, list) and any(isinstance(e, dict) and e.get("verdict") == "PASS" for e in ran)):
+            errs.append("no ranOn entry with verdict PASS")
     if m["status"] != "proposed":
         if m["blockers"]:
             errs.append("status %s requires empty blockers" % m["status"])
@@ -136,10 +199,12 @@ def check(path):
 
 
 def main(argv):
+    require_ran = "--require-ran" in argv
+    files = [a for a in argv if a != "--require-ran"]
     bad = 0
-    for p in argv:
+    for p in files:
         try:
-            es = check(p)
+            es = check(p, require_ran)
         except Exception as e:  # unreadable or malformed YAML
             es = ["cannot read: %s" % e]
         for e in es:

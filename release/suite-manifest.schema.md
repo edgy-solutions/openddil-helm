@@ -19,13 +19,15 @@ images:
   - {name: projector, image: ghcr.io/edgy-solutions/openddil/projector, digest: sha256:…, repo: edgy-solutions/openddil-projector, commit: <40 hex>, tag: v2.0.0-rc1}
 thirdParty:                  # optional
   - {name: postgres, image: postgres, tag: "15", digest: sha256:…, pinned: true}
+ranOn:                       # optional; may be absent or empty for any status
+  - {lab: lab-a, chartRevision: 12, readAt: "2027-01-01T00:00:00Z", podsSha256: <64 hex>, resultSha256: <64 hex>, verdict: PASS}
 blockers:                    # free text, public-safe; must be empty when status != proposed
   - "…"
 ```
 
 Rules:
 
-- Exactly these top-level keys; no others. `thirdParty` is the one optional key.
+- Exactly these top-level keys; no others. `thirdParty` and `ranOn` are the optional keys.
 - Every digest matches `^sha256:[0-9a-f]{64}$`; every commit matches `^[0-9a-f]{40}$`
   (`chart.commit` may be `""` while proposed).
 - Image names are unique.
@@ -44,3 +46,14 @@ Rules:
 - `check_suite_published.py` does not check `thirdParty` against the registry.
 - `thirdParty` holds no openddil-owned images (`ghcr.io/edgy-solutions/openddil/...`); those
   belong in `images`.
+- `ranOn` (optional) is a list that records which lab ran the suite. Each entry has exactly
+  `lab` (a string of 1 to 64 characters matching `^[a-z0-9][a-z0-9-]*$`), `chartRevision`
+  (an integer of 1 or more: the helm release revision), `readAt` (a quoted UTC time,
+  `YYYY-MM-DDTHH:MM:SSZ`), `podsSha256` (sha256 of the saved `kubectl get pods -o json` file),
+  `resultSha256` (sha256 of the lab-ran check's `--json` output), each 64 lowercase hex, and
+  `verdict` (`PASS` or `FAIL`). `readAt` is not more than 10 minutes in the future, and entries
+  are in `readAt` order, oldest first. `scripts/release/record_lab_ran.py` prints an entry to
+  paste in; it never edits the manifest.
+- `check_suite_manifest.py --require-ran` fails a manifest with no `PASS` entry in `ranOn`. It is
+  off by default; whether a given status must require it is the owner's call, and this file sets
+  no rule.
