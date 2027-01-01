@@ -44,3 +44,29 @@ Rules:
 - `check_suite_published.py` does not check `thirdParty` against the registry.
 - `thirdParty` holds no openddil-owned images (`ghcr.io/edgy-solutions/openddil/...`); those
   belong in `images`.
+
+## Checking what a lab ran
+
+`scripts/release/check_lab_ran.py` compares the digests a lab ran with a suite manifest. It is
+offline: it reads a saved pod listing and the manifest, and calls nothing. Save the listing with
+this read-only command:
+
+    kubectl get pods -A -o json > PODS.json
+
+Then run:
+
+    python3 scripts/release/check_lab_ran.py --pods PODS.json --manifest release/suite-vX.yaml \
+        [--mirror FROM=TO]... [--require-all] [--json OUT.json]
+
+Each container (main, init and ephemeral) is one row, read from the status `imageID`. Verdicts:
+`MATCH` and `DIFFERENT` (own image, bundle or pinned third party against the manifest digest),
+`NOT-IN-MANIFEST` (own repo the manifest does not list), `READ` (unpinned third party; the note says
+"same as recorded" or "differs from recorded"), `UNLISTED` (third party in no entry), `UNREAD`
+(imageID is a config id or empty, not a repo digest) and `NOT-STARTED` (in the spec, no status).
+`--mirror FROM=TO` rewrites a repo prefix (for a registry mirror) before matching.
+
+Exit codes: 0 when every row is `MATCH`, `READ` or `UNLISTED` (an `UNREAD` or `NOT-STARTED` row on an
+unpinned third party is listed and does not fail); 1 on any `DIFFERENT`, `NOT-IN-MANIFEST`, `UNREAD`
+or `NOT-STARTED` row on an own or pinned image, or with `--require-all` when a manifest image or the
+bundle matched no row; 2 on bad input or a manifest that fails `check_suite_manifest.py`.
+`--json` writes the rows, counts, unused entries, both file hashes and the verdict with sorted keys.
