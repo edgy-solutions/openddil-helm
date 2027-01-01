@@ -20,7 +20,7 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 # Fake kubectl. State files under $FK: mode (the PEP's filter value; absent =
 # unset), ro.<field> (a rollout read; empty = missing), pods (the get pods
-# answer), fail_sql (a fragment of the query that fails), fail_rc, fail_out.
+# answer), pods_rc (its exit code; absent = 0), fail_sql (a fragment of the query that fails), fail_rc, fail_out.
 # Logs: calls (every call), nocontext, currentcontext, unbounded.
 printf '%s\n' "$*" >> "$FK/calls"
 ctx=""
@@ -38,7 +38,9 @@ case "${1:-}" in
   get)
     [ "$bounded" = 1 ] || echo "$*" >> "$FK/unbounded"
     case "$*" in
-      "get pods"*) cat "$FK/pods" ;;
+      "get pods"*)
+        if [ -f "$FK/pods_rc" ]; then cat "$FK/pods" >&2; exit "$(cat "$FK/pods_rc")"; fi
+        cat "$FK/pods" ;;
       *'containers[*].name'*) echo pep ;;
       *'env[?(@.name=="OPENDDIL_LABEL_KEY_FILTER")].name}') [ -f "$FK/mode" ] && echo OPENDDIL_LABEL_KEY_FILTER ;;
       *'env[?(@.name=="OPENDDIL_LABEL_KEY_FILTER")].value}') cat "$FK/mode" ;;
@@ -113,6 +115,22 @@ setup; echo "pod/openddil-tier-pg-edge-01-0" > "$FK/pods"; gate --context synthe
 if [ $rc -eq 0 ] && clean_logs && has "ALL 2 STORES PASS" && grep -qF "openddil-tier-pg-edge-01-0" "$FK/calls"; then
   pass "(3) all tiers: each sub-run gets --context, no call lacks it"
 else fail "(3) rc=$rc"; show; fi
+
+# Tier discovery: a list that did not answer is not an empty list.
+discovery_case() { # label, exit code, error text
+  setup; printf '%s\n' "$3" > "$FK/pods"; echo "$2" > "$FK/pods_rc"
+  gate --context synthetic-offline-ctx -n openddil
+  if [ $rc -eq 3 ] && clean_logs && has "cannot list pods in namespace openddil on context synthetic-offline-ctx (exit $2): $3" \
+     && has "GATE NOT RUN." && ! has "PASSES"; then pass "$1: rc 3, no pass line"
+  else fail "$1 rc=$rc"; show; fi
+}
+discovery_case "(10a) get pods fails" 1 "Unable to connect to the server: synthetic"
+discovery_case "(10b) get pods timed out" 124 "synthetic timeout"
+
+setup; echo "pod/openddil-redpanda-hq-0" > "$FK/pods"; gate --context synthetic-offline-ctx -n openddil
+if [ $rc -eq 0 ] && clean_logs && has "THE ROOT STORE PASSES. No tier store exists in this deployment,"; then
+  pass "(10c) no tier pods: the root-only pass, rc 0"
+else fail "(10c) rc=$rc"; show; fi
 
 rollout_case() { # label, six values, expected numbers in the message
   local l="$1"; setup; ro "$2" "$3" "$4" "$5" "$6" "$7"; run

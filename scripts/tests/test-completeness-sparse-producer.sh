@@ -383,6 +383,8 @@ expect_line "(j) probe alive: SPARSE" "$out_j" "effector_launch" "SPARSE, produc
 if grep -qF -- "-n openddil" "$PROBE_ARGS" && ! grep -qF -- "--tier" "$PROBE_ARGS"; then
   pass "(j) probe args: -n openddil, no --tier"
 else fail "(j) probe args wrong: $(cat "$PROBE_ARGS")"; fi
+[ "$(grep -c -- '--context synthetic-offline-ctx ' "$PROBE_ARGS")" -eq 2 ] \
+  && pass "(j) every probe call gets the gate's --context" || fail "(j) --context missing: $(cat "$PROBE_ARGS")"
 expect_line "(j) header says per store" "$out_j" "effector probe: per store"
 grep -qF "effector probe (root): exit 0" "$PROBE_DIR/stderr" \
   && pass "(j) stderr names the probe run" || fail "(j) stderr line missing"
@@ -418,8 +420,8 @@ expect_line "(m) wrong group: UNMEASURED" "$out_m" "effector_launch" "PRODUCER U
 
 # (n) tier form
 out_n="$(run_probing alive --tier edge-01)"; rc_n=$?
-if grep -qF -- "--tier edge-01" "$PROBE_ARGS" && grep -qF -- "-n openddil" "$PROBE_ARGS"; then
-  pass "(n) probe args: --tier edge-01 and -n openddil"
+if grep -qF -- "--tier edge-01 --context synthetic-offline-ctx " "$PROBE_ARGS" && grep -qF -- "-n openddil" "$PROBE_ARGS"; then
+  pass "(n) probe args: --tier edge-01, --context and -n openddil"
 else fail "(n) probe args wrong: $(cat "$PROBE_ARGS")"; fi
 expect_line "(n) tier store: SPARSE" "$out_n" "effector_launch" "SPARSE, producer effector-launch alive"
 expect_line "(n) tier store: munition_track SPARSE" "$out_n" "munition_track" "SPARSE, producer munition-track alive"

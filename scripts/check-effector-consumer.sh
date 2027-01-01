@@ -28,11 +28,35 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
+# --context is optional. It is found before the guard is sourced, because the
+# guard asserts that name. With it, both reads name it and the current context
+# is never read; without it the guard and the reads use the current context.
+CTX=""
+ctx_given=0
+ctx_prev=""
+for ctx_arg in "$@"; do
+  case "$ctx_arg" in
+    --context) CTX=""; ctx_given=1 ;;
+    --context=*) CTX="${ctx_arg#--context=}"; ctx_given=1 ;;
+    *) [ "$ctx_prev" = "--context" ] && CTX="$ctx_arg" ;;
+  esac
+  ctx_prev="$ctx_arg"
+done
+# An empty one is refused: it must not fall back to the current context.
+if [ "$ctx_given" -eq 1 ] && [ -z "$CTX" ]; then
+  echo "--context needs a value" >&2
+  exit 2
+fi
+kctx=()
+[ -n "$CTX" ] && kctx=(--context "$CTX")
+
 # SOURCE_ONLY lets a fixture test load the parsing functions below without
 # running the cluster guard or the probe itself -- the same shape
 # reset-scenario.sh's own offline test uses. Never set this to skip the
 # guard for a real run.
 if [ "${OPENDDIL_EFFECTOR_CONSUMER_SOURCE_ONLY:-0}" != "1" ]; then
+  # Plain, never exported: see lib/require-cluster.sh.
+  [ -n "$CTX" ] && OPENDDIL_NAMED_CONTEXT="$CTX"
   # shellcheck source=lib/require-cluster.sh
   . "$HERE/lib/require-cluster.sh"
   openddil_require_cluster
@@ -47,6 +71,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --tier) TIER="$2"; shift 2 ;;
     --producer) PRODUCER="$2"; shift 2 ;;
+    --context) shift 2 ;;       # read above, before the guard
+    --context=*) shift ;;
     -n) NS="$2"; shift 2 ;;
     *) WINDOW="$1"; shift ;;
   esac
@@ -65,7 +91,7 @@ case "$PRODUCER" in
     TOPIC="munition-tracks"; STEM="munition-track"; TABLE="munition_track"
     DEFAULT_RESULT="openddil-munition-track-consumer.result" ;;
   *)
-    echo "usage: $0 [--producer effector-launch|munition-track] [--tier <id>] [-n <namespace>] [window_s]" >&2
+    echo "usage: $0 [--producer effector-launch|munition-track] [--tier <id>] [--context <ctx>] [-n <namespace>] [window_s]" >&2
     exit 2 ;;
 esac
 
@@ -113,7 +139,8 @@ parse_group_describe() {
 # ---------------------------------------------------------------------------
 read_group() {
   local pod="$1" out rc
-  out=$(kubectl -n "$NS" exec "$pod" -c redpanda -- rpk group describe "$GROUP" 2>&1)
+  out=$(kubectl ${kctx[@]+"${kctx[@]}"} -n "$NS" exec --request-timeout="${EFFECTOR_REQUEST_TIMEOUT:-40s}" "$pod" -c redpanda -- \
+          timeout "${EFFECTOR_REMOTE_TIMEOUT:-30}" rpk group describe "$GROUP" 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "READ-FAILED rc=$rc: $(printf '%s' "$out" | head -1)" >&2
@@ -132,8 +159,8 @@ read_group() {
 # ---------------------------------------------------------------------------
 read_hwm() {
   local pod="$1" topic="$2" out rc rows
-  out=$(kubectl -n "$NS" exec "$pod" -c redpanda -- \
-          rpk topic describe "$topic" -p 2>&1)
+  out=$(kubectl ${kctx[@]+"${kctx[@]}"} -n "$NS" exec --request-timeout="${EFFECTOR_REQUEST_TIMEOUT:-40s}" "$pod" -c redpanda -- \
+          timeout "${EFFECTOR_REMOTE_TIMEOUT:-30}" rpk topic describe "$topic" -p 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "READ-FAILED rc=$rc: $(printf '%s' "$out" | head -1)" >&2

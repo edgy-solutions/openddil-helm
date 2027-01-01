@@ -241,8 +241,15 @@ if [ "$ALL_TIERS" -eq 1 ]; then
   # then a bare name, the exec fails with 127, and that 127 used to be
   # reported as a failing store.
   self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-  tiers="$(kubectl --context "$CTX" get pods -n "$NS" -o name --request-timeout=30s 2>/dev/null \
-            | sed -n 's|^pod/.*-tier-pg-\(.*\)-0$|\1|p' | sort -u)"
+  # A list that never answered is not an empty list: with no tiers read, the
+  # verdict below would claim no tier store exists.
+  pods_out="$(kubectl --context "$CTX" get pods -n "$NS" -o name --request-timeout=30s 2>&1)"; pods_rc=$?
+  if [ "$pods_rc" -ne 0 ]; then
+    echo "cannot list pods in namespace $NS on context $CTX (exit $pods_rc): ${pods_out%%$'\n'*}" >&2
+    echo "Tier stores cannot be discovered, so no claim about them or about the root alone can be made. GATE NOT RUN." >&2
+    exit 3
+  fi
+  tiers="$(printf '%s\n' "$pods_out" | sed -n 's|^pod/.*-tier-pg-\(.*\)-0$|\1|p' | sort -u)"
   echo "gating the root store and $(printf '%s' "$tiers" | grep -c .) tier store(s)"
   echo
   failed=""; notrun=""; declared_all=""
@@ -900,9 +907,9 @@ run_store_probe() {
   if [ "$(cat "$file.probed" 2>/dev/null)" != "$$" ]; then
     rm -f "$file" "$file.probed"
     if [ -n "$TIER" ]; then
-      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" --tier "$TIER" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
+      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" --tier "$TIER" --context "$CTX" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
     else
-      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
+      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" --context "$CTX" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
     fi
     printf '%s' "$$" > "$file.probed"
     echo "  $label probe (${TIER:-root}): exit $rc, log $file.log" >&2
