@@ -39,6 +39,9 @@ on:
       - "scripts/tests/golden-entity-assignment/**"
       - "scripts/check-releasability-completeness.sh"
       - "scripts/tests/test-completeness-*.sh"
+      - "scripts/check-effector-consumer.sh"
+      - "scripts/tests/test-effector-consumer-*.sh"
+      - "scripts/lib/require-cluster.sh"
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
@@ -72,6 +75,9 @@ on:
       - "scripts/tests/golden-entity-assignment/**"
       - "scripts/check-releasability-completeness.sh"
       - "scripts/tests/test-completeness-*.sh"
+      - "scripts/check-effector-consumer.sh"
+      - "scripts/tests/test-effector-consumer-*.sh"
+      - "scripts/lib/require-cluster.sh"
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
@@ -515,3 +521,7 @@ jobs:
 
       - name: Completeness gate context and rollout test
         run: bash scripts/tests/test-completeness-context-and-rollout.sh
+
+      # The effector probe the gate runs per store: it names the gate's context and bounds its in-pod reads.
+      - name: Effector probe context test
+        run: bash scripts/tests/test-effector-consumer-context.sh
