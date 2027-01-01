@@ -1317,9 +1317,12 @@ while IFS='|' read -r t n nn nr; do
       held_total=$((held_total + h_n))
       held_tables="$held_tables $t($h_n)"
       held_note="   ($h_n HELD: hidden, hold mark)"
-      # By reason, over the same rows as the held count. The answer is not
-      # echoed on failure: it carries label_key text that may be unprintable.
-      h_why="$(q "SELECT label_key, count(*) FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t") GROUP BY label_key ORDER BY label_key;" </dev/null)"
+      # By reason, over the same rows as the held count. The database maps a
+      # key the gate may not print to refused:<not printable> before the
+      # answer leaves it, so a key holding a newline or a bar is still one
+      # counted line, never a broken answer that stops the gate. The shell
+      # checks each key again. The answer is not echoed on failure.
+      h_why="$(q "SELECT CASE WHEN label_key ~ '^refused:[A-Za-z0-9_.:-]{1,80}\$' THEN label_key ELSE '$UNPRINTABLE_REASON' END AS reason, count(*) FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t") GROUP BY 1 ORDER BY 1;" </dev/null)"
       h_sum=0; h_unp=0; h_by=""
       while IFS= read -r h_line; do
         h_key="${h_line%|*}"; h_cnt="${h_line##*|}"

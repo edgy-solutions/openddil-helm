@@ -95,7 +95,7 @@ case "${1:-}" in
         cat "$FK/age" ;;
       *"column_name='asset_id'"*) echo 1 ;;
       *"column_name='"*) echo 0 ;;
-      *"SELECT label_key, count(*)"*)
+      *"END AS reason, count(*)"*)
         printf '%s\n' "$sql" >> "$FK/reasonsql"
         cat "$FK/reasons" ;;
       *"SELECT DISTINCT"*"OR releasable_to IS NULL"*)
@@ -338,7 +338,8 @@ if [ $rc -eq 0 ] && has "HELD (a named exception, not a failure): 3 row(s)" \
    && has "(3 HELD: hidden, hold mark) by reason: refused:dimension_undeclared=1, refused:label_record_unlabelled=1, refused:no_label_record=1" \
    && grep -qF "LIKE 'refused:%' AND (originator_nation IS NULL" "$FK/reasonsql" \
    && grep -qF "asset_id NOT IN ('synth:fixture:1')" "$FK/reasonsql" \
-   && grep -qF "GROUP BY label_key ORDER BY label_key" "$FK/reasonsql" && has "GATE PASSES"; then
+   && grep -qF "CASE WHEN label_key ~ '^refused:[A-Za-z0-9_.:-]{1,80}\$' THEN label_key ELSE 'refused:<not printable>' END" "$FK/reasonsql" \
+   && grep -qF "GROUP BY 1 ORDER BY 1" "$FK/reasonsql" && has "GATE PASSES"; then
   pass "(q) three reasons, one no code names: rc 0, HELD 3, printed by reason"
 else fail "(q) rc=$rc"; show; fi
 
@@ -354,6 +355,14 @@ unprintable "space and semicolon" "refused:bad key;drop" "bad key"
 unprintable "control character" $'refused:bad\033[31mkey' $'\033'
 unprintable "81 characters" "refused:$(printf 'z%.0s' {1..81})" "zzzz"
 unprintable "a bar in the key" "refused:left|right" "left"
+
+# The database maps an unprintable key (a newline in it, say) before the
+# answer leaves it; the gate counts that mapped line like any other.
+setup "3|1" "2|2|0|0|0" 1; reasons "refused:<not printable>|1" "refused:no_label_record|1"; run
+if [ $rc -eq 0 ] && has "  held by reason: refused:<not printable> 1" && has "  held by reason: refused:no_label_record 1" \
+   && has "HELD (a named exception, not a failure): 2 row(s)" && has "GATE PASSES"; then
+  pass "(r) the database's own unprintable line: rc 0, counted once"
+else fail "(r) mapped line rc=$rc"; show; fi
 
 setup "3|1" "2|2|0|0|0" 1; reasons "refused:no_label_record|1"; run
 if [ $rc -eq 3 ] && has "sum to 1, not the 2 held" && has "GATE NOT RUN" && ! has "GATE PASSES"; then
