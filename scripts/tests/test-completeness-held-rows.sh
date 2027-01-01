@@ -59,8 +59,20 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 # container names), envfrom (its envFrom), env/<VAR> (VAR set to the file's
 # value), env/<VAR>.vf (VAR set from a reference), env/<VAR>.dup (VAR set
 # twice), nodeploy (the Deployment is missing); getlog logs what was asked.
+# Every call names its context and may carry a request timeout: both are
+# stripped here. A call without a context, and any current-context read, is
+# recorded and fails the test at its end.
+ctx=""
 case "${1:-}" in
-  config) echo "synthetic-offline-ctx"; exit 0 ;;
+  --context) ctx="${2:-}"; shift 2 ;;
+  --context=*) ctx="${1#--context=}"; shift ;;
+esac
+[ -n "$ctx" ] || echo "$*" >> "$FK/nocontext"
+args=()
+for a in "$@"; do case "$a" in --request-timeout=*) ;; *) args+=("$a") ;; esac; done
+set -- "${args[@]}"
+case "${1:-}" in
+  config) echo "$*" >> "$FK/currentcontext"; exit 1 ;;
   get)
     jp=""; for a in "$@"; do case "$a" in jsonpath=*) jp="${a#jsonpath=}" ;; esac; done
     [ -n "$jp" ] || exit 0
@@ -68,6 +80,10 @@ case "${1:-}" in
     if [ -f "$FK/nodeploy" ]; then
       echo 'Error from server (NotFound): deployments.apps not found'; exit 1
     fi
+    case "$jp" in
+      *'{.metadata.generation}'|*'{.status.observedGeneration}') echo 3; exit 0 ;;
+      *'{.spec.replicas}'|*'{.status.replicas}'|*'{.status.updatedReplicas}'|*'{.status.availableReplicas}') echo 1; exit 0 ;;
+    esac
     case "$jp" in
       *'containers[*].name'*) cat "$FK/pepnames" ;;
       *'.envFrom}') cat "$FK/envfrom" ;;
@@ -153,7 +169,7 @@ mode() {
     esac
   done
 }
-run() { out="$(bash "$GATE" -n openddil --root-only 2>&1)"; rc=$?; }
+run() { out="$(bash "$GATE" --context synthetic-offline-ctx -n openddil --root-only 2>&1)"; rc=$?; }
 has() { grep -qF -- "$1" <<<"$out"; }
 show() { echo "$out" | tail -12; }
 
@@ -260,7 +276,7 @@ if [ $rc -eq 0 ] && has "key filter: off, read from deploy/openddil-pep containe
 else fail "(n2) rc=$rc"; show; fi
 
 setup "3|1" "2|2|0|0|0" 1
-out="$(bash "$GATE" -n openddil --tier edge-01 2>&1)"; rc=$?
+out="$(bash "$GATE" --context synthetic-offline-ctx -n openddil --tier edge-01 2>&1)"; rc=$?
 if has "key filter: off, read from deploy/openddil-tier-pep-edge-01 container pep" \
    && grep -qF "get deploy -n openddil openddil-tier-pep-edge-01" "$FK/getlog" && ! grep -qF " openddil-pep " "$FK/getlog"; then
   pass "(n3) a tier store: the mode read from that tier's PEP, not the root's"
@@ -394,6 +410,9 @@ setup "1|1" "0|0|0|0|0" 1; run
 if [ $rc -eq 0 ] && [ ! -s "$FK/reasonsql" ] && ! has "held by reason:" && ! has "by reason"; then
   pass "(v) no held row: no reason query, no reason line"
 else fail "(v) rc=$rc"; show; fi
+
+if [ -s "$FK/nocontext" ]; then fail "a kubectl call named no context: $(head -1 "$FK/nocontext")"; fi
+if [ -s "$FK/currentcontext" ]; then fail "the current context was read"; fi
 
 echo
 [ "$FAIL" -eq 0 ] && echo "test-completeness-held-rows.sh: ALL PASS" || echo "test-completeness-held-rows.sh: AT LEAST ONE FAILURE" >&2

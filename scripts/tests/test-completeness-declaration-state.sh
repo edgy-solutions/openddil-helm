@@ -24,9 +24,26 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 # Fake kubectl. State files under $FK: decl_mode (ok|error|absent), decl_rows
 # (ids with a declaration), unlabelled (1 = the asset has a NULL-label row).
+# Every call names its context and may carry a request timeout: both are
+# stripped here. A call without a context, and any current-context read, is
+# recorded and fails the test at its end.
+ctx=""
 case "${1:-}" in
-  config) echo "synthetic-offline-ctx"; exit 0 ;;
-  get) case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;  # the PEP the key-filter mode is read from: filter unset (off)
+  --context) ctx="${2:-}"; shift 2 ;;
+  --context=*) ctx="${1#--context=}"; shift ;;
+esac
+[ -n "$ctx" ] || echo "$*" >> "$FK/nocontext"
+args=()
+for a in "$@"; do case "$a" in --request-timeout=*) ;; *) args+=("$a") ;; esac; done
+set -- "${args[@]}"
+case "${1:-}" in
+  config) echo "$*" >> "$FK/currentcontext"; exit 1 ;;
+  get)  # the PEP the key-filter mode is read from: filter unset (off), rollout complete
+    case "$*" in
+      *'{.metadata.generation}'|*'{.status.observedGeneration}') echo 3; exit 0 ;;
+      *'{.spec.replicas}'|*'{.status.replicas}'|*'{.status.updatedReplicas}'|*'{.status.availableReplicas}') echo 1; exit 0 ;;
+    esac
+    case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;
   exec)
     shift; sql=""; prev=""
     for a in "$@"; do [ "$prev" = "-c" ] && sql="$a"; prev="$a"; done
@@ -69,7 +86,7 @@ setup() { # mode decl_row(0/1) unlabelled(0/1)
   if [ "$2" = 1 ]; then echo synth:fixture:1 > "$FK/decl_rows"; else : > "$FK/decl_rows"; fi
   echo "$3" > "$FK/unlabelled"
 }
-run() { out="$(bash "$GATE" -n openddil --root-only 2>&1)"; rc=$?; }
+run() { out="$(bash "$GATE" --context synthetic-offline-ctx -n openddil --root-only 2>&1)"; rc=$?; }
 has() { grep -qF -- "$1" <<<"$out"; }
 
 setup ok 0 1; run
@@ -91,6 +108,9 @@ setup absent 0 1; run
 if [ $rc -eq 0 ] && has "asset_declaration: absent in this store — no declarations"; then pass "(f1) absent + unlabelled: rc 0, absent line"; else fail "(f1) rc=$rc"; echo "$out" | tail -8; fi
 setup absent 0 0; run
 if [ $rc -eq 1 ] && has "absent in this store" && has "NOT unlabelled"; then pass "(f2) absent + labelled: rc 1, absent line"; else fail "(f2) rc=$rc"; echo "$out" | tail -8; fi
+
+if [ -s "$FK/nocontext" ]; then fail "a kubectl call named no context: $(head -1 "$FK/nocontext")"; fi
+if [ -s "$FK/currentcontext" ]; then fail "the current context was read"; fi
 
 echo
 [ "$FAIL" -eq 0 ] && echo "test-completeness-declaration-state.sh: ALL PASS" || echo "test-completeness-declaration-state.sh: AT LEAST ONE FAILURE" >&2

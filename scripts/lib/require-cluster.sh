@@ -110,7 +110,24 @@ openddil_require_cluster() {
 
     # kubectl exits 1 when no context is set; a caller under `set -e` would
     # die here silently, before either refusal below could print.
-    actual="$(kubectl config current-context 2>/dev/null)" || actual=""
+    #
+    # A CALLER THAT NAMES THE CONTEXT ON EVERY CALL sets
+    # OPENDDIL_NAMED_CONTEXT as a plain shell variable before sourcing this.
+    # That name is then what is checked, the current context is not read, and
+    # the in-cluster branch is not taken (it needs an empty context). Exported,
+    # it is refused: another script would skip its current-context check while
+    # its kubectl calls still went to the current context.
+    local named=0
+    if [ -n "${OPENDDIL_NAMED_CONTEXT:-}" ]; then
+        if [[ "$(declare -p OPENDDIL_NAMED_CONTEXT 2>/dev/null)" == "declare -x"* ]]; then
+            echo "REFUSING TO RUN: OPENDDIL_NAMED_CONTEXT is exported. A named context belongs to the script that names it on every call, never to the environment." >&2
+            exit 78
+        fi
+        named=1
+        actual="$OPENDDIL_NAMED_CONTEXT"
+    else
+        actual="$(kubectl config current-context 2>/dev/null)" || actual=""
+    fi
     # Inside a pod there is no kubeconfig context, and the service account's
     # namespace is the only cluster identity the pod has. The chart declares
     # the expectation as in-cluster:<namespace>. No kubeconfig is synthesised,
@@ -143,7 +160,11 @@ openddil_require_cluster() {
         exit 78
     fi
 
-    echo "cluster: $actual (asserted)"
+    if [ "$named" -eq 1 ]; then
+        echo "cluster: $actual (asserted, named by the caller)"
+    else
+        echo "cluster: $actual (asserted)"
+    fi
 }
 
 openddil_require_cluster

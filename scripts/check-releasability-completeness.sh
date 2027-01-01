@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # ADR-0029 §7 — the label-completeness gate.
 #
-#   ./scripts/check-releasability-completeness.sh [-n NAMESPACE] [-p POD]
+#   ./scripts/check-releasability-completeness.sh --context CTX [-n NAMESPACE] [-p POD]
+#
+# --context is required: every kubectl call names it, and the current context
+# is never read.
 #
 # Exit 0 = every populated labelled table is fully labelled in THIS
 #          deployment, apart from assets DECLARED unlabelled (named on the
@@ -92,6 +95,23 @@ set -uo pipefail
 # none, because it is also reassuring. It is 3 (NOT RUN), not 1: nothing was
 # checked.
 # ---------------------------------------------------------------------------
+# The context is found before the guard is sourced, because the guard asserts
+# it. OPENDDIL_NAMED_CONTEXT is a plain shell variable, never exported.
+CTX=""
+ctx_prev=""
+for ctx_arg in "$@"; do
+  case "$ctx_arg" in
+    --context) CTX="" ;;
+    --context=*) CTX="${ctx_arg#--context=}" ;;
+    *) [ "$ctx_prev" = "--context" ] && CTX="$ctx_arg" ;;
+  esac
+  ctx_prev="$ctx_arg"
+done
+if [ -z "$CTX" ]; then
+  echo "no --context given: this gate names its cluster on every call and never reads the current context. GATE NOT RUN." >&2
+  exit 3
+fi
+OPENDDIL_NAMED_CONTEXT="$CTX"
 . "$(dirname "$0")/lib/require-cluster.sh" || exit 3
 
 
@@ -152,6 +172,8 @@ fi
 # level up: a result about one cluster restated as a claim about another.
 # Tiers make it available one level down, inside a single cluster.
 #
+#   --context <ctx>  REQUIRED: the kube context every call names
+#                 (also --context=<ctx>)
 #   --tier <id>   gate ONE tier's own store (tier-pg-<id>, user `openddil`)
 #   --root-only   gate ONLY the root store
 #   --all-tiers   accepted, and now the default; kept so existing invocations
@@ -176,6 +198,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -n) NS="$2"; shift 2 ;;
     -p) POD="$2"; shift 2 ;;
+    --context) shift 2 ;;       # read above, before the guard
+    --context=*) shift ;;
     --tier) TIER="$2"; ALL_TIERS=0; shift 2 ;;
     --root-only) ALL_TIERS=0; shift ;;
     --all-tiers) ALL_TIERS=1; shift ;;
@@ -194,6 +218,20 @@ if [ -n "$TIER" ]; then
   PGUSER="openddil"
 fi
 
+# Reads that did not finish are collected here (see q below). A non-empty file
+# at exit replaces whatever verdict the script reached with 3, GATE NOT RUN.
+Q_FAIL="$(mktemp)" || { echo "cannot create a scratch file. GATE NOT RUN." >&2; exit 3; }
+on_exit() {
+  if [ -s "$Q_FAIL" ]; then
+    echo "GATE NOT RUN: an in-pod read did not finish:" >&2
+    cat "$Q_FAIL" >&2
+    rm -f "$Q_FAIL"
+    exit 3
+  fi
+  rm -f "$Q_FAIL"
+}
+trap on_exit EXIT
+
 if [ "$ALL_TIERS" -eq 1 ]; then
   # Discover tiers from the cluster rather than from a list. Same rule as the
   # table enumeration below: ask the running system, because a hardcoded list
@@ -203,7 +241,7 @@ if [ "$ALL_TIERS" -eq 1 ]; then
   # then a bare name, the exec fails with 127, and that 127 used to be
   # reported as a failing store.
   self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-  tiers="$(kubectl get pods -n "$NS" -o name 2>/dev/null \
+  tiers="$(kubectl --context "$CTX" get pods -n "$NS" -o name --request-timeout=30s 2>/dev/null \
             | sed -n 's|^pod/.*-tier-pg-\(.*\)-0$|\1|p' | sort -u)"
   echo "gating the root store and $(printf '%s' "$tiers" | grep -c .) tier store(s)"
   echo
@@ -224,11 +262,11 @@ if [ "$ALL_TIERS" -eq 1 ]; then
   }
   # --root-only is REQUIRED here: the default is now every store, so a bare
   # self-call would recurse until something ran out.
-  run_store root -n "$NS" --root-only
+  run_store root --context "$CTX" -n "$NS" --root-only
   for t in $tiers; do
     echo
     echo "=============================================================="
-    run_store "$t" -n "$NS" --tier "$t"
+    run_store "$t" --context "$CTX" -n "$NS" --tier "$t"
   done
   rm -f "$sub_out"
   echo
@@ -272,16 +310,8 @@ fi
 # WHICH CLUSTER AM I ABOUT TO ASSERT ABOUT?
 # Printed always, because this gate's output is a claim about ONE deployment
 # and the most expensive mistake available here is restating one cluster's
-# result as a claim about another (EXCHANGE-LEDGER X-7). A kubeconfig that
-# has not been set resolves silently to whatever context is current, which on
-# at least one machine is a long-lived production cluster.
-CTX="$(kubectl config current-context 2>/dev/null)" || CTX=""
-if [ -z "$CTX" ]; then
-  echo "cannot determine kubectl context — refusing to report on an" >&2
-  echo "unidentified cluster. GATE NOT RUN." >&2
-  exit 3
-fi
-
+# result as a claim about another (EXCHANGE-LEDGER X-7). It is the --context
+# argument, which every kubectl call below names.
 # THE LABEL-KEY FILTER MODE, READ FROM THE GATEWAY THAT SERVES THIS STORE.
 #
 # Which rows are hidden is decided by what the gateway filters on, so the
@@ -301,7 +331,7 @@ fi
 KF_REL="${OPENDDIL_RELEASE:-openddil}"
 if [ -n "$TIER" ]; then KF_DEPLOY="${KF_REL}-tier-pep-${TIER}"; else KF_DEPLOY="${KF_REL}-pep"; fi
 KF_C='.spec.template.spec.containers[?(@.name=="pep")]'
-kf_get() { kubectl get deploy -n "$NS" "$KF_DEPLOY" -o "jsonpath={$1}" 2>&1; }
+kf_get() { kubectl --context "$CTX" get deploy -n "$NS" "$KF_DEPLOY" --request-timeout=30s -o "jsonpath={$1}" 2>&1; }
 kf_cannot_tell() {
   echo "cannot tell the label-key filter mode from deploy/$KF_DEPLOY: $1" >&2
   echo "  Which rows are hidden depends on that mode, so no row can be judged." >&2
@@ -338,7 +368,12 @@ case " $kf_names " in
   *) kf_cannot_tell "it has no container named pep (containers: ${kf_names:-none})" ;;
 esac
 kf_env OPENDDIL_LABEL_KEY_FILTER
-kf_norm="$(printf '%s' "$KF_VAL" | tr -d ' \t' | tr '[:upper:]' '[:lower:]')"
+# Trim the ends only, as the gateway's strip() does. LC_ALL=C makes [[:space:]]
+# space, \t, \n, \v, \f and \r. One known difference: Python's strip() also
+# trims \x1c-\x1f and Unicode spaces, and this trim does not.
+kf_norm="$(LC_ALL=C
+  v="$KF_VAL"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
 if [ "$KF_SET" -eq 0 ]; then
   KEY_FILTER=off; KF_WHY="OPENDDIL_LABEL_KEY_FILTER not set: the gateway's default"
 elif [ "$kf_norm" = "true" ]; then
@@ -362,6 +397,26 @@ if [ "$KEY_FILTER" = on ]; then
   fi
 fi
 
+# THE ROLLOUT. A template is what was asked for, not what serves: after a
+# rollout that did not finish, the serving pods can run the other mode.
+# kf_read <NAME> <jsonpath>: sets NAME, or stops the gate.
+kf_read() {
+  local out
+  out="$(kf_get "$2")" || kf_cannot_tell "reading $2 failed: $(printf '%s' "$out" | head -1)"
+  printf -v "$1" '%s' "$out"
+}
+kf_read RO_GEN '.metadata.generation'
+kf_read RO_OBS '.status.observedGeneration'
+kf_read RO_WANT '.spec.replicas'
+kf_read RO_HAVE '.status.replicas'
+kf_read RO_UPD '.status.updatedReplicas'
+kf_read RO_AVAIL '.status.availableReplicas'
+RO_OBS="${RO_OBS:-0}"; RO_HAVE="${RO_HAVE:-0}"; RO_UPD="${RO_UPD:-0}"; RO_AVAIL="${RO_AVAIL:-0}"
+if ! { [ "$RO_OBS" = "$RO_GEN" ] && [ "${RO_WANT:-0}" -ge 1 ] && [ "$RO_HAVE" = "$RO_WANT" ] \
+       && [ "$RO_UPD" = "$RO_WANT" ] && [ "$RO_AVAIL" = "$RO_WANT" ]; }; then
+  kf_cannot_tell "its rollout is not complete (generation=$RO_GEN observedGeneration=$RO_OBS spec.replicas=$RO_WANT status.replicas=$RO_HAVE updatedReplicas=$RO_UPD availableReplicas=$RO_AVAIL), so the serving pods may run a mode other than the template's"
+fi
+
 echo "ADR-0029 completeness gate"
 echo "  context:   $CTX"
 echo "  store:     $([ -n "$TIER" ] && echo "tier $TIER" || echo root)"
@@ -377,9 +432,32 @@ else
   echo "              hidden by the projector's shape only (no nation, empty release list)"
 fi
 echo "KEY-FILTER-MODE: $KEY_FILTER"
+echo "KEY-FILTER-ROLLOUT: complete generation=$RO_GEN observed=$RO_OBS replicas=$RO_WANT updated=$RO_UPD available=$RO_AVAIL"
 echo
 
-q() { kubectl exec -n "$NS" "$POD" -- psql -U "$PGUSER" -d "$PGDB" -At -c "$1" 2>&1; }
+# The read carries its own timeout inside the pod: a local kill leaves psql
+# running there. An unfinished read is no answer, so it is recorded in $Q_FAIL
+# (the EXIT trap then exits 3) and also printed as an ERROR for the callers
+# that grep the output. A psql error (exit 1, 2, 3) is an answer and is left
+# as it is. q runs in subshells, which is why the record is a file.
+q() {
+  local out rc unfinished=0
+  out="$(kubectl --context "$CTX" exec --request-timeout="${COMPLETENESS_REQUEST_TIMEOUT:-60s}" -n "$NS" "$POD" -- timeout "${COMPLETENESS_REMOTE_TIMEOUT:-45}" psql -U "$PGUSER" -d "$PGDB" -At -c "$1" 2>&1)"
+  rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  case "$rc" in
+    0) : ;;
+    124|137) unfinished=1 ;;
+    *) case "${out%%$'\n'*}" in
+         "Error from server"*|"Unable to connect"*|"error: "*) unfinished=1 ;;
+       esac ;;
+  esac
+  if [ "$unfinished" -eq 1 ]; then
+    printf '  exit %s: %s\n' "$rc" "${1:0:60}" >> "$Q_FAIL"
+    echo "ERROR: in-pod read did not finish (exit $rc)"
+  fi
+  return "$rc"
+}
 
 # Declared-empty tables. Parsed with grep/sed rather than a YAML library so
 # this script keeps its only dependency being kubectl — the same reason the
@@ -416,7 +494,7 @@ if [ -n "$TIER" ]; then
   # from a list, same rule as the tier enumeration -- a hardcoded roster in
   # an ontology file answers a question about a topology instead of about
   # this one.
-  if kubectl get deploy -n "$NS" -o name 2>/dev/null \
+  if kubectl --context "$CTX" get deploy -n "$NS" -o name --request-timeout=30s 2>/dev/null \
        | grep -q -- "-tier-uplink-${TIER}\$"; then
     TIER_KIND="intermediate"
   else

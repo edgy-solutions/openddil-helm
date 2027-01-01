@@ -512,3 +512,6 @@ jobs:
         env:
           OPENDDIL_EXPECTED_EMPTY: ${{ github.workspace }}/produces-repos/openddil-demo/ontology/expected-empty.yaml
         run: bash scripts/tests/test-completeness-sparse-producer.sh
+
+      - name: Completeness gate context and rollout test
+        run: bash scripts/tests/test-completeness-context-and-rollout.sh

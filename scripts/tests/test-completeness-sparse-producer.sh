@@ -46,23 +46,38 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
 
 # ---------------------------------------------------------------------------
-# The fake cluster: a kubectl that answers `config current-context` and
+# The fake cluster: a kubectl that answers the Deployment reads and
 # every `psql` read with a synthetic two-table schema. Written once, reused
 # by every case below.
 # ---------------------------------------------------------------------------
 STUBDIR="$(mktemp -d)"
+export FK="$STUBDIR/state"; mkdir -p "$FK"
 cat > "$STUBDIR/kubectl" <<'STUB'
 #!/usr/bin/env bash
 # Fake kubectl for test-completeness-sparse-producer.sh. Synthetic schema
 # only: effector_launch and tactical_events (both labelled, both at 0 rows)
 # plus synthetic_asset_table (labelled, 1 row, fully labelled) -- nothing
 # here is a real cluster name, pod or database.
+# Every call names its context and may carry a request timeout: both are
+# stripped here. A call without a context, and any current-context read, is
+# recorded and fails the test at its end.
+ctx=""
 case "${1:-}" in
-  config)
-    echo "${FAKE_CLUSTER_CONTEXT:-synthetic-offline-ctx}"
-    exit 0
-    ;;
-  get) case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;  # the PEP the key-filter mode is read from: filter unset (off)
+  --context) ctx="${2:-}"; shift 2 ;;
+  --context=*) ctx="${1#--context=}"; shift ;;
+esac
+[ -n "$ctx" ] || echo "$*" >> "$FK/nocontext"
+args=()
+for a in "$@"; do case "$a" in --request-timeout=*) ;; *) args+=("$a") ;; esac; done
+set -- "${args[@]}"
+case "${1:-}" in
+  config) echo "$*" >> "$FK/currentcontext"; exit 1 ;;
+  get)  # the PEP the key-filter mode is read from: filter unset (off), rollout complete
+    case "$*" in
+      *'{.metadata.generation}'|*'{.status.observedGeneration}') echo 3; exit 0 ;;
+      *'{.spec.replicas}'|*'{.status.replicas}'|*'{.status.updatedReplicas}'|*'{.status.availableReplicas}') echo 1; exit 0 ;;
+    esac
+    case "$*" in *'containers[*].name'*) echo pep ;; esac; exit 0 ;;
   exec)
     shift
     sql=""
@@ -164,7 +179,7 @@ rm_munition_track() { rm -f "$OPENDDIL_MUNITION_TRACK_CONSUMER_RESULT"; }
 now="$(date -u +%s)"
 old_epoch=$(( now - 9999 ))   # well past the default 1800s max age
 
-run_gate() { bash "$GATE" -n openddil --root-only 2>&1; }
+run_gate() { bash "$GATE" --context synthetic-offline-ctx -n openddil --root-only 2>&1; }
 
 expect_line() {
   # expect_line LABEL OUTPUT PATTERN...  -- every PATTERN must appear
@@ -358,7 +373,7 @@ run_probing() {
   env -u OPENDDIL_EFFECTOR_CONSUMER_RESULT -u OPENDDIL_MUNITION_TRACK_CONSUMER_RESULT TMPDIR="$PROBE_DIR" \
     OPENDDIL_EFFECTOR_PROBE="$PROBE_DIR/fake-probe.sh" \
     OPENDDIL_EFFECTOR_PROBE_WINDOW_S=1 PROBE_ARGS_FILE="$PROBE_ARGS" \
-    FAKE_PROBE_MODE="$mode" bash "$GATE" -n openddil "$@" 2>"$PROBE_DIR/stderr"
+    FAKE_PROBE_MODE="$mode" bash "$GATE" --context synthetic-offline-ctx -n openddil "$@" 2>"$PROBE_DIR/stderr"
 }
 
 # (j) + (p)
@@ -411,6 +426,9 @@ expect_line "(n) tier store: munition_track SPARSE" "$out_n" "munition_track" "S
 
 # (o) caller-set header, from an existing caller-set run
 expect_line "(o) caller-set header" "$out_a" "effector probe: caller-supplied file" "(not re-measured)"
+
+if [ -s "$FK/nocontext" ]; then fail "a kubectl call named no context: $(head -1 "$FK/nocontext")"; fi
+if [ -s "$FK/currentcontext" ]; then fail "the current context was read"; fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then
