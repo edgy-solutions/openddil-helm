@@ -37,6 +37,8 @@ on:
       - ".github/workflows/release-retag.yml"
       - ".github/workflows/release.yml"
       - "scripts/tests/golden-entity-assignment/**"
+      - "scripts/check-releasability-completeness.sh"
+      - "scripts/tests/test-completeness-*.sh"
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
@@ -68,6 +70,8 @@ on:
       - ".github/workflows/release-retag.yml"
       - ".github/workflows/release.yml"
       - "scripts/tests/golden-entity-assignment/**"
+      - "scripts/check-releasability-completeness.sh"
+      - "scripts/tests/test-completeness-*.sh"
       - "scripts/check-tier-config.sh"
       - "scripts/check-algorithm-declarations.sh"
       - "scripts/tests/test_algorithms_render.sh"
@@ -491,3 +495,20 @@ jobs:
 
       - name: Build workflow tag test
         run: bash scripts/tests/test_build_bundle_tags.sh
+
+      # The label-completeness gate's own tests: the real gate against a fake kubectl, no cluster.
+      - name: Completeness gate held rows test
+        run: bash scripts/tests/test-completeness-held-rows.sh
+
+      - name: Completeness gate declaration state test
+        run: bash scripts/tests/test-completeness-declaration-state.sh
+
+      - name: Completeness gate declared extra file test
+        run: bash scripts/tests/test-completeness-declared-extra.sh
+
+      # The gate reads openddil-demo's ontology/expected-empty.yaml from beside this checkout by default;
+      # here that repo is checked out under produces-repos, so the file is named.
+      - name: Completeness gate sparse producer test
+        env:
+          OPENDDIL_EXPECTED_EMPTY: ${{ github.workspace }}/produces-repos/openddil-demo/ontology/expected-empty.yaml
+        run: bash scripts/tests/test-completeness-sparse-producer.sh
