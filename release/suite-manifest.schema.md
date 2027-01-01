@@ -44,3 +44,21 @@ Rules:
 - `check_suite_published.py` does not check `thirdParty` against the registry.
 - `thirdParty` holds no openddil-owned images (`ghcr.io/edgy-solutions/openddil/...`); those
   belong in `images`.
+
+## Checking the chart's values
+
+`scripts/release/check_values_pins.py` compares the chart's values with a suite manifest:
+
+    python3 scripts/release/check_values_pins.py --manifest release/suite-vX.yaml \
+        --values openddil-demo/values.yaml [--values overlay.yaml]...
+
+Run it in the helm commit that moves the digests for a new suite, before the tag. Values files
+are merged in order, the later one winning (mappings merge, lists are replaced), so a mirror's
+`values-pinned.yaml` can be given as an overlay. It is offline and reads only those files.
+
+Verdicts, one line per values block: `PINNED` (the digest is the manifest's), `DIFFERENT` (another
+digest), `UNPINNED` (an empty digest where the manifest pins), `UNPINNED-AS-LISTED` (an unpinned
+third-party entry with an empty digest and the manifest's tag), `PINNED-BUT-MANIFEST-SAYS-NOT` (a
+digest set where the manifest says `pinned: false`), `TAG-DIFFERS` (an unpinned entry with another
+tag). `ABSENT` (a manifest entry no block names) and `UNLISTED` (a block no manifest entry names)
+are notes. Exit 0 passes, 1 is any of the four failing verdicts, 2 is bad input.
