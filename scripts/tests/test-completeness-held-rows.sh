@@ -5,7 +5,7 @@
 # approach as test-completeness-declaration-state.sh). Ids synthetic.
 #
 # A held row is hidden (originator_nation NULL, releasable_to '{}') and its
-# label_key is refused:no_label_record or refused:label_record_unlabelled.
+# label_key starts refused: (any reason).
 # One synthetic declared-unlabelled asset contributes 1|1 to the counts in
 # every case, and is excused by the declared path.
 #   (a) held rows only                      -> rc 0, HELD 2 printed, excused
@@ -28,8 +28,16 @@
 #   (o) on                                  -> the key rule (a refused: key) on a
 #       table the PEP filters by key, the shape rule on one it does not; a
 #       held row's NULLs excused whatever its nation holds; a refused: key
-#       that is not a hold mark named and not excused
+#       other than the projector's two is HELD and excused
 #   (p) the mode cannot be told             -> rc 3, GATE NOT RUN, nothing judged
+# Reasons (any refused: key is a hold mark, counted and printed by reason):
+#   (q) three reasons, one no code names    -> rc 0, HELD 3, a line per reason
+#   (r) a reason that cannot be printed     -> rc 0, counted, never printed raw
+#   (s) sum differs, or a line malformed    -> rc 3, GATE NOT RUN
+#   (t) on, an unnamed reason, row keeps nation and release list
+#                                           -> rc 0, HELD, printed by reason
+#   (u) off, the same row keeps a nation    -> rc 1, HELD BUT NOT HIDDEN, named
+#   (v) no held row                         -> no reason query, no reason line
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE="$(cd "$HERE/.." && pwd)/check-releasability-completeness.sh"
@@ -46,8 +54,8 @@ cat > "$WORK/bin/kubectl" <<'STUB'
 # Fake kubectl. State files under $FK: counts (nn|nr of the one table, the
 # declared asset's 1|1 included), held (the held query's answer), haslk
 # (1 = the table has label_key), hasupd (1 = it has updated_at), age (the
-# oldest held row's age query answer). heldsql, listsql and agesql log what
-# was asked. The PEP Deployment read by the key-filter mode: pepnames (its
+# oldest held row's age query answer), reasons (the by-reason query's
+# answer). heldsql, listsql, agesql and reasonsql log what was asked. The PEP Deployment read by the key-filter mode: pepnames (its
 # container names), envfrom (its envFrom), env/<VAR> (VAR set to the file's
 # value), env/<VAR>.vf (VAR set from a reference), env/<VAR>.dup (VAR set
 # twice), nodeploy (the Deployment is missing); getlog logs what was asked.
@@ -87,10 +95,13 @@ case "${1:-}" in
         cat "$FK/age" ;;
       *"column_name='asset_id'"*) echo 1 ;;
       *"column_name='"*) echo 0 ;;
+      *"SELECT label_key, count(*)"*)
+        printf '%s\n' "$sql" >> "$FK/reasonsql"
+        cat "$FK/reasons" ;;
       *"SELECT DISTINCT"*"OR releasable_to IS NULL"*)
         printf '%s\n' "$sql" >> "$FK/listsql"
         echo "inventory_items [asset_id] synth:unlabelled:1" ;;
-      *"SELECT DISTINCT"*"refused:no_label_record"*)
+      *"SELECT DISTINCT"*"LIKE 'refused:%' AND NOT "*)
         echo "inventory_items [asset_id] synth:heldvisible:1" ;;
       *"count(*) FILTER (WHERE COALESCE(label_key"*)
         printf '%s\n' "$sql" >> "$FK/heldsql"
@@ -118,9 +129,12 @@ export OPENDDIL_DECLARED_UNLABELLED="$WORK/main.yaml"
 setup() { # counts held haslk [hasupd [age]]
   echo "$1" > "$FK/counts"; printf '%s\n' "$2" > "$FK/held"; echo "$3" > "$FK/haslk"
   echo "${4:-0}" > "$FK/hasupd"; printf '%s\n' "${5:-}" > "$FK/age"
-  : > "$FK/heldsql"; : > "$FK/listsql"; : > "$FK/agesql"; : > "$FK/getlog"
+  : > "$FK/heldsql"; : > "$FK/listsql"; : > "$FK/agesql"; : > "$FK/getlog"; : > "$FK/reasonsql"
+  # By default every held row carries one reason, so the sum matches.
+  reasons "refused:no_label_record|${2%%|*}"
   mode off-absent
 }
+reasons() { printf '%s\n' "$@" > "$FK/reasons"; }
 # mode off-absent | env VAR=value... [vf:VAR] [dup:VAR] [envfrom] [names:LIST] [nodeploy]
 # Sets the PEP Deployment the gate reads. env VAR=value sets VAR; the rest
 # change the read as named.
@@ -147,7 +161,7 @@ setup "3|1" "2|2|0|0|0" 1; run
 if [ $rc -eq 0 ] && has "HELD (a named exception, not a failure): 2 row(s) hidden with the projector's hold mark: inventory_items(2)" \
    && has "(2 HELD: hidden, hold mark)" && has "2 held row(s) excused" && has "GATE PASSES" \
    && grep -qF "asset_id NOT IN ('synth:fixture:1')" "$FK/heldsql" \
-   && grep -qF "refused:label_record_unlabelled" "$FK/heldsql"; then
+   && grep -qF "COALESCE(label_key,'') LIKE 'refused:%'" "$FK/heldsql" && ! grep -qF "IN ('refused:" "$FK/heldsql"; then
   pass "(a) held rows only: rc 0, held count printed, the declared asset left to its own path"
 else fail "(a) rc=$rc"; show; fi
 
@@ -186,12 +200,12 @@ else fail "(f) rc=$rc heldsql=$(wc -l < "$FK/heldsql")"; show; fi
 
 setup "4|1" "2|2|0|0|0" 1; run
 if [ $rc -eq 1 ] && has "GATE FAILS: 1 unlabelled value(s)" && has "(not counting 2 held row(s): hidden, with the projector's hold mark)" \
-   && grep -qF "AND NOT (COALESCE(label_key,'') IN ('refused:no_label_record','refused:label_record_unlabelled') AND (originator_nation IS NULL" "$FK/listsql"; then
+   && grep -qF "AND NOT (COALESCE(label_key,'') LIKE 'refused:%' AND (originator_nation IS NULL" "$FK/listsql"; then
   pass "(g) held and unlabelled together: rc 1, held rows neither counted nor named"
 else fail "(g) rc=$rc"; show; fi
 
 setup "3|1" "2|2|0|0|0" 1 1 11520; run
-if [ $rc -eq 0 ] && has "(2 HELD: hidden, hold mark)   (oldest held: 3h12m)" \
+if [ $rc -eq 0 ] && has "(2 HELD: hidden, hold mark) by reason: refused:no_label_record=2   (oldest held: 3h12m)" \
    && has "  oldest held row: 3h12m (11520 s), in inventory_items, by updated_at (its last write). No age limit applies." \
    && has "HELD-ROWS: 2 OLDEST-HELD-AGE-S: 11520" && has "GATE PASSES" \
    && grep -qF "asset_id NOT IN ('synth:fixture:1')" "$FK/agesql" \
@@ -230,7 +244,7 @@ else fail "(m) rc=$rc"; show; fi
 
 # THE KEY-FILTER MODE. Every case above ran with the variable unset (off).
 key_sql() { grep -qF "LIKE 'refused:%'" "$FK/heldsql" && ! grep -qF "cardinality" "$FK/heldsql"; }
-shape_sql() { grep -qF "cardinality(releasable_to) = 0" "$FK/heldsql" && ! grep -qF "LIKE 'refused:%'" "$FK/heldsql"; }
+shape_sql() { grep -qF "cardinality(releasable_to) = 0" "$FK/heldsql"; }
 
 setup "3|1" "2|2|0|0|0" 1; run
 if [ $rc -eq 0 ] && has "key filter: off, read from deploy/openddil-pep container pep (OPENDDIL_LABEL_KEY_FILTER not set: the gateway's default)" \
@@ -277,10 +291,10 @@ if [ $rc -eq 0 ] && has "KEY-FILTER-MODE: on" && shape_sql; then
   pass "(o4) on, only a role list set: the table is not key-filtered, the shape rule"
 else fail "(o4) rc=$rc"; show; fi
 
-setup "3|1" "0|0|0|0|2" 1; mode env OPENDDIL_LABEL_KEY_FILTER=true; run
-if [ $rc -eq 1 ] && has "GATE FAILS: 2 unlabelled value(s)" \
-   && has "2 of them: rows with a refused: label_key that is not a hold mark." && ! has "append off"; then
-  pass "(o5) on, a refused: key that is not a hold mark: rc 1, named, not excused"
+setup "3|1" "2|2|0|0|0" 1; mode env OPENDDIL_LABEL_KEY_FILTER=true; reasons "refused:other_reason|2"; run
+if [ $rc -eq 0 ] && key_sql && has "(2 HELD: hidden, hold mark) by reason: refused:other_reason=2" \
+   && has "2 held row(s) excused" && has "GATE PASSES" && ! has "that is not a hold mark"; then
+  pass "(o5) on, a refused: key other than the projector's two: HELD and excused"
 else fail "(o5) rc=$rc"; show; fi
 
 setup "3|1" "2|2|0|1|0" 1; mode env OPENDDIL_LABEL_KEY_FILTER=true OPENDDIL_LABELED_TABLES=other_table; run
@@ -311,6 +325,66 @@ ct "set twice" env OPENDDIL_LABEL_KEY_FILTER=true dup:OPENDDIL_LABEL_KEY_FILTER
 ct "unset with envFrom" env envfrom
 ct "on, the labelled list from a reference" env OPENDDIL_LABEL_KEY_FILTER=true vf:OPENDDIL_LABELED_TABLES
 ct "on, a table list unset with envFrom" env OPENDDIL_LABEL_KEY_FILTER=true envfrom
+
+# REASONS. Any refused: key is a hold mark; the held count is split by key.
+# Counts: the declared asset's 1|1 plus three held rows with no nation.
+THREE=("refused:dimension_undeclared|1" "refused:label_record_unlabelled|1" "refused:no_label_record|1")
+setup "4|1" "3|3|0|0|0" 1; reasons "${THREE[@]}"; run
+if [ $rc -eq 0 ] && has "HELD (a named exception, not a failure): 3 row(s)" \
+   && has "  held by reason: refused:dimension_undeclared 1" \
+   && has "  held by reason: refused:label_record_unlabelled 1" \
+   && has "  held by reason: refused:no_label_record 1" \
+   && [ "$(grep -c 'held by reason:' <<<"$out")" = 3 ] \
+   && has "(3 HELD: hidden, hold mark) by reason: refused:dimension_undeclared=1, refused:label_record_unlabelled=1, refused:no_label_record=1" \
+   && grep -qF "LIKE 'refused:%' AND (originator_nation IS NULL" "$FK/reasonsql" \
+   && grep -qF "asset_id NOT IN ('synth:fixture:1')" "$FK/reasonsql" \
+   && grep -qF "GROUP BY label_key ORDER BY label_key" "$FK/reasonsql" && has "GATE PASSES"; then
+  pass "(q) three reasons, one no code names: rc 0, HELD 3, printed by reason"
+else fail "(q) rc=$rc"; show; fi
+
+unprintable() { # label, key, a fragment of the key that must not be printed
+  setup "3|1" "2|2|0|0|0" 1; reasons "$2|1" "refused:no_label_record|1"; run
+  if [ $rc -eq 0 ] && has "HELD (a named exception, not a failure): 2 row(s)" \
+     && has "  held by reason: refused:<not printable> 1" && has "  held by reason: refused:no_label_record 1" \
+     && has "refused:<not printable>=1" && ! has "$3" && has "GATE PASSES"; then
+    pass "(r) unprintable reason, $1: rc 0, counted, not printed"
+  else fail "(r) $1 rc=$rc"; show; fi
+}
+unprintable "space and semicolon" "refused:bad key;drop" "bad key"
+unprintable "control character" $'refused:bad\033[31mkey' $'\033'
+unprintable "81 characters" "refused:$(printf 'z%.0s' {1..81})" "zzzz"
+unprintable "a bar in the key" "refused:left|right" "left"
+
+setup "3|1" "2|2|0|0|0" 1; reasons "refused:no_label_record|1"; run
+if [ $rc -eq 3 ] && has "sum to 1, not the 2 held" && has "GATE NOT RUN" && ! has "GATE PASSES"; then
+  pass "(s1) reasons sum short of the held count: rc 3"
+else fail "(s1) rc=$rc"; show; fi
+for bad in "refused:no_label_record" "refused:no_label_record|two" "ERROR:  relation does not exist" ""; do
+  setup "3|1" "2|2|0|0|0" 1; reasons "$bad"; run
+  if [ $rc -eq 3 ] && has "is not <key>|<count>" && has "GATE NOT RUN" && ! has "GATE PASSES"; then
+    pass "(s2) malformed reason answer '$bad': rc 3"
+  else fail "(s2) '$bad' rc=$rc"; show; fi
+done
+
+setup "1|1" "1|0|0|0|0" 1; mode env OPENDDIL_LABEL_KEY_FILTER=true; reasons "refused:dimension_undeclared|1"; run
+if [ $rc -eq 0 ] && key_sql && has "(1 HELD: hidden, hold mark) by reason: refused:dimension_undeclared=1" \
+   && has "  held by reason: refused:dimension_undeclared 1" && has "1 held row(s) excused" && has "GATE PASSES" \
+   && ! grep -qF "cardinality" "$FK/reasonsql"; then
+  pass "(t) on, an unnamed reason on a row keeping nation and release list: HELD, excused, by reason"
+else fail "(t) rc=$rc"; show; fi
+
+setup "1|1" "0|0|0|1|0" 1; reasons "refused:dimension_undeclared|1"; run
+if [ $rc -eq 1 ] && has "<-- 1 HELD BUT NOT HIDDEN" \
+   && has "GATE FAILS: 1 row(s) carry the projector's hold mark but are NOT hidden: inventory_items" \
+   && has "inventory_items [asset_id] synth:heldvisible:1" && ! has "GATE PASSES" \
+   && grep -qF "COALESCE(label_key,'') LIKE 'refused:%' AND NOT (originator_nation IS NULL" "$FK/heldsql"; then
+  pass "(u) off, an unnamed reason on a row keeping a nation: rc 1, HELD BUT NOT HIDDEN, named"
+else fail "(u) rc=$rc"; show; fi
+
+setup "1|1" "0|0|0|0|0" 1; run
+if [ $rc -eq 0 ] && [ ! -s "$FK/reasonsql" ] && ! has "held by reason:" && ! has "by reason"; then
+  pass "(v) no held row: no reason query, no reason line"
+else fail "(v) rc=$rc"; show; fi
 
 echo
 [ "$FAIL" -eq 0 ] && echo "test-completeness-held-rows.sh: ALL PASS" || echo "test-completeness-held-rows.sh: AT LEAST ONE FAILURE" >&2

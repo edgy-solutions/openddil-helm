@@ -6,8 +6,9 @@
 # Exit 0 = every populated labelled table is fully labelled in THIS
 #          deployment, apart from assets DECLARED unlabelled (named on the
 #          PASS line). Enforcement may be enabled here.
-#          Rows the projector holds (hidden, with its hold mark) are a
-#          named exception: counted on a HELD line, never a failure.
+#          Rows the projector holds (hidden, with a hold mark: any
+#          refused: label_key) are a named exception: counted on a HELD
+#          line and by reason, never a failure.
 # Exit 1 = it is not. GATE FAILS.
 # Exit 3 = the gate could not answer. GATE NOT RUN. Any exit other than 0 or
 #          1 (78 from the cluster guard, 2 for a bad argument, 126/127 for a
@@ -1104,10 +1105,14 @@ is_aggregate() { case "$AGGREGATE_TABLES" in *" $1 "*) return 0 ;; *) return 1 ;
 # ---------------------------------------------------------------------------
 # The projector stores an inventory row it cannot yet label HIDDEN: no
 # originator_nation and an empty releasable_to, so the §4 filter shows it to
-# nobody. With label append on it also writes one of two hold marks in
-# label_key, and its release sweep labels the row once the tier record
-# carries a nation. Such a row is waiting, not leaking. It is counted here
-# as HELD and printed, and it is never a failure.
+# nobody. With label append on it also writes a hold mark in label_key (a
+# refused: key; the projector writes refused:no_label_record and
+# refused:label_record_unlabelled today), and its release sweep labels the
+# row once the tier record carries a nation. Such a row is waiting, not
+# leaking. It is counted here as HELD and printed, and it is never a
+# failure. ANY label_key that starts refused: is a hold mark, including a
+# reason this gate has never seen: no list of accepted reasons exists here.
+# Held rows are also counted and printed by reason.
 #
 # THE MARK IS THE KEY, NEVER THE MISSING NATION. A hidden row with no nation
 # looks the same whether the projector is holding it or its label was lost
@@ -1133,11 +1138,9 @@ is_aggregate() { case "$AGGREGATE_TABLES" in *" $1 "*) return 0 ;; *) return 1 ;
 #     a refused: mark is hidden, whatever its nation columns hold: no label
 #     is registered under a refused: key, so the filter admits it to nobody.
 #     A held row there is excused whatever its nation and release columns
-#     hold, and only the NULLs it carries are taken off the counts. A row
-#     with a refused: key that is not a hold mark is hidden but not excused.
+#     hold, and only the NULLs it carries are taken off the counts.
 #     A table the PEP does not filter by key keeps the projector's shape.
-HOLD_MARKS="'refused:no_label_record','refused:label_record_unlabelled'"
-HOLD_MARK_PRED="COALESCE(label_key,'') IN ($HOLD_MARKS)"
+HOLD_MARK_PRED="COALESCE(label_key,'') LIKE 'refused:%'"
 SHAPE_HIDDEN_PRED="(originator_nation IS NULL AND releasable_to IS NOT NULL AND cardinality(releasable_to) = 0)"
 KEY_HIDDEN_PRED="(COALESCE(label_key,'') LIKE 'refused:%')"
 # key_filtered <table>: 0 if the gateway filters this table by key.
@@ -1194,10 +1197,18 @@ held_tables=""
 held_visible=0
 held_visible_tables=""
 hidden_unmarked=0
-refused_other=0
 held_oldest_s=""
 held_oldest_table=""
 held_unaged_tables=""
+# Held rows per reason, over every table, keyed by the whole label_key.
+declare -A held_reasons=()
+# printable_reason <key>: 0 if the key may be printed. The text comes from
+# the database; any other key is reported as refused:<not printable>.
+printable_reason() {
+  local LC_ALL=C
+  [[ "$1" =~ ^refused:[A-Za-z0-9_.:-]{1,80}$ ]]
+}
+UNPRINTABLE_REASON='refused:<not printable>'
 
 unlabelled=0
 aggregate_ok=0
@@ -1306,6 +1317,35 @@ while IFS='|' read -r t n nn nr; do
       held_total=$((held_total + h_n))
       held_tables="$held_tables $t($h_n)"
       held_note="   ($h_n HELD: hidden, hold mark)"
+      # By reason, over the same rows as the held count. The answer is not
+      # echoed on failure: it carries label_key text that may be unprintable.
+      h_why="$(q "SELECT label_key, count(*) FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t") GROUP BY label_key ORDER BY label_key;" </dev/null)"
+      h_sum=0; h_unp=0; h_by=""
+      while IFS= read -r h_line; do
+        h_key="${h_line%|*}"; h_cnt="${h_line##*|}"
+        if [[ "$h_line" != *'|'* ]] || ! [[ "$h_cnt" =~ ^[0-9]+$ ]]; then
+          echo "held-reason count on '$t' returned a line that is not <key>|<count>" >&2
+          echo "GATE NOT RUN." >&2
+          exit 3
+        fi
+        h_sum=$((h_sum + 10#$h_cnt))
+        if printable_reason "$h_key"; then
+          held_reasons["$h_key"]=$((${held_reasons["$h_key"]:-0} + 10#$h_cnt))
+          h_by="$h_by${h_by:+, }$h_key=$((10#$h_cnt))"
+        else
+          h_unp=$((h_unp + 10#$h_cnt))
+        fi
+      done <<<"$h_why"
+      if [ "$h_sum" -ne "$h_n" ]; then
+        echo "held-reason counts on '$t' sum to $h_sum, not the $h_n held" >&2
+        echo "GATE NOT RUN." >&2
+        exit 3
+      fi
+      if [ "$h_unp" -gt 0 ]; then
+        held_reasons["$UNPRINTABLE_REASON"]=$((${held_reasons["$UNPRINTABLE_REASON"]:-0} + h_unp))
+        h_by="$h_by${h_by:+, }$UNPRINTABLE_REASON=$h_unp"
+      fi
+      held_note="$held_note by reason: $h_by"
       if has_updated_at "$t"; then
         h_age="$(q "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(updated_at))::bigint::text,'') FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t");" </dev/null)"
         if [ "$(printf '%s\n' "$h_age" | wc -l)" != 1 ] || ! [[ "$h_age" =~ ^-?[0-9]+$ ]]; then
@@ -1327,11 +1367,8 @@ while IFS='|' read -r t n nn nr; do
       held_visible_tables="$held_visible_tables $t"
       held_note="$held_note   <-- $h_vis HELD BUT NOT HIDDEN"
     fi
-    if key_filtered "$t"; then
-      refused_other=$((refused_other + h_unm))
-    else
-      hidden_unmarked=$((hidden_unmarked + h_unm))
-    fi
+    # Always 0 on a key-filtered table: there, hidden is the hold mark.
+    hidden_unmarked=$((hidden_unmarked + h_unm))
   fi
   if is_aggregate "$t"; then
     if [ "$nr" -gt 0 ]; then
@@ -1354,6 +1391,11 @@ while IFS='|' read -r t n nn nr; do
   printf '%-28s %8s %12s %16s%s%s%s\n' "$t" "$n" "$nn" "$nr" "$mark" "$du_note" "$held_note"
 done <<< "$ROWS"
 echo "HELD (a named exception, not a failure): $held_total row(s) hidden with the projector's hold mark${held_tables:+:$held_tables}"
+if [ "$held_total" -gt 0 ]; then
+  while IFS= read -r why; do
+    echo "  held by reason: $why ${held_reasons["$why"]}"
+  done < <(printf '%s\n' "${!held_reasons[@]}" | LC_ALL=C sort)
+fi
 if [ -n "$held_oldest_s" ]; then
   echo "  oldest held row: $(fmt_age "$held_oldest_s") ($held_oldest_s s), in $held_oldest_table, by updated_at (its last write). No age limit applies."
 fi
@@ -1484,11 +1526,6 @@ if [ "$unlabelled" -gt 0 ]; then
     echo "    PROJECTOR_LABEL_APPEND=1. With append off a held row carries no"
     echo "    mark, and this gate cannot tell it from a row whose label was lost,"
     echo "    so it does not excuse it. Turn projectorAppend on before activation."
-  fi
-  if [ "$refused_other" -gt 0 ]; then
-    echo "  $refused_other of them: rows with a refused: label_key that is not a hold mark."
-    echo "    The key filter hides them, but only the projector's two hold marks"
-    echo "    say a row is waiting for its record, so they are not excused."
   fi
   echo
   echo "Subjects missing a declaration (table-qualified):"
