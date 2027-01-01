@@ -44,3 +44,12 @@ Rules:
 - `check_suite_published.py` does not check `thirdParty` against the registry.
 - `thirdParty` holds no openddil-owned images (`ghcr.io/edgy-solutions/openddil/...`); those
   belong in `images`.
+
+## The order of a release
+
+1. Merge the work to each repo's default branch. (The owner's.)
+2. Let the default branch build the images and the bundle. `check_suite_order.py` proves each listed digest is a default-branch build.
+3. Pin those digests and the bundle lock in a helm commit. `check_suite_order.py` proves the commits are on default branches; `check_values_pins.py` (a separate draft) proves the chart's values carry the pinned digests.
+4. Roll the lab from that chart. (The owner's.)
+5. Read what the lab ran. `check_lab_ran.py` (a separate draft) compares it with the manifest.
+6. Tag. (The owner's.)
