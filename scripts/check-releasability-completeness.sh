@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # ADR-0029 §7 — the label-completeness gate.
 #
-#   ./scripts/check-releasability-completeness.sh [-n NAMESPACE] [-p POD]
+#   ./scripts/check-releasability-completeness.sh --context CTX [-n NAMESPACE] [-p POD]
+#
+# --context is required: every kubectl call names it, and the current context
+# is never read.
 #
 # Exit 0 = every populated labelled table is fully labelled in THIS
 #          deployment, apart from assets DECLARED unlabelled (named on the
 #          PASS line). Enforcement may be enabled here.
+#          Rows the projector holds (hidden, with a hold mark: any
+#          refused: label_key) are a named exception: counted on a HELD
+#          line and by reason, never a failure.
 # Exit 1 = it is not. GATE FAILS.
 # Exit 3 = the gate could not answer. GATE NOT RUN. Any exit other than 0 or
 #          1 (78 from the cluster guard, 2 for a bad argument, 126/127 for a
@@ -89,6 +95,23 @@ set -uo pipefail
 # none, because it is also reassuring. It is 3 (NOT RUN), not 1: nothing was
 # checked.
 # ---------------------------------------------------------------------------
+# The context is found before the guard is sourced, because the guard asserts
+# it. OPENDDIL_NAMED_CONTEXT is a plain shell variable, never exported.
+CTX=""
+ctx_prev=""
+for ctx_arg in "$@"; do
+  case "$ctx_arg" in
+    --context) CTX="" ;;
+    --context=*) CTX="${ctx_arg#--context=}" ;;
+    *) [ "$ctx_prev" = "--context" ] && CTX="$ctx_arg" ;;
+  esac
+  ctx_prev="$ctx_arg"
+done
+if [ -z "$CTX" ]; then
+  echo "no --context given: this gate names its cluster on every call and never reads the current context. GATE NOT RUN." >&2
+  exit 3
+fi
+OPENDDIL_NAMED_CONTEXT="$CTX"
 . "$(dirname "$0")/lib/require-cluster.sh" || exit 3
 
 
@@ -149,6 +172,8 @@ fi
 # level up: a result about one cluster restated as a claim about another.
 # Tiers make it available one level down, inside a single cluster.
 #
+#   --context <ctx>  REQUIRED: the kube context every call names
+#                 (also --context=<ctx>)
 #   --tier <id>   gate ONE tier's own store (tier-pg-<id>, user `openddil`)
 #   --root-only   gate ONLY the root store
 #   --all-tiers   accepted, and now the default; kept so existing invocations
@@ -173,6 +198,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -n) NS="$2"; shift 2 ;;
     -p) POD="$2"; shift 2 ;;
+    --context) shift 2 ;;       # read above, before the guard
+    --context=*) shift ;;
     --tier) TIER="$2"; ALL_TIERS=0; shift 2 ;;
     --root-only) ALL_TIERS=0; shift ;;
     --all-tiers) ALL_TIERS=1; shift ;;
@@ -191,6 +218,20 @@ if [ -n "$TIER" ]; then
   PGUSER="openddil"
 fi
 
+# Reads that did not finish are collected here (see q below). A non-empty file
+# at exit replaces whatever verdict the script reached with 3, GATE NOT RUN.
+Q_FAIL="$(mktemp)" || { echo "cannot create a scratch file. GATE NOT RUN." >&2; exit 3; }
+on_exit() {
+  if [ -s "$Q_FAIL" ]; then
+    echo "GATE NOT RUN: an in-pod read did not finish:" >&2
+    cat "$Q_FAIL" >&2
+    rm -f "$Q_FAIL"
+    exit 3
+  fi
+  rm -f "$Q_FAIL"
+}
+trap on_exit EXIT
+
 if [ "$ALL_TIERS" -eq 1 ]; then
   # Discover tiers from the cluster rather than from a list. Same rule as the
   # table enumeration below: ask the running system, because a hardcoded list
@@ -200,8 +241,15 @@ if [ "$ALL_TIERS" -eq 1 ]; then
   # then a bare name, the exec fails with 127, and that 127 used to be
   # reported as a failing store.
   self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-  tiers="$(kubectl get pods -n "$NS" -o name 2>/dev/null \
-            | sed -n 's|^pod/.*-tier-pg-\(.*\)-0$|\1|p' | sort -u)"
+  # A list that never answered is not an empty list: with no tiers read, the
+  # verdict below would claim no tier store exists.
+  pods_out="$(kubectl --context "$CTX" get pods -n "$NS" -o name --request-timeout=30s 2>&1)"; pods_rc=$?
+  if [ "$pods_rc" -ne 0 ]; then
+    echo "cannot list pods in namespace $NS on context $CTX (exit $pods_rc): ${pods_out%%$'\n'*}" >&2
+    echo "Tier stores cannot be discovered, so no claim about them or about the root alone can be made. GATE NOT RUN." >&2
+    exit 3
+  fi
+  tiers="$(printf '%s\n' "$pods_out" | sed -n 's|^pod/.*-tier-pg-\(.*\)-0$|\1|p' | sort -u)"
   echo "gating the root store and $(printf '%s' "$tiers" | grep -c .) tier store(s)"
   echo
   failed=""; notrun=""; declared_all=""
@@ -221,11 +269,11 @@ if [ "$ALL_TIERS" -eq 1 ]; then
   }
   # --root-only is REQUIRED here: the default is now every store, so a bare
   # self-call would recurse until something ran out.
-  run_store root -n "$NS" --root-only
+  run_store root --context "$CTX" -n "$NS" --root-only
   for t in $tiers; do
     echo
     echo "=============================================================="
-    run_store "$t" -n "$NS" --tier "$t"
+    run_store "$t" --context "$CTX" -n "$NS" --tier "$t"
   done
   rm -f "$sub_out"
   echo
@@ -269,22 +317,154 @@ fi
 # WHICH CLUSTER AM I ABOUT TO ASSERT ABOUT?
 # Printed always, because this gate's output is a claim about ONE deployment
 # and the most expensive mistake available here is restating one cluster's
-# result as a claim about another (EXCHANGE-LEDGER X-7). A kubeconfig that
-# has not been set resolves silently to whatever context is current, which on
-# at least one machine is a long-lived production cluster.
-CTX="$(kubectl config current-context 2>/dev/null)" || CTX=""
-if [ -z "$CTX" ]; then
-  echo "cannot determine kubectl context — refusing to report on an" >&2
-  echo "unidentified cluster. GATE NOT RUN." >&2
+# result as a claim about another (EXCHANGE-LEDGER X-7). It is the --context
+# argument, which every kubectl call below names.
+# THE LABEL-KEY FILTER MODE, READ FROM THE GATEWAY THAT SERVES THIS STORE.
+#
+# Which rows are hidden is decided by what the gateway filters on, so the
+# gate asks the gateway as deployed rather than assuming a mode. The PEP
+# reads OPENDDIL_LABEL_KEY_FILTER: "true" (trimmed, any case) is on, and
+# anything else, or the variable unset, is off (its own default). The root
+# store is served by deploy/<release>-pep, a tier store by
+# deploy/<release>-tier-pep-<tier>; the variable is read from the `pep`
+# container's env.
+#
+# The gate does not guess. If it cannot tell the mode, it does not run: the
+# Deployment or its pep container is missing, the variable is set more than
+# once or from a reference (valueFrom), or it is unset while the container
+# has envFrom, which could set it. With the filter on, the same holds for
+# the three table lists the PEP classes tables by, because they say which
+# tables it filters by key.
+KF_REL="${OPENDDIL_RELEASE:-openddil}"
+if [ -n "$TIER" ]; then KF_DEPLOY="${KF_REL}-tier-pep-${TIER}"; else KF_DEPLOY="${KF_REL}-pep"; fi
+KF_C='.spec.template.spec.containers[?(@.name=="pep")]'
+kf_get() { kubectl --context "$CTX" get deploy -n "$NS" "$KF_DEPLOY" --request-timeout=30s -o "jsonpath={$1}" 2>&1; }
+kf_cannot_tell() {
+  echo "cannot tell the label-key filter mode from deploy/$KF_DEPLOY: $1" >&2
+  echo "  Which rows are hidden depends on that mode, so no row can be judged." >&2
+  echo "GATE NOT RUN." >&2
   exit 3
+}
+# kf_env <VAR>: KF_SET=1 and KF_VAL=<value> if the pep container sets VAR
+# with a plain value; KF_SET=0 if it does not set it and has no envFrom.
+# Anything else stops the gate.
+kf_env() {
+  local names vf ef rc
+  names="$(kf_get "$KF_C.env[?(@.name==\"$1\")].name")"; rc=$?
+  [ "$rc" -eq 0 ] || kf_cannot_tell "reading $1 failed: $(printf '%s' "$names" | head -1)"
+  case "$names" in
+    "") KF_SET=0; KF_VAL=""
+        ef="$(kf_get "$KF_C.envFrom")"; rc=$?
+        [ "$rc" -eq 0 ] || kf_cannot_tell "reading envFrom failed: $(printf '%s' "$ef" | head -1)"
+        [ -z "$ef" ] || kf_cannot_tell "$1 is not set in env, and the pep container has envFrom, which could set it"
+        return 0 ;;
+    "$1") : ;;
+    *) kf_cannot_tell "$1 is set more than once" ;;
+  esac
+  vf="$(kf_get "$KF_C.env[?(@.name==\"$1\")].valueFrom")"; rc=$?
+  [ "$rc" -eq 0 ] || kf_cannot_tell "reading $1 failed: $(printf '%s' "$vf" | head -1)"
+  [ -z "$vf" ] || kf_cannot_tell "$1 is set from a reference (valueFrom), not a value"
+  KF_VAL="$(kf_get "$KF_C.env[?(@.name==\"$1\")].value")"; rc=$?
+  [ "$rc" -eq 0 ] || kf_cannot_tell "reading $1 failed: $(printf '%s' "$KF_VAL" | head -1)"
+  KF_SET=1
+}
+kf_names="$(kf_get '.spec.template.spec.containers[*].name')" ||
+  kf_cannot_tell "the Deployment could not be read: $(printf '%s' "$kf_names" | head -1)"
+case " $kf_names " in
+  *" pep "*) : ;;
+  *) kf_cannot_tell "it has no container named pep (containers: ${kf_names:-none})" ;;
+esac
+kf_env OPENDDIL_LABEL_KEY_FILTER
+# Trim the ends only, as the gateway's strip() does. LC_ALL=C makes [[:space:]]
+# space, \t, \n, \v, \f and \r. One known difference: Python's strip() also
+# trims \x1c-\x1f and Unicode spaces, and this trim does not.
+kf_norm="$(LC_ALL=C
+  v="$KF_VAL"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
+if [ "$KF_SET" -eq 0 ]; then
+  KEY_FILTER=off; KF_WHY="OPENDDIL_LABEL_KEY_FILTER not set: the gateway's default"
+elif [ "$kf_norm" = "true" ]; then
+  KEY_FILTER=on; KF_WHY="OPENDDIL_LABEL_KEY_FILTER=$KF_VAL"
+else
+  KEY_FILTER=off; KF_WHY="OPENDDIL_LABEL_KEY_FILTER=$KF_VAL, which the gateway reads as off"
 fi
+# With the filter on, the PEP filters by key every table it classes as
+# nation-filtered: its labelled list, plus failure_episodes whenever that
+# list is set, or every table when none of its three lists is set
+# (pep.py's table_class). The lists are read the same way as the mode.
+KF_LABELED=""; KF_ALL_NATION=0
+if [ "$KEY_FILTER" = on ]; then
+  kf_env OPENDDIL_LABELED_TABLES; KF_LABELED="$(printf '%s' "$KF_VAL" | tr -d ' \t')"
+  kf_env OPENDDIL_ROLE_SERVED_TABLES; kf_role="$(printf '%s' "$KF_VAL" | tr -d ' \t,')"
+  kf_env OPENDDIL_SUBJECT_SCOPED_TABLES; kf_subj="$(printf '%s' "$KF_VAL" | tr -d ' \t,')"
+  if [ -z "$(printf '%s' "$KF_LABELED" | tr -d ',')" ] && [ -z "$kf_role" ] && [ -z "$kf_subj" ]; then
+    KF_ALL_NATION=1
+  elif [ -n "$(printf '%s' "$KF_LABELED" | tr -d ',')" ]; then
+    KF_LABELED="$KF_LABELED,failure_episodes"
+  fi
+fi
+
+# THE ROLLOUT. A template is what was asked for, not what serves: after a
+# rollout that did not finish, the serving pods can run the other mode.
+# kf_read <NAME> <jsonpath>: sets NAME, or stops the gate.
+kf_read() {
+  local out
+  out="$(kf_get "$2")" || kf_cannot_tell "reading $2 failed: $(printf '%s' "$out" | head -1)"
+  printf -v "$1" '%s' "$out"
+}
+kf_read RO_GEN '.metadata.generation'
+kf_read RO_OBS '.status.observedGeneration'
+kf_read RO_WANT '.spec.replicas'
+kf_read RO_HAVE '.status.replicas'
+kf_read RO_UPD '.status.updatedReplicas'
+kf_read RO_AVAIL '.status.availableReplicas'
+RO_OBS="${RO_OBS:-0}"; RO_HAVE="${RO_HAVE:-0}"; RO_UPD="${RO_UPD:-0}"; RO_AVAIL="${RO_AVAIL:-0}"
+if ! { [ "$RO_OBS" = "$RO_GEN" ] && [ "${RO_WANT:-0}" -ge 1 ] && [ "$RO_HAVE" = "$RO_WANT" ] \
+       && [ "$RO_UPD" = "$RO_WANT" ] && [ "$RO_AVAIL" = "$RO_WANT" ]; }; then
+  kf_cannot_tell "its rollout is not complete (generation=$RO_GEN observedGeneration=$RO_OBS spec.replicas=$RO_WANT status.replicas=$RO_HAVE updatedReplicas=$RO_UPD availableReplicas=$RO_AVAIL), so the serving pods may run a mode other than the template's"
+fi
+
 echo "ADR-0029 completeness gate"
 echo "  context:   $CTX"
 echo "  store:     $([ -n "$TIER" ] && echo "tier $TIER" || echo root)"
 echo "  namespace: $NS   pod: $POD   db: $PGDB   user: $PGUSER"
+echo "  key filter: $KEY_FILTER, read from deploy/$KF_DEPLOY container pep ($KF_WHY)"
+if [ "$KEY_FILTER" = on ]; then
+  if [ "$KF_ALL_NATION" -eq 1 ]; then
+    echo "              hidden by key (a refused: label_key) on every table: the PEP sets no table list"
+  else
+    echo "              hidden by key (a refused: label_key) on the PEP's nation-filtered tables; others by the projector's shape"
+  fi
+else
+  echo "              hidden by the projector's shape only (no nation, empty release list)"
+fi
+echo "KEY-FILTER-MODE: $KEY_FILTER"
+echo "KEY-FILTER-ROLLOUT: complete generation=$RO_GEN observed=$RO_OBS replicas=$RO_WANT updated=$RO_UPD available=$RO_AVAIL"
 echo
 
-q() { kubectl exec -n "$NS" "$POD" -- psql -U "$PGUSER" -d "$PGDB" -At -c "$1" 2>&1; }
+# The read carries its own timeout inside the pod: a local kill leaves psql
+# running there. An unfinished read is no answer, so it is recorded in $Q_FAIL
+# (the EXIT trap then exits 3) and also printed as an ERROR for the callers
+# that grep the output. A psql error (exit 1, 2, 3) is an answer and is left
+# as it is. q runs in subshells, which is why the record is a file.
+q() {
+  local out rc unfinished=0
+  out="$(kubectl --context "$CTX" exec --request-timeout="${COMPLETENESS_REQUEST_TIMEOUT:-60s}" -n "$NS" "$POD" -- timeout "${COMPLETENESS_REMOTE_TIMEOUT:-45}" psql -U "$PGUSER" -d "$PGDB" -At -c "$1" 2>&1)"
+  rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  case "$rc" in
+    0) : ;;
+    124|137) unfinished=1 ;;
+    *) case "${out%%$'\n'*}" in
+         "Error from server"*|"Unable to connect"*|"error: "*) unfinished=1 ;;
+       esac ;;
+  esac
+  if [ "$unfinished" -eq 1 ]; then
+    printf '  exit %s: %s\n' "$rc" "${1:0:60}" >> "$Q_FAIL"
+    echo "ERROR: in-pod read did not finish (exit $rc)"
+  fi
+  return "$rc"
+}
 
 # Declared-empty tables. Parsed with grep/sed rather than a YAML library so
 # this script keeps its only dependency being kubectl — the same reason the
@@ -321,7 +501,7 @@ if [ -n "$TIER" ]; then
   # from a list, same rule as the tier enumeration -- a hardcoded roster in
   # an ontology file answers a question about a topology instead of about
   # this one.
-  if kubectl get deploy -n "$NS" -o name 2>/dev/null \
+  if kubectl --context "$CTX" get deploy -n "$NS" -o name --request-timeout=30s 2>/dev/null \
        | grep -q -- "-tier-uplink-${TIER}\$"; then
     TIER_KIND="intermediate"
   else
@@ -727,9 +907,9 @@ run_store_probe() {
   if [ "$(cat "$file.probed" 2>/dev/null)" != "$$" ]; then
     rm -f "$file" "$file.probed"
     if [ -n "$TIER" ]; then
-      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" --tier "$TIER" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
+      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" --tier "$TIER" --context "$CTX" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
     else
-      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
+      OPENDDIL_EFFECTOR_CONSUMER_RESULT="$file" bash "$EFFECTOR_PROBE" --producer "$producer" --context "$CTX" -n "$NS" "$EFFECTOR_PROBE_WINDOW_S" >"$file.log" 2>&1 || rc=$?
     fi
     printf '%s' "$$" > "$file.probed"
     echo "  $label probe (${TIER:-root}): exit $rc, log $file.log" >&2
@@ -1005,6 +1185,116 @@ AGGREGATE_TABLES=" region_fleet_summary region_top_factors region_wear_trends "
 
 is_aggregate() { case "$AGGREGATE_TABLES" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
+# ---------------------------------------------------------------------------
+# HELD ROWS: a named exception, keyed on the projector's own hold mark
+# ---------------------------------------------------------------------------
+# The projector stores an inventory row it cannot yet label HIDDEN: no
+# originator_nation and an empty releasable_to, so the §4 filter shows it to
+# nobody. With label append on it also writes a hold mark in label_key (a
+# refused: key; the projector writes refused:no_label_record and
+# refused:label_record_unlabelled today), and its release sweep labels the
+# row once the tier record carries a nation. Such a row is waiting, not
+# leaking. It is counted here as HELD and printed, and it is never a
+# failure. ANY label_key that starts refused: is a hold mark, including a
+# reason this gate has never seen: no list of accepted reasons exists here.
+# Held rows are also counted and printed by reason.
+#
+# THE MARK IS THE KEY, NEVER THE MISSING NATION. A hidden row with no nation
+# looks the same whether the projector is holding it or its label was lost
+# upstream. Only the mark says which. So:
+#   * hidden AND a hold mark            -> HELD: counted, printed, excused
+#   * a hold mark, NOT hidden           -> FAILS: a held row must be shown
+#                                          to nobody, and this one is not
+#   * hidden, no nation, no hold mark   -> unlabelled, FAILS, and the message
+#                                          says why: with label append off
+#                                          the projector writes no mark
+# Hidden is the projector's own shape: originator_nation NULL and
+# releasable_to an empty array (a NULL releasable_to is half-labelled, and
+# is not hidden). Only a table with a label_key column can carry a mark;
+# elsewhere nothing changes. A declared-unlabelled asset's rows are left to
+# the declared path, so no row is excused twice.
+#
+# HIDDEN MEANS WHAT THE GATEWAY FILTERS ON, so it depends on the key-filter
+# mode read above:
+#   * filter off: the projector's shape only (the rule above), on every
+#     table. A marked row that keeps a nation or a release list is shown to
+#     someone by the nation predicate, so it is HELD BUT NOT HIDDEN.
+#   * filter on: on a table the PEP filters by key, a row whose label_key is
+#     a refused: mark is hidden, whatever its nation columns hold: no label
+#     is registered under a refused: key, so the filter admits it to nobody.
+#     A held row there is excused whatever its nation and release columns
+#     hold, and only the NULLs it carries are taken off the counts.
+#     A table the PEP does not filter by key keeps the projector's shape.
+HOLD_MARK_PRED="COALESCE(label_key,'') LIKE 'refused:%'"
+SHAPE_HIDDEN_PRED="(originator_nation IS NULL AND releasable_to IS NOT NULL AND cardinality(releasable_to) = 0)"
+KEY_HIDDEN_PRED="(COALESCE(label_key,'') LIKE 'refused:%')"
+# key_filtered <table>: 0 if the gateway filters this table by key.
+key_filtered() {
+  [ "$KEY_FILTER" = on ] || return 1
+  [ "$KF_ALL_NATION" -eq 1 ] && return 0
+  case ",$KF_LABELED," in
+    *",$1,"*) return 0 ;;
+  esac
+  return 1
+}
+# hidden_pred <table>: the one place the hidden rule is chosen per table.
+hidden_pred() {
+  if key_filtered "$1"; then printf '%s' "$KEY_HIDDEN_PRED"; else printf '%s' "$SHAPE_HIDDEN_PRED"; fi
+}
+has_label_key() {
+  local n
+  n="$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='$1' AND column_name='label_key';" </dev/null)"
+  [ "${n:-0}" = "1" ]
+}
+# The age of a held row is read from updated_at, the row's last write. A
+# table without that column holds rows whose age is not measured, and is
+# named as such. No age fails the gate: the age is printed, not judged.
+has_updated_at() {
+  local n
+  n="$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='$1' AND column_name='updated_at';" </dev/null)"
+  [ "${n:-0}" = "1" ]
+}
+# fmt_age <seconds>: 3h12m, 2d4h, 5m10s, 40s.
+fmt_age() {
+  local s="$1"
+  if [ "$s" -lt 0 ]; then printf '%ss (updated_at is in the future: clock skew)' "$s"
+  elif [ "$s" -ge 86400 ]; then printf '%dd%dh' $((s / 86400)) $((s % 86400 / 3600))
+  elif [ "$s" -ge 3600 ]; then printf '%dh%dm' $((s / 3600)) $((s % 3600 / 60))
+  elif [ "$s" -ge 60 ]; then printf '%dm%ds' $((s / 60)) $((s % 60))
+  else printf '%ds' "$s"; fi
+}
+# held_excl <table>: the clause that leaves a declared asset's rows out.
+# The case pattern sits on its own line, as in the counting and listing
+# paths below. Written on one line with the case word, a quoted subject
+# followed by the pattern reads to the asset-id checker as a substring test
+# on an id (a false finding on shell syntax).
+held_excl() {
+  local k
+  [ -n "$DU_SQL" ] || return 0
+  k="$(key_column "$1" </dev/null)"
+  case "$k" in
+    asset_id|subject) printf ' AND %s NOT IN (%s)' "$k" "$DU_SQL" ;;
+  esac
+  return 0
+}
+held_total=0
+held_tables=""
+held_visible=0
+held_visible_tables=""
+hidden_unmarked=0
+held_oldest_s=""
+held_oldest_table=""
+held_unaged_tables=""
+# Held rows per reason, over every table, keyed by the whole label_key.
+declare -A held_reasons=()
+# printable_reason <key>: 0 if the key may be printed. The text comes from
+# the database; any other key is reported as refused:<not printable>.
+printable_reason() {
+  local LC_ALL=C
+  [[ "$1" =~ ^refused:[A-Za-z0-9_.:-]{1,80}$ ]]
+}
+UNPRINTABLE_REASON='refused:<not printable>'
+
 unlabelled=0
 aggregate_ok=0
 du_values=0
@@ -1089,6 +1379,85 @@ while IFS='|' read -r t n nn nr; do
         ;;
     esac
   fi
+  held_note=""
+  if ! is_aggregate "$t" && has_label_key "$t"; then
+    # Five counts: held; held with a NULL nation; held with a NULL release
+    # list (only those NULLs come off the counts: under the shape rule a held
+    # row has a NULL nation and a non-NULL list, under the key rule it may
+    # have either); marked but not hidden; hidden, unmarked, and carrying a
+    # NULL label (counted as unlabelled, and named by mode below).
+    hp="$(hidden_pred "$t")"
+    hc="$(q "SELECT count(*) FILTER (WHERE $HOLD_MARK_PRED AND $hp), count(*) FILTER (WHERE $HOLD_MARK_PRED AND $hp AND originator_nation IS NULL), count(*) FILTER (WHERE $HOLD_MARK_PRED AND $hp AND releasable_to IS NULL), count(*) FILTER (WHERE $HOLD_MARK_PRED AND NOT $hp), count(*) FILTER (WHERE $hp AND NOT $HOLD_MARK_PRED AND (originator_nation IS NULL OR releasable_to IS NULL)) FROM \"$t\" WHERE true$(held_excl "$t");" </dev/null)"
+    h_n=""; h_nn=""; h_nr=""; h_vis=""; h_unm=""
+    IFS='|' read -r h_n h_nn h_nr h_vis h_unm <<<"$hc"
+    if [ "$(printf '%s\n' "$hc" | wc -l)" != 1 ] ||
+       ! [[ "$h_n" =~ ^[0-9]+$ && "$h_nn" =~ ^[0-9]+$ && "$h_nr" =~ ^[0-9]+$ && "$h_vis" =~ ^[0-9]+$ && "$h_unm" =~ ^[0-9]+$ ]] ||
+       [ "$h_nn" -gt "$h_n" ] || [ "$h_nr" -gt "$h_n" ]; then
+      echo "held-row count on '$t' returned: $hc" >&2
+      echo "GATE NOT RUN." >&2
+      exit 3
+    fi
+    if [ "$h_n" -gt 0 ]; then
+      nn=$((nn - h_nn)); nr=$((nr - h_nr))
+      held_total=$((held_total + h_n))
+      held_tables="$held_tables $t($h_n)"
+      held_note="   ($h_n HELD: hidden, hold mark)"
+      # By reason, over the same rows as the held count. The database maps a
+      # key the gate may not print to refused:<not printable> before the
+      # answer leaves it, so a key holding a newline or a bar is still one
+      # counted line, never a broken answer that stops the gate. The shell
+      # checks each key again. The answer is not echoed on failure.
+      h_why="$(q "SELECT CASE WHEN label_key ~ '^refused:[A-Za-z0-9_.:-]{1,80}\$' THEN label_key ELSE '$UNPRINTABLE_REASON' END AS reason, count(*) FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t") GROUP BY 1 ORDER BY 1;" </dev/null)"
+      h_sum=0; h_unp=0; h_by=""
+      while IFS= read -r h_line; do
+        h_key="${h_line%|*}"; h_cnt="${h_line##*|}"
+        if [[ "$h_line" != *'|'* ]] || ! [[ "$h_cnt" =~ ^[0-9]+$ ]]; then
+          echo "held-reason count on '$t' returned a line that is not <key>|<count>" >&2
+          echo "GATE NOT RUN." >&2
+          exit 3
+        fi
+        h_sum=$((h_sum + 10#$h_cnt))
+        if printable_reason "$h_key"; then
+          held_reasons["$h_key"]=$((${held_reasons["$h_key"]:-0} + 10#$h_cnt))
+          h_by="$h_by${h_by:+, }$h_key=$((10#$h_cnt))"
+        else
+          h_unp=$((h_unp + 10#$h_cnt))
+        fi
+      done <<<"$h_why"
+      if [ "$h_sum" -ne "$h_n" ]; then
+        echo "held-reason counts on '$t' sum to $h_sum, not the $h_n held" >&2
+        echo "GATE NOT RUN." >&2
+        exit 3
+      fi
+      if [ "$h_unp" -gt 0 ]; then
+        held_reasons["$UNPRINTABLE_REASON"]=$((${held_reasons["$UNPRINTABLE_REASON"]:-0} + h_unp))
+        h_by="$h_by${h_by:+, }$UNPRINTABLE_REASON=$h_unp"
+      fi
+      held_note="$held_note by reason: $h_by"
+      if has_updated_at "$t"; then
+        h_age="$(q "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(updated_at))::bigint::text,'') FROM \"$t\" WHERE $HOLD_MARK_PRED AND $hp$(held_excl "$t");" </dev/null)"
+        if [ "$(printf '%s\n' "$h_age" | wc -l)" != 1 ] || ! [[ "$h_age" =~ ^-?[0-9]+$ ]]; then
+          echo "held-row age on '$t' returned: $h_age" >&2
+          echo "GATE NOT RUN." >&2
+          exit 3
+        fi
+        held_note="$held_note   (oldest held: $(fmt_age "$h_age"))"
+        if [ -z "$held_oldest_s" ] || [ "$h_age" -gt "$held_oldest_s" ]; then
+          held_oldest_s="$h_age"; held_oldest_table="$t"
+        fi
+      else
+        held_unaged_tables="$held_unaged_tables $t"
+        held_note="$held_note   (age unmeasured: no updated_at)"
+      fi
+    fi
+    if [ "$h_vis" -gt 0 ]; then
+      held_visible=$((held_visible + h_vis))
+      held_visible_tables="$held_visible_tables $t"
+      held_note="$held_note   <-- $h_vis HELD BUT NOT HIDDEN"
+    fi
+    # Always 0 on a key-filtered table: there, hidden is the hold mark.
+    hidden_unmarked=$((hidden_unmarked + h_unm))
+  fi
   if is_aggregate "$t"; then
     if [ "$nr" -gt 0 ]; then
       mark="   <-- NOT COMPOSED"
@@ -1107,8 +1476,24 @@ while IFS='|' read -r t n nn nr; do
   fi
   # NULL_NATION / NULL_RELEASABLE are printed AFTER the subtraction: the
   # columns show what fails, and du_note shows what was excused.
-  printf '%-28s %8s %12s %16s%s%s\n' "$t" "$n" "$nn" "$nr" "$mark" "$du_note"
+  printf '%-28s %8s %12s %16s%s%s%s\n' "$t" "$n" "$nn" "$nr" "$mark" "$du_note" "$held_note"
 done <<< "$ROWS"
+echo "HELD (a named exception, not a failure): $held_total row(s) hidden with the projector's hold mark${held_tables:+:$held_tables}"
+if [ "$held_total" -gt 0 ]; then
+  while IFS= read -r why; do
+    echo "  held by reason: $why ${held_reasons["$why"]}"
+  done < <(printf '%s\n' "${!held_reasons[@]}" | LC_ALL=C sort)
+fi
+if [ -n "$held_oldest_s" ]; then
+  echo "  oldest held row: $(fmt_age "$held_oldest_s") ($held_oldest_s s), in $held_oldest_table, by updated_at (its last write). No age limit applies."
+fi
+[ -n "$held_unaged_tables" ] && echo "  held-row age unmeasured (no updated_at column):$held_unaged_tables"
+# Machine-readable, printed on every run that counts (pass or fail): the held count and the oldest held row's age in seconds
+# (none = no held row; unmeasured = held rows, none in a table with updated_at).
+if [ "$held_total" -eq 0 ]; then held_age_out=none
+elif [ -n "$held_oldest_s" ]; then held_age_out="$held_oldest_s"
+else held_age_out=unmeasured; fi
+echo "HELD-ROWS: $held_total OLDEST-HELD-AGE-S: $held_age_out"
 
 # ---------------------------------------------------------------------------
 # PHANTOM PARTIALS - a legacy rollup replayed from before the partition
@@ -1201,9 +1586,35 @@ fi
 du_ids="$(printf '%s\n' $du_found | sed '/^$/d' | sort -u | tr '\n' ' ')"
 du_n="$(printf '%s\n' $du_found | sed '/^$/d' | sort -u | grep -c . || true)"
 
+if [ "$held_visible" -gt 0 ]; then
+  echo "GATE FAILS: $held_visible row(s) carry the projector's hold mark but are NOT hidden:$held_visible_tables"
+  echo "  A held row is stored with no originator_nation and an empty"
+  echo "  releasable_to, so nobody sees it until its record can label it. A"
+  echo "  row with the mark and a nation or a release list is shown to"
+  echo "  someone while marked as waiting: the mark and the label disagree."
+  echo "  Judged by the projector's shape: the key filter is $KEY_FILTER, and with it"
+  echo "  on only a table the PEP filters by key is judged by the key."
+  for t in $held_visible_tables; do
+    key="$(key_column "$t")"
+    if [ -z "$key" ]; then echo "    $t: NO asset_id/subject/region_id column to name them by"; continue; fi
+    q "SELECT DISTINCT '$t' || ' [' || '$key' || '] ' || COALESCE($key::text,'<NULL>') FROM \"$t\" WHERE $HOLD_MARK_PRED AND NOT $(hidden_pred "$t")$(held_excl "$t");"
+  done | sort -u | sed '/^$/d' | sed 's/^/    /'
+  [ "$unlabelled" -gt 0 ] || exit 1
+  echo
+fi
+
 if [ "$unlabelled" -gt 0 ]; then
   echo "GATE FAILS: $unlabelled unlabelled value(s) across $populated populated table(s)."
   [ "$du_n" -gt 0 ] && echo "  (not counting $du_values value(s) of $du_n declared unlabelled asset(s): $du_ids)"
+  [ "$held_total" -gt 0 ] && echo "  (not counting $held_total held row(s): hidden, with the projector's hold mark)"
+  if [ "$hidden_unmarked" -gt 0 ]; then
+    echo "  $hidden_unmarked of them: hidden rows with no nation and no hold mark, append off."
+    echo "    The projector marks a row it holds only with label append on: the"
+    echo "    chart switch labelPolicy.projectorAppend, which sets the projector's"
+    echo "    PROJECTOR_LABEL_APPEND=1. With append off a held row carries no"
+    echo "    mark, and this gate cannot tell it from a row whose label was lost,"
+    echo "    so it does not excuse it. Turn projectorAppend on before activation."
+  fi
   echo
   echo "Subjects missing a declaration (table-qualified):"
   # NOT EVERY LABELLED TABLE IS ASSET-KEYED. The rollups key on region_id and
@@ -1245,6 +1656,8 @@ if [ "$unlabelled" -gt 0 ]; then
       pred="releasable_to IS NULL OR originator_nation IS NOT NULL"
     else
       pred="originator_nation IS NULL OR releasable_to IS NULL"
+      # A held row was excused from the count, so it is not named here.
+      has_label_key "$t" && pred="($pred) AND NOT ($HOLD_MARK_PRED AND $(hidden_pred "$t"))"
     fi
     key="$(key_column "$t")"
     # A declared asset was already subtracted from the count, so it must not
@@ -1334,6 +1747,10 @@ if [ "$du_n" -gt 0 ]; then
         done | cut -c1-200)"
 else
   echo "GATE PASSES: $populated populated table(s), zero unlabelled values."
+fi
+if [ "$held_total" -gt 0 ]; then
+  echo "  $held_total held row(s) excused (hidden, with the projector's hold mark):$held_tables"
+  [ -n "$held_oldest_s" ] && echo "  oldest held row: $(fmt_age "$held_oldest_s"), in $held_oldest_table (no age limit applies)"
 fi
 # Machine-readable, for the every-store summary: the ids excused HERE.
 echo "DECLARED-UNLABELLED-EXCUSED:$du_ids"

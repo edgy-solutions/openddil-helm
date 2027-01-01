@@ -29,6 +29,7 @@ fail() { echo "FAIL [$MODE]: $1"; FAIL=1; }
 cat > "$TMP/bin/kubectl" <<'KEOF'
 #!/usr/bin/env bash
 if [ "$1 $2" = "config current-context" ]; then
+  [ -z "${STUB_LOG:-}" ] || echo "$*" >> "$STUB_LOG"
   [ -n "${STUB_CONTEXT:-}" ] || { echo "error: current-context is not set" >&2; exit 1; }
   printf '%s\n' "$STUB_CONTEXT"
 fi
@@ -87,9 +88,44 @@ cases() {
   expect_rc k 78 "current context 'barred-x' is barred"
 }
 
+# A named context. BASH_ENV sets a plain, non-exported variable in the shell
+# that runs the library (or its sourcing caller), which `env` cannot do.
+# run_named NAME plain|exported VALUE   (the expectation is lab-a, from env)
+run_named() {
+  local target="$LIB" pre=()
+  [ "$MODE" = errexit ] && target="$TMP/errexit-caller.sh"
+  if [ "$2" = plain ]; then
+    printf 'OPENDDIL_NAMED_CONTEXT=%q\n' "$3" > "$TMP/named.sh"
+    pre=(BASH_ENV="$TMP/named.sh")
+  else
+    pre=(OPENDDIL_NAMED_CONTEXT="$3")
+  fi
+  : > "$TMP/$1.calls"
+  env -u OPENDDIL_NAMED_CONTEXT PATH="$TMP/bin:$PATH" STUB_CONTEXT=lab-b \
+    STUB_LOG="$TMP/$1.calls" KUBERNETES_SERVICE_HOST= OPENDDIL_EXPECT_CONTEXT=lab-a "${pre[@]}" \
+    bash "$target" > "$TMP/$1.out" 2>&1
+  RC=$?
+}
+no_read() {
+  if [ ! -s "$TMP/$1.calls" ]; then pass "$1 never read current-context"; else fail "$1 read current-context"; fi
+}
+
+named_cases() {
+  # The stub's current context is lab-b, so a guard that read it would refuse n1.
+  setfile 'lab-a\n!barred-x\n';  run_named n1 plain lab-a
+  expect_rc n1 0 '^cluster: lab-a (asserted, named by the caller)$'; no_read n1
+  setfile 'lab-a\n!barred-x\n';  run_named n2 plain barred-x
+  expect_rc n2 78 "current context 'barred-x' is barred"; no_read n2
+  setfile 'lab-a\nlab-b\n';       run_named n3 plain lab-b
+  expect_rc n3 78 'wrong cluster'; no_read n3
+  setfile 'lab-a\n';              run_named n4 exported lab-a
+  expect_rc n4 78 'OPENDDIL_NAMED_CONTEXT is exported'; no_read n4
+}
+
 for MODE in direct errexit; do
   echo "== $MODE"
   cases
+  named_cases
 done
 
 # ---- Python parity: c, d, f, h -------------------------------------------
