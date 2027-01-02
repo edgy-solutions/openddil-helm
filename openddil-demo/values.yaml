@@ -1664,7 +1664,8 @@ utilities:
     # security review. 0.32.0 implements the same `migrate apply` surface
     # we use and is API-stable for HCL schema migrations.
     tag: "0.32.0"
-    digest: ""
+    # 0.32.0's digest as the running lab pulled it; a digest wins over the tag (openddil.thirdPartyImage).
+    digest: "sha256:a7bccf43cf2c0f09d1203096b4727e64d68d0fb924b2b91beb2a4b43eae50b7e"
     pullPolicy: IfNotPresent
   alpine:
     repository: alpine
@@ -1674,6 +1675,9 @@ utilities:
   curl:
     repository: curlimages/curl
     tag: "8.9.1"
+    # By tag on purpose: only `helm test` pods use this image, so it is the one
+    # helper named as a by-tag exception in the upgrade notes. The mirror's
+    # values file still pins it on a mirrored install.
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -2399,7 +2403,8 @@ releasability:
     image:
       repository: quay.io/keycloak/keycloak
       tag: "26.0"
-      digest: ""
+      # 26.0's digest as the running lab pulled it; a digest wins over the tag (openddil.thirdPartyImage).
+      digest: "sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858"
     # The sign-in page carries a minimal `openddil` login theme (chart-
     # owned, no values flag of its own: it renders whenever keycloak is
     # enabled). It activates for the `realm` below. Its logo and full-page
