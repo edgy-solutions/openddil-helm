@@ -28,6 +28,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_tier_table_lists_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -59,6 +60,7 @@ on:
       - "scripts/tests/test_bundle_sources_lock.sh"
       - "scripts/tests/test_pep_source_bands_render.sh"
       - "scripts/tests/test_dis_appearance_render.sh"
+      - "scripts/tests/test_tier_table_lists_render.sh"
       - "scripts/bundle-sources.sh"
       - "bundle-sources.lock"
       - "scripts/tests/test_release_retag.sh"
@@ -251,6 +253,9 @@ jobs:
       # releasability.pep.env: the default, an overlay, a null, and the refusals, piped (the render is never saved).
       - name: PEP env render test
         run: bash scripts/tests/test_pep_env_render.sh
+      # Every tier gateway gets the table lists whenever the hub gateway does. Piped, never saved.
+      - name: Tier table lists render test
+        run: bash scripts/tests/test_tier_table_lists_render.sh
       # Closed failure episodes carry up through the tiers; tier PEPs and frontends reach the hub egress pane. Piped, never saved.
       - name: Reports carry-up render test
         run: bash scripts/tests/test_reports_carry_up_render.sh
