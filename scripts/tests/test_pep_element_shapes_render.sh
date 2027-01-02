@@ -28,8 +28,9 @@ done
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 FAIL=0
 
-# The labelled-tables env is rendered only for a tier that declares a public
-# origin under OIDC, so the render uses a small explicit tier list that does.
+# The labelled-tables env is rendered for every tier under OIDC, with or
+# without a public origin; the render uses a small explicit tier list that
+# declares one. test_tier_table_lists_render.sh covers a tier with none.
 cat > "$TMP/tiers.yaml" <<'YEOF'
 releasability: {enabled: true, oidc: {enabled: true}}
 tierNode: {enabled: true}

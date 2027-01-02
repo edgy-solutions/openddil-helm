@@ -15,8 +15,13 @@
 #      labelled list is the hub's, plus asset_element_state at an edge. The
 #      tiers with no origin carry no sign-in client; the one with an origin does.
 #   B. OIDC off: no gateway carries any of the four.
-#   C. against the chart at the base commit: the origin tier's gateway container
-#      and every Deployment other than the no-origin tiers' gateways are equal.
+#   C. only when TIER_LISTS_BASE_REV names a commit: against the chart at that
+#      commit, the origin tier's gateway container and every Deployment other
+#      than the no-origin tiers' gateways are equal. It proves that a change
+#      to the table lists rolls nothing at tiers with an origin. Any later chart
+#      change to a Deployment would fail it, so it is a one-off check for such
+#      a change, run by hand with the change's base, and never a standing one.
+#      Without the variable it prints SKIP C and does not count.
 #   D. no tier gateway has a duplicate env name.
 # ===========================================================================
 set -u
@@ -24,7 +29,7 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$HERE/../.."
 CHART="${CHART:-$REPO/openddil-demo}"
-BASE_REV=2e277ee
+BASE_REV="${TIER_LISTS_BASE_REV:-}"
 
 PY=""
 for c in python python3 py; do
@@ -184,15 +189,16 @@ printf '%s\n' "$on" | check_py A || FAIL=1
 printf '%s\n' "$off" | check_py B || FAIL=1
 
 # C: the chart at the base commit is source, not a render, so it may go to disk.
+# Asked for but not available is a FAIL, never a skip.
 mkdir "$TMP/base"
-if git -C "$REPO" archive "$BASE_REV" openddil-demo 2>/dev/null | tar -x -C "$TMP/base" 2>/dev/null \
+if [ -z "$BASE_REV" ]; then
+  echo "SKIP C: TIER_LISTS_BASE_REV is not set (a one-off check, see the header)"
+elif git -C "$REPO" archive "$BASE_REV" openddil-demo 2>/dev/null | tar -x -C "$TMP/base" 2>/dev/null \
    && [ -f "$TMP/base/openddil-demo/Chart.yaml" ]; then
   base="$(render "$TMP/base/openddil-demo" "$TMP/on.yaml")" || render_failed C "$?"
   printf '%s\n' "$base" "$on" | check_py C || FAIL=1
-elif [ "${CI:-}" = "true" ]; then
-  echo "FAIL C: the chart at $BASE_REV is not available"; FAIL=1
 else
-  echo "SKIP C: the chart at $BASE_REV is not available"
+  echo "FAIL C: the chart at $BASE_REV is not available"; FAIL=1
 fi
 
 printf '%s\n' "$on" "$off" | check_py D || FAIL=1
