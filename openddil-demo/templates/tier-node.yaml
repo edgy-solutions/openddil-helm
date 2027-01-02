@@ -1320,6 +1320,15 @@ spec:
             # oidc.py. Lets a live tab renew ahead of it instead of racing it.
             - name: OPENDDIL_SESSION_REFRESH_LEAD_SECONDS
               value: {{ $root.Values.releasability.oidc.refreshLeadSeconds | quote }}
+            {{- end }}
+            {{- /*
+            THE TABLE LISTS. Rendered for every tier whenever the hub's gateway
+            gets them (releasability.oidc.enabled), with or without a public
+            origin: a table's class is a property of the data, not of how the
+            tier is reached. A tier with no public origin still runs in header
+            mode and gets no sign-in client.
+            */}}
+            {{- if $root.Values.releasability.oidc.enabled }}
             - name: OPENDDIL_LABELED_TABLES
               # Tables that can be partitioned, therefore tables that may be
               # served. Anything else is refused with cause `unlabelable` —
@@ -1335,6 +1344,8 @@ spec:
               value: {{ join "," $root.Values.releasability.subjectScopedTables | quote }}
             - name: OPENDDIL_OVERSIGHT_ROLES
               value: {{ join "," $root.Values.releasability.oversightRoles | quote }}
+            {{- end }}
+            {{- if and $root.Values.releasability.oidc.enabled $tier.publicOrigin }}
             {{- if include "openddil.linkControlEnabled" $root }}
             # WAN sever/restore control (linkControl.enabled only). Base URL
             # only -- the gateway appends /proxies/<link> itself
